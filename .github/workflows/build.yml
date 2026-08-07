@@ -154,7 +154,7 @@ jobs:
         run: git clone --depth 1 --branch "${JUCE_REF}" https://github.com/juce-framework/JUCE.git JUCE
 
       - name: Configure (CMake + Visual Studio)
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+        run: cmake -B build -A x64
 
       - name: Build VST3 + CLAP
         run: |
