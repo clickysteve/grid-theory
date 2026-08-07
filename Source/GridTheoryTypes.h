@@ -1,0 +1,485 @@
+// GridTheoryTypes.h
+//
+// Core data model for Grid Theory. Mirrors the hierarchy in DESIGN.md:
+//     Song > Block > Act > Grid
+// Five global modes (Mono / Poly / Drum / Arp / Chord).
+// Three nested sequencer layers (Song, Block, Act) share grammar:
+// empty-cell carry-forward, per-cell trig conditions, probability, p-locks.
+//
+// This file declares pure data types. Runtime state (playhead positions,
+// counters) lives inside Act and Block structs as trailing fields; they are
+// mutated during playback but not serialised to presets/session state.
+
+#pragma once
+
+// Only juce_core types are used here (juce::String, juce::jlimit). Including
+// juce_core directly instead of the plugin's generated JuceHeader.h keeps the
+// unit-test target buildable — tests link only juce_core.
+#include <juce_core/juce_core.h>
+#include <array>
+#include <optional>
+#include <vector>
+
+// State-lock type aliases — visible to everything that includes this header
+// (UI components, context menus, sequencer, processor). A spinlock gives the
+// audio thread non-blocking access to project state while the UI performs
+// short, guarded mutations.
+using StateLockType   = juce::SpinLock;
+using ScopedStateLock = juce::SpinLock::ScopedLockType;
+
+namespace gridtheory
+{
+
+// ---------------------------------------------------------------------------
+// Mode
+// ---------------------------------------------------------------------------
+
+enum class Mode
+{
+    Mono,
+    Poly,
+    Drum,
+    Arp,
+    Chord
+};
+
+// ---------------------------------------------------------------------------
+// Transport mode (shared: Song, Block, Act)
+// ---------------------------------------------------------------------------
+
+enum class TransportMode
+{
+    Forward,
+    Reverse,
+    PingPong,
+    Random
+};
+
+// ---------------------------------------------------------------------------
+// Trig condition
+// ---------------------------------------------------------------------------
+
+enum class TrigConditionType
+{
+    None,     // always fires
+    Ratio,    // fires on N of every M plays (e.g. 2:3)
+    Percent,  // fires with probability p%
+    Prev,     // fires if previous play of this step fired
+    NotPrev,  // fires if previous play of this step did not fire
+    Once      // fires exactly once per transport session
+};
+
+struct TrigCondition
+{
+    TrigConditionType type = TrigConditionType::None;
+    int   ratioN  = 1;        // when type == Ratio
+    int   ratioM  = 1;
+    float percent = 100.0f;   // when type == Percent (0-100)
+};
+
+// ---------------------------------------------------------------------------
+// Note (one note event — interpretation depends on Act mode)
+//
+//   Mono/Poly: pitch is MIDI note number
+//   Drum:      pitch is the LANE'S MIDI NOTE, not the lane index. A note is
+//              drawn on the row whose DrumLane::midiNote matches it exactly,
+//              so a pitch that matches no lane is invisible in the grid but
+//              still played. (This comment used to say "lane index" — it was
+//              wrong; paint, hit-test, the sequencer and MIDI export have
+//              always agreed on the MIDI note.)
+//   Arp:       pitch is note-index into the held chord
+//   Chord:     pitch is scale-degree (1..7 diatonic, higher for extended)
+// ---------------------------------------------------------------------------
+
+struct Note
+{
+    int   pitch       = 60;     // meaning varies by mode (see above)
+    float velocity    = 0.8f;   // 0.0 to 1.0
+    float gate        = 0.5f;   // fraction of a single step's duration (gate tail)
+    bool  slide       = false;  // Mono mode only — legato/portamento to next note
+
+    // How many grid columns this note OCCUPIES. 1 = a single step, N = spans
+    // N steps with no retrigger — note-on at the starting step, note-off
+    // after (lengthSteps * stepSamples * gate). Drawn as one wide rectangle.
+    int   lengthSteps = 1;
+
+    // Per-note probability (0..1). Rolled once each time the note would fire.
+    // 1.0 = always fires (default). Lets a single step have a 100% kick AND
+    // a 30% snare flam — the per-step Percent trig was column-wide which
+    // didn't fit Poly/Drum where a step is multiple independent notes.
+    float probability = 1.0f;
+
+    // Chord-mode per-note overrides. -1 / sentinel = use the Act-level
+    // ChordSettings.voicing / rootOctave. Lets a progression mix triads,
+    // 7ths, sus chords, octave hops without forcing the whole Act to one
+    // voicing.
+    int   chordVoicingOverride = -1;   // -1 = inherit; else cast<ChordVoicing>
+    int   chordOctaveOverride  = -99;  // -99 = inherit; else absolute octave 1..7
+};
+
+// ---------------------------------------------------------------------------
+// P-lock (per-cell parameter override at any sequencer layer)
+// ---------------------------------------------------------------------------
+
+struct PLock
+{
+    juce::String paramID;       // matches a plugin parameter ID
+    float        value = 0.0f;
+};
+
+// ---------------------------------------------------------------------------
+// LFO
+// ---------------------------------------------------------------------------
+
+enum class LFOShape
+{
+    Sine,
+    Triangle,
+    Saw,
+    Square,
+    SampleHold,
+    AHDEnvelope,
+    VelocityFollower
+};
+
+struct LFOConfig
+{
+    LFOShape shape           = LFOShape::Sine;
+    bool     synced          = true;
+    float    rateHz          = 1.0f;      // when !synced
+    int      rateDivision    = 16;        // when synced (1/16 etc.)
+    float    depth           = 0.0f;      // bipolar -1..1
+    bool     resetOnSwitch   = true;      // reset phase when Act becomes active
+    int      crossModTarget  = -1;        // other LFO slot index (0..3) or -1
+    float    crossModAmount  = 0.0f;      // bipolar -1..1
+    int      crossModParam   = 0;         // 0 = modulate target's rate, 1 = its depth
+
+    // Destinations — can target internal param, MIDI CC, or both
+    juce::String internalTargetParamID;   // empty = no internal target (see lfo_target)
+    int          midiCCNumber   = -1;     // -1 = no CC output, else 0..127
+    int          midiCCChannel  = 1;      // 1..16
+};
+
+// Well-known internal LFO destination IDs. The Sequencer consumes these at
+// step-fire time: velocity and gate are additive bipolar offsets on the final
+// 0..1 values; probability biases each note's per-note probability roll.
+namespace lfo_target
+{
+    constexpr const char* velocity    = "velocity";
+    constexpr const char* gate        = "gate";
+    constexpr const char* probability = "probability";
+}
+
+// ---------------------------------------------------------------------------
+// Velocity curve + scale
+// ---------------------------------------------------------------------------
+
+enum class VelocityCurve
+{
+    Linear,
+    Soft,
+    Hard,
+    AccentOdd,
+    AccentEven,
+    AccentDownbeat
+};
+
+enum class Scale
+{
+    Chromatic,
+    Major,
+    NaturalMinor,
+    HarmonicMinor,
+    MelodicMinor,
+    Dorian,
+    Phrygian,
+    Lydian,
+    Mixolydian,
+    Locrian,
+    PentatonicMajor,
+    PentatonicMinor,
+    Blues
+};
+
+// ---------------------------------------------------------------------------
+// Mode-specific Act settings
+// ---------------------------------------------------------------------------
+
+struct DrumLane
+{
+    int          midiNote        = 36;            // default kick (C1, GM)
+    juce::String name            = "Lane";
+    float        velocityScale   = 1.0f;
+    int          channelOverride = -1;            // -1 = inherit Act channel
+    bool         muted           = false;
+    bool         soloed          = false;
+
+    // Per-lane display colour (ARGB). 0 = fall back to the palette default.
+    // Steve assigns: Kick=red, Snare=green, HH-C=orange, HH-O=yellow, Tom-L=dark
+    // blue, Tom-R=purple, FX=pink, Clap=white.
+    juce::uint32 colourARGB      = 0;
+};
+
+struct DrumSettings
+{
+    std::vector<DrumLane> lanes;                  // 4..16; populated with GM drum map at init
+};
+
+// Arp v2 design: the grid in Arp mode looks like Poly (scale-degree rows).
+// User places pitches in the grid — those notes become the "pool". Each
+// active step fires one pool note, picked by `pattern`:
+//   AsPlaced  — walk pool in PLACEMENT order (left-to-right grid scan).
+//   Up        — sort pool ascending; advance one position per fire.
+//   Down      — same, descending.
+//   UpDown    — triangle wave through the sorted pool.
+//   Random    — pick a pool note at random.
+//   RandomWalk — random ±1 step from the previous pool index.
+//   Pedal     — alternate between root (lowest pool note) and others.
+//   Converge  — outside-in (lowest, highest, second-lowest, second-highest...).
+//   Diverge   — inside-out (centre outwards).
+// Live held-chord input is still tolerated and merged into the pool, but
+// is no longer required to drive Arp mode.
+enum class ArpPattern { AsPlaced, Up, Down, UpDown, Random, RandomWalk, Pedal, Converge, Diverge };
+
+struct ArpSettings
+{
+    // Default to 2-octave range so a single placed pitch still produces an
+    // audibly walking arp (root → root+12). Users can tighten back to 1 or
+    // widen to 4 from the Arp config menu.
+    int        octaveRange = 2;                   // 1..4
+
+    // v2 pattern selector. Default is Up so a fresh Arp Act actually
+    // arpeggiates the moment the user places a few notes.
+    ArpPattern pattern     = ArpPattern::Up;
+
+    // Arp's own rate, expressed in the same encoding as seqRateDivision:
+    //   4 = 1/4, 6 = 1/4T, 8 = 1/8, 12 = 1/8T, 16 = 1/16, 24 = 1/16T,
+    //   32 = 1/32, 48 = 1/32T.
+    // The engine compares this against the active Act's step rate at fire
+    // time: arp fires N pool-walks per step where
+    //     N = max(1, round(rateDivision / act.seqRateDivision))
+    // so a 1/4 grid with 1/16 arp produces 4 arp fires per step, and a
+    // 1/16 grid with 1/16 arp produces one fire per step (no sub-stepping).
+    // Default 16 (1/16) lines up with the default grid rate for a 1:1 feel.
+    int rateDivision       = 16;
+};
+
+enum class ChordVoicing   { Triad, Seventh, Ninth, Eleventh, Thirteenth, Sus2, Sus4 };
+enum class ChordInversion { Root, First, Second, Third };
+enum class ChordSpread    { Close, Open, Drop2, Drop3 };
+
+struct ChordSettings
+{
+    ChordVoicing  voicing              = ChordVoicing::Triad;
+    ChordInversion inversion           = ChordInversion::Root;
+    ChordSpread   spread               = ChordSpread::Close;
+    bool          includeExtendedDegrees = false;
+
+    // Octave for chord roots (4 = middle-octave). Applies per-Act; users
+    // can shift the whole chord progression up/down without changing
+    // their grid placements.
+    int           rootOctave           = 4;             // 1..7
+};
+
+// ---------------------------------------------------------------------------
+// Grid step (per-step data inside an Act)
+//
+// Fields apply in every mode. Interpretation of Note::pitch varies by mode.
+// ---------------------------------------------------------------------------
+
+struct GridStep
+{
+    std::vector<Note>  notes;                     // empty = step inactive
+    int                ratchetCount = 1;          // 1, 2, 3, 4, 6, or 8
+    TrigCondition      trig;
+    std::vector<PLock> pLocks;
+    bool               muted      = false;
+    bool               chordStab  = false;        // Arp mode: play all held notes on this step
+
+    // Per-step timing nudge in fractions of a step (-0.5 .. 0.5). Applied on
+    // top of the Act's swing at boundary time — the Humanize tool writes
+    // small random nudges here so timing feel is baked, visible, and
+    // undoable rather than re-rolled every pass.
+    float              timingNudge = 0.0f;
+};
+
+// ---------------------------------------------------------------------------
+// Act (one 16-step pattern in its chosen mode)
+// ---------------------------------------------------------------------------
+
+struct Act
+{
+    juce::String name    = "Act";
+    Mode         mode    = Mode::Poly;
+
+    // Voicing / key
+    Scale scale             = Scale::Major;
+    int   key               = 0;                  // 0 = C .. 11 = B
+    int   octaveTranspose   = 0;
+
+    // Dynamics and feel
+    VelocityCurve velocityCurve   = VelocityCurve::Linear;
+    float         velocityJitter  = 0.0f;         // 0..1 humanisation
+    float         defaultGate     = 0.5f;
+    float         microTiming     = 0.0f;         // 0..1 timing humanisation
+
+    // Timing
+    int           seqRateDivision = 16;           // 16 = 1/16, 8 = 1/8, etc.
+    TransportMode transportMode   = TransportMode::Forward;
+
+    // Active step count — step indices 0..length-1 play, the rest are stored
+    // but skipped at playback (and visually dimmed). Max 64.
+    int           length          = 16;
+    int           pageCount       = 1;            // 1..4, derived from length
+
+    // Routing
+    int           midiChannel     = 1;            // 1..16
+
+    // Data
+    //
+    // steps[] is the currently-visible pattern. When the user switches modes,
+    // we stash the current pattern into modeStash[oldMode] and load
+    // modeStash[newMode] into steps[]. This means each Act keeps a separate
+    // pattern per mode — flipping Poly -> Drum -> Poly preserves both
+    // patterns. Slots are indexed by (int) Mode; 0..4 = Mono,Poly,Drum,Arp,Chord.
+    // Up to 64 steps; paged UI shows one page of 16 at a time.
+    std::array<GridStep, 64>              steps;
+    std::array<std::array<GridStep, 64>, 5> modeStash { {} };
+    std::array<LFOConfig, 4>              lfos;
+
+    // Mode-specific
+    ArpSettings   arp;
+    ChordSettings chord;
+    DrumSettings  drum;
+
+    // Runtime (not serialised)
+    int  playCount      = 0;                      // Block counter for this Act
+    int  lastFiredStep  = -1;
+};
+
+// ---------------------------------------------------------------------------
+// Block
+// ---------------------------------------------------------------------------
+
+// Sentinel values used for BlockCell::actIndex:
+//   ≥ 0 : stamp the given Act (plays it)
+//   -1  : empty — carry forward whatever Act is currently active
+//   -2  : BLANK — explicit silence; output is suppressed for the cell's duration
+constexpr int kBlockCellEmpty = -1;
+constexpr int kBlockCellBlank = -2;
+
+struct BlockCell
+{
+    int                 actIndex         = kBlockCellEmpty;
+    TrigCondition       trig;
+    std::optional<bool> retriggerOverride;       // nullopt = use default (true)
+    std::vector<PLock>  pLocks;                  // Block-level p-locks on Act params
+};
+
+struct Block
+{
+    juce::String   name              = "Block";
+    int            seqRateDivision   = 1;         // 1 = 1 bar, 2 = 1/2 bar, etc.
+    TransportMode  transportMode     = TransportMode::Forward;
+    int            length            = 16;        // active cell count
+    int            pageCount         = 1;         // 1..4
+
+    std::array<BlockCell, 64> cells;              // 4 pages * 16 cells max
+
+    bool           freeze            = false;     // automatable Block Freeze toggle
+
+    // Runtime (not serialised)
+    int  playCount      = 0;                      // Song counter for this Block
+    int  lastFiredCell  = -1;
+};
+
+// ---------------------------------------------------------------------------
+// Song
+// ---------------------------------------------------------------------------
+
+struct SongCell
+{
+    int                 blockIndex    = -1;      // -1 = empty (carry forward)
+    int                 cycleCount    = 1;       // how many Block cycles before Song advances
+    std::optional<int>  explicitBars;            // alternative to cycleCount
+    TrigCondition       trig;
+    std::vector<PLock>  pLocks;                  // Song-level p-locks on Block/Act params
+};
+
+struct Song
+{
+    TransportMode transportMode = TransportMode::Forward;
+    int           length        = 16;
+    int           pageCount     = 1;
+    std::array<SongCell, 64> cells;
+
+    // User-configurable loop region
+    int loopStart = 0;
+    int loopEnd   = 15;
+
+    // Runtime
+    int  lastFiredCell = -1;
+};
+
+// ---------------------------------------------------------------------------
+// Project (one per plugin instance)
+// ---------------------------------------------------------------------------
+
+struct Project
+{
+    std::array<Act,   16> acts;
+    std::array<Block, 16> blocks;
+    Song                  song;
+
+    // Instance-level settings
+    Mode  instanceMode     = Mode::Poly;          // Mono / Poly / Drum / Arp / Chord
+    int   polyphonyCap     = 8;                   // Poly mode only
+    bool  songModeEnabled  = false;               // hides/shows the Song panel in the editor
+
+    // When false, the Block sequencer is bypassed and only the user's
+    // currently-edited Act loops in isolation. Lets the user audition /
+    // edit a single Act without the Block driving Act switches. Default
+    // OFF — most users start by writing one Act at a time, and turning
+    // SEQ ON is the explicit move when they're ready to chain blocks.
+    bool  blockSequencerEnabled = false;
+    // UI-only — collapses the Block region in the editor. Doesn't affect
+    // the sequencer; just hides the strip so the Act grid takes its room.
+    bool  blockRegionVisible    = true;
+
+    // MIDI input filter for the Arp held-chord absorption. 0 = omni (any
+    // channel), 1..16 = specific channel.
+    int   arpInputChannel  = 0;
+
+    // MIDI-learn target: when learnNextCC is true, the next incoming CC on
+    // any channel is captured and stored as the "switch to Act" controller.
+    // Value 0..127 is scaled to 0..(acts.size()-1).
+    bool  learnNextCC      = false;
+    int   ccForActSelect   = -1;                  // -1 = unassigned
+    int   ccChannelForActSelect = 0;              // 0 = omni
+
+    // Set to true once the user has interacted with the plugin at least once.
+    // Drives the first-run onboarding hint overlay.
+    bool  hasInteracted    = false;
+
+    // ---- UI preferences (persisted per instance) ----
+    // Global UI scale — the editor scales ALL content (fonts included) by
+    // this factor via a transform on its content holder. 1.0 .. 1.5.
+    float uiScale = 1.0f;
+    // Vertical zoom for pitched grids (Mono/Poly/Arp): how many scale rows
+    // are visible at once. Fewer rows = taller cells. 8 .. 21.
+    int   pitchedVisibleRows = 21;
+
+    // ---- Chord assist (Poly mode) ----
+    // When on, a left-click in Poly stamps a diatonic chord — thirds stacked
+    // in the Act's scale from the clicked row — as REAL, individually
+    // editable notes. WYSIWYG replacement for the old Chord-mode grid.
+    bool chordAssistOn        = false;
+    int  chordAssistVoicing   = 0;   // 0 triad, 1 seventh, 2 ninth, 3 sus2, 4 sus4
+    int  chordAssistInversion = 0;   // 0 root, 1 first, 2 second
+
+    enum class ClockSource { HostSync, Internal, MidiSlave };
+    ClockSource clockSource   = ClockSource::HostSync;
+    float       internalBPM   = 120.0f;
+};
+
+} // namespace gridtheory

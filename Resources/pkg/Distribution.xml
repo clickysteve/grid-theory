@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Grid Theory</title>
+    <organization>com.amfas</organization>
+
+    <!-- System-wide install; requires admin password (standard for audio plugins). -->
+    <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
+
+    <!-- Single-screen install. No customisation. -->
+    <options customize="never" require-scripts="false" rootVolumeOnly="true" hostArchitectures="arm64,x86_64"/>
+
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="10.13"/>
+        </allowed-os-versions>
+    </volume-check>
+
+    <welcome file="welcome.txt" mime-type="text/plain"/>
+
+    <choices-outline>
+        <line choice="gridtheory.au"/>
+    </choices-outline>
+
+    <choice id="gridtheory.au"
+            title="Audio Unit (AU MIDI Effect)"
+            description="Grid Theory AU MIDI Effect for Logic Pro. Installs to /Library/Audio/Plug-Ins/Components."
+            start_selected="true">
+        <pkg-ref id="com.amfas.gridtheory.au"/>
+    </choice>
+
+    <pkg-ref id="com.amfas.gridtheory.au">GridTheory_AU.pkg</pkg-ref>
+</installer-gui-script>

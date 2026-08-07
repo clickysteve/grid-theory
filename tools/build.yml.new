@@ -1,0 +1,176 @@
+# Grid Theory — CI
+#
+# Three-platform build on every push and PR:
+#   macOS   — both AU components (aumi + aumu) via Xcode, plus VST3 + CLAP
+#   Linux   — Instrument VST3 + CLAP
+#   Windows — Instrument VST3 + CLAP
+# Unit tests (SeqHelpers + LFOEngine) build and run on macOS and Linux.
+# pluginval validates the VST3 on macOS and Linux.
+# JUCE is not vendored — cloned fresh at the pinned ref, matching local dev.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+env:
+  JUCE_REF: "8.0.4"
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Clone JUCE
+        run: git clone --depth 1 --branch "${JUCE_REF}" https://github.com/juce-framework/JUCE.git JUCE
+
+      - name: Preflight (static checks)
+        run: /usr/bin/python3 tools/preflight.py
+
+      - name: Configure
+        run: cmake -B build -G Xcode
+
+      - name: Build plugins (Release)
+        run: cmake --build build --config Release 2>&1 | tee build.log
+
+      - name: Build + run unit tests
+        run: |
+          cmake --build build --config Release --target GridTheoryTests
+          cmake --build build --config Release --target LFOEngineTests
+          cmake --build build --config Release --target SequencerSongTests
+          cmake --build build --config Release --target MidiExportTests
+          for name in GridTheoryTests LFOEngineTests SequencerSongTests MidiExportTests; do
+            BIN=$(find build -name "$name" -perm +111 -type f | head -n 1)
+            if [[ -z "$BIN" ]]; then echo "$name binary not found"; exit 1; fi
+            echo "Running $BIN"
+            "$BIN"
+          done
+
+      - name: pluginval (VST3)
+        run: |
+          curl -L "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip" -o pluginval.zip
+          unzip -q pluginval.zip
+          ./pluginval.app/Contents/MacOS/pluginval \
+            --strictness-level 5 --skip-gui-tests --validate \
+            "build/GridTheoryInst_artefacts/Release/VST3/Grid Theory Capture.vst3"
+
+      - name: Package
+        run: |
+          mkdir -p staging
+          cp -r "build/GridTheoryInst_artefacts/Release/VST3/Grid Theory Capture.vst3" staging/
+          cp -r "build/GridTheoryInst_artefacts/Release/CLAP/Grid Theory Capture.clap" staging/
+          cp -r "build/GridTheory_artefacts/Release/AU/Grid Theory.component" staging/
+          cp -r "build/GridTheoryInst_artefacts/Release/AU/Grid Theory Capture.component" staging/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GridTheory-macOS
+          path: staging/
+          retention-days: 90
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build-log
+          path: build.log
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install JUCE dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libjack-jackd2-dev libfreetype6-dev libx11-dev \
+            libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev \
+            libxrandr-dev libxrender-dev libwebkit2gtk-4.1-dev \
+            libcurl4-openssl-dev libgl1-mesa-dev mesa-common-dev xvfb
+
+      - name: Clone JUCE
+        run: git clone --depth 1 --branch "${JUCE_REF}" https://github.com/juce-framework/JUCE.git JUCE
+
+      - name: Preflight (static checks)
+        run: python3 tools/preflight.py
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build VST3 + CLAP
+        run: |
+          cmake --build build --target GridTheoryInst_VST3 --parallel
+          cmake --build build --target GridTheoryInst_CLAP --parallel
+
+      - name: Build + run unit tests
+        run: |
+          cmake --build build --target GridTheoryTests --parallel
+          cmake --build build --target LFOEngineTests --parallel
+          cmake --build build --target SequencerSongTests --parallel
+          cmake --build build --target MidiExportTests --parallel
+          ./build/GridTheoryTests
+          ./build/LFOEngineTests
+          ./build/SequencerSongTests
+          ./build/MidiExportTests
+
+      - name: pluginval (VST3)
+        run: |
+          curl -L "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip" -o pluginval.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval \
+            --strictness-level 5 --skip-gui-tests --validate \
+            "build/GridTheoryInst_artefacts/Release/VST3/Grid Theory Capture.vst3"
+
+      - name: Package
+        run: |
+          mkdir -p staging
+          cp -r "build/GridTheoryInst_artefacts/Release/VST3/Grid Theory Capture.vst3" staging/
+          cp -r "build/GridTheoryInst_artefacts/Release/CLAP/Grid Theory Capture.clap" staging/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GridTheory-Linux
+          path: staging/
+          retention-days: 90
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Clone JUCE
+        shell: bash
+        run: git clone --depth 1 --branch "${JUCE_REF}" https://github.com/juce-framework/JUCE.git JUCE
+
+      - name: Configure (CMake + Visual Studio)
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build VST3 + CLAP
+        run: |
+          cmake --build build --config Release --target GridTheoryInst_VST3
+          cmake --build build --config Release --target GridTheoryInst_CLAP
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p staging
+          cp -r "build/GridTheoryInst_artefacts/Release/VST3/Grid Theory Capture.vst3" staging/
+          cp -r "build/GridTheoryInst_artefacts/Release/CLAP/Grid Theory Capture.clap" staging/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GridTheory-Windows
+          path: staging/
+          retention-days: 90

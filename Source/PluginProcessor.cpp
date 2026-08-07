@@ -1,0 +1,1377 @@
+// PluginProcessor.cpp
+//
+// Wires the Sequencer into processBlock. The sequencer reads the live
+// Project state (protected by stateLock) and emits MIDI note events.
+//
+// XML serialization covers Project (Acts with steps/notes, Blocks with cells,
+// Song structure, instance-level mode & clock source). Enough for session
+// round-trips and presets.
+
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+using namespace gridtheory;
+
+namespace
+{
+    // Swap two Projects WITHOUT putting one on the stack.
+    //
+    // std::swap would resolve to the generic three-move template, which
+    // materialises a full 550,624-byte automatic temporary. Combined with the
+    // caller's own local that is over 1 MB in a single stack frame, which is
+    // the entire default thread stack reserve on Windows. The temporary lives
+    // on the heap instead; the three moves are still just pointer steals, so
+    // no note vector is freed while the lock is held.
+    void swapProjectsViaHeap (Project& a, Project& b,
+                              std::unique_ptr<Project>& scratch)
+    {
+        jassert (scratch != nullptr);
+        *scratch = std::move (a);
+        a        = std::move (b);
+        b        = std::move (*scratch);
+    }
+}
+
+namespace
+{
+    // XML helpers -------------------------------------------------------------
+
+    juce::String modeToString (Mode m)
+    {
+        switch (m)
+        {
+            case Mode::Mono:  return "Mono";
+            case Mode::Poly:  return "Poly";
+            case Mode::Drum:  return "Drum";
+            case Mode::Arp:   return "Arp";
+            case Mode::Chord: return "Chord";
+        }
+        return "Poly";
+    }
+
+    Mode modeFromString (const juce::String& s)
+    {
+        if (s == "Mono")  return Mode::Mono;
+        if (s == "Drum")  return Mode::Drum;
+        if (s == "Arp")   return Mode::Arp;
+        if (s == "Chord") return Mode::Chord;
+        return Mode::Poly;
+    }
+
+    juce::String scaleToString (Scale s)
+    {
+        switch (s)
+        {
+            case Scale::Chromatic:       return "Chromatic";
+            case Scale::Major:           return "Major";
+            case Scale::NaturalMinor:    return "NaturalMinor";
+            case Scale::HarmonicMinor:   return "HarmonicMinor";
+            case Scale::MelodicMinor:    return "MelodicMinor";
+            case Scale::Dorian:          return "Dorian";
+            case Scale::Phrygian:        return "Phrygian";
+            case Scale::Lydian:          return "Lydian";
+            case Scale::Mixolydian:      return "Mixolydian";
+            case Scale::Locrian:         return "Locrian";
+            case Scale::PentatonicMajor: return "PentatonicMajor";
+            case Scale::PentatonicMinor: return "PentatonicMinor";
+            case Scale::Blues:           return "Blues";
+        }
+        return "Major";
+    }
+
+    Scale scaleFromString (const juce::String& s)
+    {
+        if (s == "Chromatic")       return Scale::Chromatic;
+        if (s == "NaturalMinor")    return Scale::NaturalMinor;
+        if (s == "HarmonicMinor")   return Scale::HarmonicMinor;
+        if (s == "MelodicMinor")    return Scale::MelodicMinor;
+        if (s == "Dorian")          return Scale::Dorian;
+        if (s == "Phrygian")        return Scale::Phrygian;
+        if (s == "Lydian")          return Scale::Lydian;
+        if (s == "Mixolydian")      return Scale::Mixolydian;
+        if (s == "Locrian")         return Scale::Locrian;
+        if (s == "PentatonicMajor") return Scale::PentatonicMajor;
+        if (s == "PentatonicMinor") return Scale::PentatonicMinor;
+        if (s == "Blues")           return Scale::Blues;
+        return Scale::Major;
+    }
+
+    void writeTrig (juce::XmlElement& xml, const TrigCondition& t)
+    {
+        xml.setAttribute ("trigType", (int) t.type);
+        xml.setAttribute ("trigN",    t.ratioN);
+        xml.setAttribute ("trigM",    t.ratioM);
+        xml.setAttribute ("trigPct",  t.percent);
+    }
+
+    void readTrig (const juce::XmlElement& xml, TrigCondition& t)
+    {
+        t.type    = (TrigConditionType) xml.getIntAttribute ("trigType", 0);
+        t.ratioN  = xml.getIntAttribute    ("trigN",   1);
+        t.ratioM  = xml.getIntAttribute    ("trigM",   1);
+        t.percent = (float) xml.getDoubleAttribute ("trigPct", 100.0);
+    }
+
+    void writePLocks (juce::XmlElement& parent, const std::vector<PLock>& locks)
+    {
+        for (const auto& pl : locks)
+        {
+            auto* pe = new juce::XmlElement ("PLock");
+            pe->setAttribute ("paramID", pl.paramID);
+            pe->setAttribute ("value",   pl.value);
+            parent.addChildElement (pe);
+        }
+    }
+
+    void readPLocks (const juce::XmlElement& parent, std::vector<PLock>& locks)
+    {
+        locks.clear();
+        for (auto* pe : parent.getChildWithTagNameIterator ("PLock"))
+        {
+            PLock pl;
+            pl.paramID = pe->getStringAttribute ("paramID");
+            pl.value   = (float) pe->getDoubleAttribute ("value", 0.0);
+            if (pl.paramID.isNotEmpty()) locks.push_back (pl);
+        }
+    }
+
+    juce::XmlElement* stepsToXml (const std::array<GridStep, 64>& steps,
+                                  const juce::String& tagName,
+                                  const juce::String& slotLabel)
+    {
+        auto* xml = new juce::XmlElement (tagName);
+        if (slotLabel.isNotEmpty())
+            xml->setAttribute ("slot", slotLabel);
+        for (int i = 0; i < (int) steps.size(); ++i)
+        {
+            const auto& step = steps[i];
+            auto* s = new juce::XmlElement ("Step");
+            s->setAttribute ("i",         i);
+            s->setAttribute ("ratchet",   step.ratchetCount);
+            s->setAttribute ("muted",     step.muted);
+            s->setAttribute ("chordStab", step.chordStab);
+            // Written only when set — keeps the XML lean for the common case.
+            if (step.timingNudge != 0.0f)
+                s->setAttribute ("nudge", step.timingNudge);
+            writeTrig (*s, step.trig);
+            for (const auto& n : step.notes)
+            {
+                auto* ne = new juce::XmlElement ("Note");
+                ne->setAttribute ("pitch",       n.pitch);
+                ne->setAttribute ("velocity",    n.velocity);
+                ne->setAttribute ("gate",        n.gate);
+                ne->setAttribute ("slide",       n.slide);
+                ne->setAttribute ("lengthSteps", n.lengthSteps);
+                ne->setAttribute ("probability", n.probability);
+                // Chord-mode per-note overrides — written only when set so
+                // the XML stays lean for the common case.
+                if (n.chordVoicingOverride >= 0)
+                    ne->setAttribute ("chordVoicing", n.chordVoicingOverride);
+                if (n.chordOctaveOverride > -90)
+                    ne->setAttribute ("chordOctave", n.chordOctaveOverride);
+                s->addChildElement (ne);
+            }
+            writePLocks (*s, step.pLocks);
+            xml->addChildElement (s);
+        }
+        return xml;
+    }
+
+    void stepsFromXml (const juce::XmlElement& xml, std::array<GridStep, 64>& steps)
+    {
+        for (auto& s : steps) s = GridStep{};
+        for (auto* stepXml : xml.getChildWithTagNameIterator ("Step"))
+        {
+            int i = stepXml->getIntAttribute ("i", -1);
+            if (i < 0 || i >= (int) steps.size()) continue;
+            auto& step = steps[i];
+            step.ratchetCount = stepXml->getIntAttribute ("ratchet", 1);
+            step.muted        = stepXml->getBoolAttribute ("muted", false);
+            step.chordStab    = stepXml->getBoolAttribute ("chordStab", false);
+            step.timingNudge  = juce::jlimit (-0.5f, 0.5f,
+                                    (float) stepXml->getDoubleAttribute ("nudge", 0.0));
+            readTrig (*stepXml, step.trig);
+            step.notes.clear();
+            for (auto* noteXml : stepXml->getChildWithTagNameIterator ("Note"))
+            {
+                Note n;
+                n.pitch       = noteXml->getIntAttribute ("pitch", 60);
+                n.velocity    = (float) noteXml->getDoubleAttribute ("velocity", 0.8);
+                n.gate        = (float) noteXml->getDoubleAttribute ("gate", 0.5);
+                n.slide       = noteXml->getBoolAttribute ("slide", false);
+                n.lengthSteps = noteXml->getIntAttribute ("lengthSteps", 1);
+                n.probability = (float) noteXml->getDoubleAttribute ("probability", 1.0);
+                n.chordVoicingOverride = noteXml->getIntAttribute ("chordVoicing", -1);
+                if (n.chordVoicingOverride >= 0)
+                    n.chordVoicingOverride = juce::jmin (n.chordVoicingOverride,
+                                                         (int) ChordVoicing::Sus4);
+                n.chordOctaveOverride  = noteXml->getIntAttribute ("chordOctave", -99);
+                if (n.chordOctaveOverride > -90)
+                    n.chordOctaveOverride = juce::jlimit (1, 7, n.chordOctaveOverride);
+                step.notes.push_back (n);
+            }
+            readPLocks (*stepXml, step.pLocks);
+        }
+    }
+
+    juce::XmlElement* actToXml (const Act& act)
+    {
+        auto* xml = new juce::XmlElement ("Act");
+        xml->setAttribute ("name",            act.name);
+        xml->setAttribute ("mode",            modeToString (act.mode));
+        xml->setAttribute ("scale",           scaleToString (act.scale));
+        xml->setAttribute ("key",             act.key);
+        xml->setAttribute ("octaveTranspose", act.octaveTranspose);
+        xml->setAttribute ("velocityCurve",   (int) act.velocityCurve);
+        xml->setAttribute ("velocityJitter",  act.velocityJitter);
+        xml->setAttribute ("defaultGate",     act.defaultGate);
+        xml->setAttribute ("microTiming",     act.microTiming);
+        xml->setAttribute ("midiChannel",     act.midiChannel);
+        xml->setAttribute ("seqRateDivision", act.seqRateDivision);
+        xml->setAttribute ("length",          act.length);
+        xml->setAttribute ("transportMode",   (int) act.transportMode);
+
+        // Arp + Chord per-Act settings — these were silently dropped before
+        // (a session reload reset arp pattern / chord voicing to defaults).
+        xml->setAttribute ("arpPattern",      (int) act.arp.pattern);
+        xml->setAttribute ("arpOctaveRange",  act.arp.octaveRange);
+        xml->setAttribute ("arpRateDivision", act.arp.rateDivision);
+        xml->setAttribute ("chordVoicing",    (int) act.chord.voicing);
+        xml->setAttribute ("chordInversion",  (int) act.chord.inversion);
+        xml->setAttribute ("chordSpread",     (int) act.chord.spread);
+        xml->setAttribute ("chordExtended",   act.chord.includeExtendedDegrees);
+        xml->setAttribute ("chordRootOctave", act.chord.rootOctave);
+
+        // LFO slots — full config per slot so LFO setups survive session
+        // reloads and live inside presets.
+        auto* lfosXml = new juce::XmlElement ("LFOs");
+        for (int li = 0; li < 4; ++li)
+        {
+            const auto& L = act.lfos[li];
+            auto* le = new juce::XmlElement ("LFO");
+            le->setAttribute ("i",              li);
+            le->setAttribute ("shape",          (int) L.shape);
+            le->setAttribute ("synced",         L.synced);
+            le->setAttribute ("rateHz",         L.rateHz);
+            le->setAttribute ("rateDivision",   L.rateDivision);
+            le->setAttribute ("depth",          L.depth);
+            le->setAttribute ("resetOnSwitch",  L.resetOnSwitch);
+            le->setAttribute ("crossModTarget", L.crossModTarget);
+            le->setAttribute ("crossModAmount", L.crossModAmount);
+            le->setAttribute ("crossModParam",  L.crossModParam);
+            le->setAttribute ("internalTarget", L.internalTargetParamID);
+            le->setAttribute ("ccNumber",       L.midiCCNumber);
+            le->setAttribute ("ccChannel",      L.midiCCChannel);
+            lfosXml->addChildElement (le);
+        }
+        xml->addChildElement (lfosXml);
+
+        // Drum lanes — name, MIDI note, colour, channel override, velocity
+        // scale, mute/solo. Serialised so renames + custom colours survive
+        // session reloads.
+        auto* drumXml = new juce::XmlElement ("Drum");
+        for (int li = 0; li < (int) act.drum.lanes.size(); ++li)
+        {
+            const auto& L = act.drum.lanes[li];
+            auto* le = new juce::XmlElement ("Lane");
+            le->setAttribute ("i",          li);
+            le->setAttribute ("name",       L.name);
+            le->setAttribute ("midiNote",   L.midiNote);
+            le->setAttribute ("colourARGB", (int) L.colourARGB);
+            le->setAttribute ("channel",    L.channelOverride);
+            le->setAttribute ("velScale",   L.velocityScale);
+            le->setAttribute ("muted",      L.muted);
+            le->setAttribute ("soloed",     L.soloed);
+            drumXml->addChildElement (le);
+        }
+        xml->addChildElement (drumXml);
+
+        // Active steps (in the current mode).
+        xml->addChildElement (stepsToXml (act.steps, "Steps", {}));
+
+        // Per-mode stashed patterns — indexed by integer-valued Mode.
+        static const char* slotLabels[] = { "Mono", "Poly", "Drum", "Arp", "Chord" };
+        auto* stash = new juce::XmlElement ("ModeStash");
+        for (int slot = 0; slot < 5; ++slot)
+            stash->addChildElement (stepsToXml (act.modeStash[slot], "Pattern", slotLabels[slot]));
+        xml->addChildElement (stash);
+        return xml;
+    }
+
+    void actFromXml (const juce::XmlElement& xml, Act& act)
+    {
+        act.name            = xml.getStringAttribute ("name", act.name);
+        act.mode            = modeFromString (xml.getStringAttribute ("mode", "Poly"));
+        act.scale           = scaleFromString (xml.getStringAttribute ("scale", "Major"));
+        act.key             = xml.getIntAttribute ("key", 0);
+        act.octaveTranspose = xml.getIntAttribute ("octaveTranspose", 0);
+        act.velocityCurve   = (VelocityCurve) xml.getIntAttribute ("velocityCurve", 0);
+        act.velocityJitter  = (float) xml.getDoubleAttribute ("velocityJitter", 0.0);
+        act.defaultGate     = (float) xml.getDoubleAttribute ("defaultGate", 0.5);
+        act.microTiming     = (float) xml.getDoubleAttribute ("microTiming", 0.0);
+        act.midiChannel     = xml.getIntAttribute ("midiChannel", 1);
+        // Clamped on READ, unlike before. This value becomes a loop bound in
+        // the sequencer's boundary walk (blockCellPpq = 4.0 / division), so a
+        // corrupt or hand-edited session carrying something like 1000000 made
+        // the audio thread push half a million boundaries into a vector every
+        // block. Every neighbouring field was already clamped; these two were
+        // the only numerics reaching a loop bound that were not.
+        act.seqRateDivision = juce::jlimit (1, 128,
+                                  xml.getIntAttribute ("seqRateDivision", 16));
+        act.length          = juce::jlimit (1, 64, xml.getIntAttribute ("length", 16));
+        act.transportMode   = (TransportMode) xml.getIntAttribute ("transportMode", 0);
+
+        // Arp + Chord settings (absent in older saves -> struct defaults).
+        // Enum reads are clamped so a corrupt / hand-edited file can't hand
+        // the audio thread an out-of-range enum to switch on.
+        act.arp.pattern       = (ArpPattern) juce::jlimit (0, (int) ArpPattern::Diverge,
+                                    xml.getIntAttribute ("arpPattern", (int) act.arp.pattern));
+        act.arp.octaveRange   = juce::jlimit (1, 4,  xml.getIntAttribute ("arpOctaveRange", act.arp.octaveRange));
+        act.arp.rateDivision  = juce::jlimit (1, 64, xml.getIntAttribute ("arpRateDivision", act.arp.rateDivision));
+        act.chord.voicing     = (ChordVoicing)   juce::jlimit (0, (int) ChordVoicing::Sus4,
+                                    xml.getIntAttribute ("chordVoicing",   (int) act.chord.voicing));
+        act.chord.inversion   = (ChordInversion) juce::jlimit (0, (int) ChordInversion::Third,
+                                    xml.getIntAttribute ("chordInversion", (int) act.chord.inversion));
+        act.chord.spread      = (ChordSpread)    juce::jlimit (0, (int) ChordSpread::Drop3,
+                                    xml.getIntAttribute ("chordSpread",    (int) act.chord.spread));
+        act.chord.includeExtendedDegrees = xml.getBoolAttribute ("chordExtended", act.chord.includeExtendedDegrees);
+        act.chord.rootOctave  = juce::jlimit (1, 7, xml.getIntAttribute ("chordRootOctave", act.chord.rootOctave));
+
+        // LFO slots (absent in older saves -> defaults).
+        if (auto* lfosXml = xml.getChildByName ("LFOs"))
+        {
+            for (auto* le : lfosXml->getChildWithTagNameIterator ("LFO"))
+            {
+                int li = le->getIntAttribute ("i", -1);
+                if (li < 0 || li >= 4) continue;
+                auto& L = act.lfos[li];
+                L.shape          = (LFOShape) juce::jlimit (0, (int) LFOShape::VelocityFollower,
+                                                            le->getIntAttribute ("shape", 0));
+                L.synced         = le->getBoolAttribute   ("synced", true);
+                L.rateHz         = (float) le->getDoubleAttribute ("rateHz", 1.0);
+                L.rateDivision   = juce::jlimit (1, 64, le->getIntAttribute ("rateDivision", 16));
+                L.depth          = juce::jlimit (-1.0f, 1.0f,
+                                                 (float) le->getDoubleAttribute ("depth", 0.0));
+                L.resetOnSwitch  = le->getBoolAttribute   ("resetOnSwitch", true);
+                L.crossModTarget = juce::jlimit (-1, 3, le->getIntAttribute ("crossModTarget", -1));
+                L.crossModAmount = juce::jlimit (-1.0f, 1.0f,
+                                                 (float) le->getDoubleAttribute ("crossModAmount", 0.0));
+                L.crossModParam  = juce::jlimit (0, 1, le->getIntAttribute ("crossModParam", 0));
+                L.internalTargetParamID = le->getStringAttribute ("internalTarget");
+                L.midiCCNumber   = juce::jlimit (-1, 127, le->getIntAttribute ("ccNumber", -1));
+                // CC0 (Bank Select) is deliberately not offered anywhere in
+                // the UI — the combo would show "(off)" while the engine
+                // still emitted. Normalise a hand-edited 0 to off.
+                if (L.midiCCNumber == 0) L.midiCCNumber = -1;
+                L.midiCCChannel  = juce::jlimit (1, 16,   le->getIntAttribute ("ccChannel", 1));
+            }
+        }
+
+        // Drum lanes — overwrite defaults if present in XML.
+        if (auto* drumXml = xml.getChildByName ("Drum"))
+        {
+            act.drum.lanes.clear();
+            for (auto* le : drumXml->getChildWithTagNameIterator ("Lane"))
+            {
+                DrumLane L;
+                L.name            = le->getStringAttribute ("name",       L.name);
+                L.midiNote        = le->getIntAttribute    ("midiNote",   L.midiNote);
+                L.colourARGB      = (juce::uint32) le->getIntAttribute ("colourARGB", 0);
+                L.channelOverride = le->getIntAttribute    ("channel",    -1);
+                L.velocityScale   = (float) le->getDoubleAttribute ("velScale", 1.0);
+                L.muted           = le->getBoolAttribute   ("muted",      false);
+                L.soloed          = le->getBoolAttribute   ("soloed",     false);
+                act.drum.lanes.push_back (L);
+            }
+        }
+
+        // New format: <Steps>/<ModeStash> blocks. Old format: <Step> children
+        // directly under <Act>. Detect and handle both.
+        if (auto* stepsXml = xml.getChildByName ("Steps"))
+        {
+            stepsFromXml (*stepsXml, act.steps);
+        }
+        else
+        {
+            // Legacy: <Step> elements on the Act node itself.
+            stepsFromXml (xml, act.steps);
+        }
+
+        if (auto* stash = xml.getChildByName ("ModeStash"))
+        {
+            static const char* slotLabels[] = { "Mono", "Poly", "Drum", "Arp", "Chord" };
+            for (auto* p : stash->getChildWithTagNameIterator ("Pattern"))
+            {
+                auto slotLbl = p->getStringAttribute ("slot");
+                for (int slot = 0; slot < 5; ++slot)
+                    if (slotLbl == slotLabels[slot])
+                        stepsFromXml (*p, act.modeStash[slot]);
+            }
+        }
+        // Always ensure the stash slot for the current mode mirrors the active
+        // steps — keeps round-tripping consistent.
+        act.modeStash[(int) act.mode] = act.steps;
+    }
+
+    juce::XmlElement* blockToXml (const Block& b)
+    {
+        auto* xml = new juce::XmlElement ("Block");
+        xml->setAttribute ("name",            b.name);
+        xml->setAttribute ("seqRateDivision", b.seqRateDivision);
+        xml->setAttribute ("transportMode",   (int) b.transportMode);
+        xml->setAttribute ("length",          b.length);
+        xml->setAttribute ("pageCount",       b.pageCount);
+        xml->setAttribute ("freeze",          b.freeze);
+
+        for (int i = 0; i < (int) b.cells.size(); ++i)
+        {
+            const auto& c = b.cells[i];
+            // Skip only cells that are default in EVERY field. The old check
+            // (`actIndex < 0`) also matched BLANK cells (-2), silently
+            // dropping explicit silences from saved state; and it dropped
+            // cells carrying only a retrigger override or p-locks.
+            if (c.actIndex == kBlockCellEmpty
+                && c.trig.type == TrigConditionType::None
+                && ! c.retriggerOverride.has_value()
+                && c.pLocks.empty())
+                continue;
+            auto* ce = new juce::XmlElement ("Cell");
+            ce->setAttribute ("i",   i);
+            ce->setAttribute ("act", c.actIndex);
+            if (c.retriggerOverride.has_value())
+                ce->setAttribute ("retrigger", *c.retriggerOverride);
+            writeTrig (*ce, c.trig);
+            writePLocks (*ce, c.pLocks);
+            xml->addChildElement (ce);
+        }
+        return xml;
+    }
+
+    void blockFromXml (const juce::XmlElement& xml, Block& b)
+    {
+        b.name            = xml.getStringAttribute ("name", b.name);
+        b.seqRateDivision = juce::jlimit (1, 128,
+                                xml.getIntAttribute ("seqRateDivision", 1));
+        b.transportMode   = (TransportMode) xml.getIntAttribute ("transportMode", 0);
+        // Clamped like Act::length. Block::length was the one length never
+        // clamped on read, and applyTransportMode's fixed 64-entry scratch
+        // returns 0 rather than a shuffled index for anything past it.
+        b.length          = juce::jlimit (1, 64,
+                                xml.getIntAttribute ("length", 16));
+        b.pageCount       = xml.getIntAttribute ("pageCount", 1);
+        b.freeze          = xml.getBoolAttribute ("freeze", false);
+
+        for (auto& c : b.cells)
+            c = BlockCell{};
+
+        for (auto* cellXml : xml.getChildWithTagNameIterator ("Cell"))
+        {
+            int i = cellXml->getIntAttribute ("i", -1);
+            if (i < 0 || i >= (int) b.cells.size()) continue;
+            auto& c = b.cells[i];
+            c.actIndex = juce::jlimit (kBlockCellBlank, 15,
+                                       cellXml->getIntAttribute ("act", -1));
+            if (cellXml->hasAttribute ("retrigger"))
+                c.retriggerOverride = cellXml->getBoolAttribute ("retrigger");
+            readTrig (*cellXml, c.trig);
+            readPLocks (*cellXml, c.pLocks);
+        }
+    }
+
+    juce::XmlElement* projectToXml (const Project& p)
+    {
+        auto* xml = new juce::XmlElement ("GridTheoryProject");
+        xml->setAttribute ("version",       1);
+        xml->setAttribute ("instanceMode",  modeToString (p.instanceMode));
+        xml->setAttribute ("polyphonyCap",  p.polyphonyCap);
+        xml->setAttribute ("songModeEnabled", p.songModeEnabled);
+        // blockSequencerEnabled was missing here, which meant SEQ silently
+        // reverted to OFF on every session reload. It is the one Project
+        // field that changes PLAYBACK semantics (the Sequencer gates all
+        // Block-driven Act switching on it), so a saved arrangement came
+        // back looking correct but playing only the focused Act on loop.
+        xml->setAttribute ("blockSequencerEnabled", p.blockSequencerEnabled);
+        xml->setAttribute ("blockRegionVisible",    p.blockRegionVisible);
+        xml->setAttribute ("clockSource",   (int) p.clockSource);
+        xml->setAttribute ("internalBPM",   p.internalBPM);
+        xml->setAttribute ("arpInputChannel",       p.arpInputChannel);
+        xml->setAttribute ("ccForActSelect",        p.ccForActSelect);
+        xml->setAttribute ("ccChannelForActSelect", p.ccChannelForActSelect);
+        xml->setAttribute ("hasInteracted",         p.hasInteracted);
+        xml->setAttribute ("uiScale",               p.uiScale);
+        xml->setAttribute ("pitchedVisibleRows",    p.pitchedVisibleRows);
+        xml->setAttribute ("chordAssistOn",         p.chordAssistOn);
+        xml->setAttribute ("chordAssistVoicing",    p.chordAssistVoicing);
+        xml->setAttribute ("chordAssistInversion",  p.chordAssistInversion);
+
+        auto* actsXml = new juce::XmlElement ("Acts");
+        for (int i = 0; i < (int) p.acts.size(); ++i)
+        {
+            auto* ax = actToXml (p.acts[i]);
+            ax->setAttribute ("index", i);
+            actsXml->addChildElement (ax);
+        }
+        xml->addChildElement (actsXml);
+
+        auto* blocksXml = new juce::XmlElement ("Blocks");
+        for (int i = 0; i < (int) p.blocks.size(); ++i)
+        {
+            auto* bx = blockToXml (p.blocks[i]);
+            bx->setAttribute ("index", i);
+            blocksXml->addChildElement (bx);
+        }
+        xml->addChildElement (blocksXml);
+
+        // Song — 64 cells + loop region + length/transport.
+        auto* songXml = new juce::XmlElement ("Song");
+        songXml->setAttribute ("length",        p.song.length);
+        songXml->setAttribute ("loopStart",     p.song.loopStart);
+        songXml->setAttribute ("loopEnd",       p.song.loopEnd);
+        songXml->setAttribute ("transportMode", (int) p.song.transportMode);
+        for (int i = 0; i < (int) p.song.cells.size(); ++i)
+        {
+            const auto& c = p.song.cells[i];
+            if (c.blockIndex < 0 && c.cycleCount == 1
+                && c.trig.type == TrigConditionType::None
+                && ! c.explicitBars.has_value()
+                && c.pLocks.empty())
+                continue;
+            auto* ce = new juce::XmlElement ("Cell");
+            ce->setAttribute ("i",      i);
+            ce->setAttribute ("block",  c.blockIndex);
+            ce->setAttribute ("cycles", c.cycleCount);
+            if (c.explicitBars.has_value())
+                ce->setAttribute ("bars", *c.explicitBars);
+            writeTrig (*ce, c.trig);
+            writePLocks (*ce, c.pLocks);
+            songXml->addChildElement (ce);
+        }
+        xml->addChildElement (songXml);
+
+        return xml;
+    }
+
+    void projectFromXml (const juce::XmlElement& xml, Project& p)
+    {
+        p.instanceMode    = modeFromString (xml.getStringAttribute ("instanceMode", "Poly"));
+        p.polyphonyCap    = xml.getIntAttribute ("polyphonyCap", 8);
+        p.songModeEnabled = xml.getBoolAttribute ("songModeEnabled", false);
+        // Sessions written before these were serialised have no attribute,
+        // so fall back to the struct defaults rather than to false/true
+        // blindly.
+        // (Defaults kept in sync with GridTheoryTypes.h by hand; a Project{}
+        // temporary here would construct half a megabyte just to read a bool.)
+        p.blockSequencerEnabled = xml.getBoolAttribute ("blockSequencerEnabled", false);
+        p.blockRegionVisible    = xml.getBoolAttribute ("blockRegionVisible",    true);
+        p.clockSource     = (Project::ClockSource) xml.getIntAttribute ("clockSource", 0);
+        p.internalBPM     = (float) xml.getDoubleAttribute ("internalBPM", 120.0);
+        p.arpInputChannel        = xml.getIntAttribute ("arpInputChannel", 0);
+        p.ccForActSelect         = xml.getIntAttribute ("ccForActSelect", -1);
+        p.ccChannelForActSelect  = xml.getIntAttribute ("ccChannelForActSelect", 0);
+        p.hasInteracted          = xml.getBoolAttribute ("hasInteracted", false);
+        p.uiScale                = juce::jlimit (1.0f, 1.5f,
+                                       (float) xml.getDoubleAttribute ("uiScale", 1.0));
+        p.pitchedVisibleRows     = juce::jlimit (8, 21,
+                                       xml.getIntAttribute ("pitchedVisibleRows", 21));
+        p.chordAssistOn          = xml.getBoolAttribute ("chordAssistOn", false);
+        p.chordAssistVoicing     = juce::jlimit (0, 4, xml.getIntAttribute ("chordAssistVoicing", 0));
+        p.chordAssistInversion   = juce::jlimit (0, 2, xml.getIntAttribute ("chordAssistInversion", 0));
+
+        if (auto* actsXml = xml.getChildByName ("Acts"))
+        {
+            for (auto* ax : actsXml->getChildWithTagNameIterator ("Act"))
+            {
+                int i = ax->getIntAttribute ("index", -1);
+                if (i >= 0 && i < (int) p.acts.size())
+                    actFromXml (*ax, p.acts[i]);
+            }
+        }
+        if (auto* blocksXml = xml.getChildByName ("Blocks"))
+        {
+            for (auto* bx : blocksXml->getChildWithTagNameIterator ("Block"))
+            {
+                int i = bx->getIntAttribute ("index", -1);
+                if (i >= 0 && i < (int) p.blocks.size())
+                    blockFromXml (*bx, p.blocks[i]);
+            }
+        }
+
+        if (auto* songXml = xml.getChildByName ("Song"))
+        {
+            p.song.length        = songXml->getIntAttribute ("length", 16);
+            p.song.loopStart     = songXml->getIntAttribute ("loopStart", 0);
+            p.song.loopEnd       = songXml->getIntAttribute ("loopEnd", 15);
+            p.song.transportMode = (TransportMode) songXml->getIntAttribute ("transportMode", 0);
+            for (auto& c : p.song.cells) c = SongCell{};
+            for (auto* ce : songXml->getChildWithTagNameIterator ("Cell"))
+            {
+                int i = ce->getIntAttribute ("i", -1);
+                if (i < 0 || i >= (int) p.song.cells.size()) continue;
+                auto& c = p.song.cells[i];
+                c.blockIndex = juce::jlimit (-1, 15, ce->getIntAttribute ("block", -1));
+                c.cycleCount = juce::jlimit (1, 64, ce->getIntAttribute ("cycles", 1));
+                if (ce->hasAttribute ("bars"))
+                    c.explicitBars = juce::jlimit (1, 256, ce->getIntAttribute ("bars", 1));
+                readTrig (*ce, c.trig);
+                readPLocks (*ce, c.pLocks);
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Construction
+// ----------------------------------------------------------------------------
+
+GridTheoryProcessor::GridTheoryProcessor()
+    : AudioProcessor (
+       #if JucePlugin_IsSynth
+        // Software Instrument (aumu) build — needs at least one audio output
+        // bus so Logic includes it on a Software Instrument track. Audio is
+        // silent; we only emit MIDI.
+        BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+       #else
+        // MIDI FX (aumi) build — no audio buses.
+        BusesProperties()
+       #endif
+      ),
+      parameters     (*this, nullptr, "GridTheory", createParameterLayout()),
+      sequencer      (project)
+{
+    initializeDefaultProject();
+}
+
+GridTheoryProcessor::~GridTheoryProcessor()
+{
+    // Stop the MIDI output's background thread before the processor goes away.
+    juce::ScopedLock mol (midiOutLock);
+    if (externalMidiOut != nullptr)
+        externalMidiOut->stopBackgroundThread();
+    externalMidiOut.reset();
+}
+
+void GridTheoryProcessor::initializeDefaultProject()
+{
+    // Acts A..P — each a blank 16-step grid on C major
+    for (int i = 0; i < (int) project.acts.size(); ++i)
+    {
+        auto& act = project.acts[i];
+        act.name = juce::String::charToString ((juce_wchar) ('A' + i));
+        act.scale = Scale::Major;
+        act.key = 0;
+        act.midiChannel = 1;
+        act.seqRateDivision = 16;    // 1/16
+    }
+
+    // Block 1: Act A stamped on cell 0; remaining cells empty (carry forward)
+    for (int i = 0; i < (int) project.blocks.size(); ++i)
+    {
+        auto& block = project.blocks[i];
+        block.name = "Block " + juce::String (i + 1);
+        block.seqRateDivision = 1;   // 1 bar
+        block.length = 16;
+    }
+    project.blocks[0].cells[0].actIndex = 0;  // first Block starts on Act A
+}
+
+// ----------------------------------------------------------------------------
+// Lifecycle
+// ----------------------------------------------------------------------------
+
+void GridTheoryProcessor::prepareToPlay (double sampleRate, int /*samplesPerBlock*/)
+{
+    // Under the state lock: reset() -> enterSongCell() reads Song cells and
+    // writes Block play counters, which the UI mutates under the same lock.
+    ScopedStateLock sl (stateLock);
+    // Sync song mode BEFORE the block-index write (mirrors processBlock) —
+    // otherwise the clobber guard in setCurrentBlockIndex sees a stale
+    // 'false' and stomps the song-stamped active block until first playback.
+    sequencer.setSongModeEnabled (project.songModeEnabled);
+    sequencer.prepareToPlay (sampleRate);
+    sequencer.setCurrentBlockIndex (currentBlockIndex);
+}
+
+void GridTheoryProcessor::releaseResources() {}
+
+// ----------------------------------------------------------------------------
+// Audio / MIDI processing
+// ----------------------------------------------------------------------------
+
+void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
+                                        juce::MidiBuffer& midiMessages)
+{
+    // The LFO engine's velocity-follower decays exponentially towards zero
+    // and parks in the denormal range indefinitely once notes stop, which on
+    // x86 costs a microcode assist per operation. Cheap insurance either way.
+    juce::ScopedNoDenormals noDenormals;
+
+   #if JucePlugin_IsSynth
+    // Software Instrument build — clear audio output (we don't generate audio,
+    // we only emit MIDI). Without this, the track outputs uninitialised noise.
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        buffer.clear (ch, 0, buffer.getNumSamples());
+   #else
+    juce::ignoreUnused (buffer);
+   #endif
+
+    bool panic = parameters.getRawParameterValue ("panic")->load() > 0.5f;
+    if (panic)
+    {
+        midiMessages.clear();
+        sequencer.allNotesOff (midiMessages);
+        return;
+    }
+
+    bool globalMute = parameters.getRawParameterValue ("globalMute")->load() > 0.5f;
+    bool freeze = parameters.getRawParameterValue ("blockFreeze")->load() > 0.5f;
+    {
+        ScopedStateLock sl (stateLock);
+        // Freeze the block that's PLAYING. In Song mode that's the
+        // song-driven active block, which can differ from the user's
+        // editing selection — freezing the selected-but-not-playing block
+        // was a silent no-op.
+        const int freezeIdx = juce::jlimit (0, 15,
+            project.songModeEnabled ? sequencer.getActiveBlockIndex()
+                                    : currentBlockIndex);
+        // Exactly one block can be frozen, and only via the param. Clearing
+        // the others prevents stale freeze flags stranding on blocks that
+        // were active when the target changed (rewind-while-frozen, song
+        // toggles) and then leaking into saved sessions.
+        for (auto& b : project.blocks) b.freeze = false;
+        project.blocks[(size_t) freezeIdx].freeze = freeze;
+    }
+
+    // Capture incoming MIDI (for Arp held-chord detection), then clear and
+    // let the sequencer write its output.
+    //
+    // `incomingScratch` and `externalScratch` are MEMBERS, and we copy rather
+    // than swapWith. swapWith exchanges the underlying byte array, so the
+    // wrapper's long-lived buffer (which JUCE deliberately only clear()s so
+    // its capacity is reused) came back holding a zero-capacity array, and
+    // the real storage was freed when our local died at the end of the
+    // block. That was a free plus several reallocs on the audio thread every
+    // single callback. clear() on a member keeps the capacity on both sides.
+    incomingScratch.clear();
+    // -1 means "every event", so nothing is dropped. Passing numSamples here
+    // would silently discard any event at or past the block end, which the
+    // old swapWith carried through.
+    incomingScratch.addEvents (midiMessages, 0, -1, 0);
+    midiMessages.clear();
+    auto& incoming = incomingScratch;
+
+    // External-only buffer gets the MIDI clock / start / stop stream and is
+    // merged with midiMessages for the external hardware ONLY (not the DAW).
+    externalScratch.clear();
+    auto& externalOnly = externalScratch;
+    bool haveExternal;
+    {
+        juce::ScopedLock mol (midiOutLock);
+        haveExternal = (externalMidiOut != nullptr);
+    }
+
+    {
+        ScopedStateLock sl (stateLock);
+        sequencer.setSongModeEnabled (project.songModeEnabled);
+        sequencer.setCurrentBlockIndex (currentBlockIndex);
+        sequencer.processBlock (midiMessages,
+                                buffer.getNumSamples(),
+                                getPlayHead(),
+                                0.0,
+                                globalMute,
+                                incoming,
+                                haveExternal ? &externalOnly : nullptr);
+    }
+
+    // Flag for the editor's MIDI-activity LED — set if anything was emitted
+    // this block. The flag is sticky for ~250ms in the editor's timer so
+    // brief bursts still show as a clear flash.
+    if (! midiMessages.isEmpty())
+        midiActivityFlag = true;
+
+    // Mirror to the external MIDI device (if one is selected). We merge notes
+    // + clock into a single buffer so everything lands with correct timing.
+    {
+        juce::ScopedLock mol (midiOutLock);
+        if (externalMidiOut != nullptr && (! midiMessages.isEmpty() || ! externalOnly.isEmpty()))
+        {
+            // sendBlockOfMessages, NOT sendBlockOfMessagesNow.
+            //
+            // sendBlockOfMessagesNow loops over the buffer issuing one
+            // blocking OS call per message (CoreMIDI MIDISend, ALSA,
+            // midiOutShortMsg), on the audio thread, inside this lock. A
+            // busy step (a Poly chord plus ratchets plus LFO CC) was twenty
+            // or more syscalls per render callback, and on Windows
+            // midiOutShortMsg can block outright on a busy device.
+            //
+            // sendBlockOfMessages hands the buffer to the device's
+            // background thread, which is exactly what startBackgroundThread()
+            // (already called in setSelectedMidiOutputIdentifier) exists for.
+            // That thread was being started and then left idle.
+            //
+            // Honest caveat: this is not allocation-free either, JUCE
+            // allocates a PendingMessage per event. It trades N blocking
+            // syscalls for N small heap allocations, and it also gives BETTER
+            // timing, because sendBlockOfMessagesNow flattened every event to
+            // the start of the block whereas this preserves each event's
+            // sample offset (JUCE converts offsets to milliseconds against
+            // the timestamp and sample rate we pass here).
+            combinedScratch.clear();
+            combinedScratch.addEvents (midiMessages, 0, buffer.getNumSamples(), 0);
+            combinedScratch.addEvents (externalOnly, 0, buffer.getNumSamples(), 0);
+            externalMidiOut->sendBlockOfMessages (combinedScratch,
+                                                  juce::Time::getMillisecondCounterHiRes(),
+                                                  getSampleRate());
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Editor
+// ----------------------------------------------------------------------------
+
+juce::AudioProcessorEditor* GridTheoryProcessor::createEditor()
+{
+    return new GridTheoryEditor (*this);
+}
+
+// ----------------------------------------------------------------------------
+// Current-focus setters
+// ----------------------------------------------------------------------------
+
+void GridTheoryProcessor::setCurrentActIndex (int i)
+{
+    if (i >= 0 && i < (int) project.acts.size())
+    {
+        // Under the lock. forceSwitchToAct writes acts[].playCount,
+        // stepPrevFired (64 bools), stepPlayCount (64 ints), arpFireCounter
+        // and lastArpIdx, every one of which the audio thread reads and
+        // writes in onActStepAdvance. Clicking an Act in the rail during
+        // playback raced stepPlayCount against the audio thread's
+        // increment, so Ratio and ONCE trigs would silently fire on the
+        // wrong pass. Bounded and allocation-free, so it is safe to hold.
+        ScopedStateLock sl (stateLock);
+        currentActIndex = i;
+        // Sticky editor focus: the Sequencer remembers this so a host-driven
+        // loop rewind (which calls Sequencer::reset) doesn't snap us back
+        // to Act A while SEQ is off.
+        sequencer.setEditorFocusAct (i);
+        // When the Block sequencer is bypassed (SEQ OFF), the engine should
+        // follow the user's editing focus directly. Push the new focus into
+        // the Sequencer so playback re-aims immediately.
+        if (! project.blockSequencerEnabled)
+            sequencer.forceSwitchToAct (i);
+    }
+}
+
+void GridTheoryProcessor::setCurrentBlockIndex (int i)
+{
+    if (i >= 0 && i < (int) project.blocks.size())
+    {
+        ScopedStateLock sl (stateLock);   // same reason as setCurrentActIndex
+        currentBlockIndex = i;
+        sequencer.setCurrentBlockIndex (i);
+    }
+}
+
+void GridTheoryProcessor::ensureDrumLanes (gridtheory::Act& act)
+{
+    if (! act.drum.lanes.empty()) return;
+    struct DrumDef { int note; const char* name; juce::uint32 colour; };
+    static constexpr DrumDef defs[] = {
+        { 36, "Kick",  0xFFE53935 },  // red
+        { 38, "Snare", 0xFF43A047 },  // green
+        { 42, "HH-C",  0xFFFB8C00 },  // orange
+        { 46, "HH-O",  0xFFFDD835 },  // yellow
+        { 41, "Tom-L", 0xFF1E3A8A },  // dark blue
+        { 45, "Tom-R", 0xFF8E24AA },  // purple
+        { 48, "FX",    0xFFE91E63 },  // pink
+        { 39, "Clap",  0xFFFFFFFF },  // white
+        { 49, "Crash", 0xFF00BCD4 },  // cyan
+        { 51, "Ride",  0xFF9E9E9E },  // grey
+    };
+    for (const auto& d : defs)
+    {
+        gridtheory::DrumLane lane;
+        lane.midiNote    = d.note;
+        lane.name        = d.name;
+        lane.colourARGB  = d.colour;
+        act.drum.lanes.push_back (lane);
+    }
+}
+
+void GridTheoryProcessor::setActMode (int actIndex, gridtheory::Mode mode)
+{
+    if (actIndex < 0 || actIndex >= (int) project.acts.size()) return;
+
+    // Early-out and snapshot BOTH happen before the lock is taken.
+    // pushUndoSnapshot acquires the same non-recursive spinlock internally,
+    // so calling it from inside our scope would self-deadlock. Mode switching
+    // used to push no snapshot at all, so hitting "3" on a Poly Act by
+    // mistake emptied the grid and Cmd+Z reverted the PREVIOUS note edit
+    // instead, costing the user a real edit and leaving the mode wrong.
+    if (project.acts[(size_t) actIndex].mode == mode) return;
+    pushUndoSnapshot();
+
+    ScopedStateLock sl (stateLock);
+    auto& act = project.acts[actIndex];
+    if (act.mode == mode) return;
+
+    // Stash the current pattern under the OLD mode, then load (or initialise)
+    // the slot for the NEW mode. This preserves per-mode patterns across
+    // mode switches: Poly -> Drum -> Poly restores the Poly pattern intact.
+    //
+    // These stay COPIES, not swaps. Both the stash slot and `steps` have to
+    // hold the same pattern afterwards (the load path relies on
+    // modeStash[mode] == steps), so a swap would leave the destination slot
+    // holding the outgoing slot's stale contents.
+    const int oldSlot = (int) act.mode;
+    const int newSlot = (int) mode;
+    act.modeStash[oldSlot] = act.steps;
+    act.steps              = act.modeStash[newSlot];
+
+    act.mode = mode;
+    if (mode == gridtheory::Mode::Drum) ensureDrumLanes (act);
+    project.instanceMode = mode;  // v0.1 treats mode as a shared instance attr too
+    markStateDirty();
+}
+
+void GridTheoryProcessor::auditionNote (int channel, int pitch, float velocity)
+{
+    sequencer.queueAuditionNote (channel, pitch, velocity);
+}
+
+// ----------------------------------------------------------------------------
+// Preset browser
+// ----------------------------------------------------------------------------
+
+juce::File GridTheoryProcessor::getPresetsDirectory()
+{
+    auto dir = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                .getChildFile ("Library/Audio/Presets/AMFAS/Grid Theory");
+    dir.createDirectory();
+    return dir;
+}
+
+juce::StringArray GridTheoryProcessor::listPresets() const
+{
+    juce::StringArray out;
+    auto files = getPresetsDirectory().findChildFiles (juce::File::findFiles, false, "*.xml");
+    for (const auto& f : files) out.add (f.getFileNameWithoutExtension());
+    out.sort (false);
+    return out;
+}
+
+bool GridTheoryProcessor::savePreset (const juce::String& name)
+{
+    if (name.trim().isEmpty()) return false;
+    gridtheory::Project snapshot;
+    {
+        ScopedStateLock sl (stateLock);
+        snapshot = project;
+    }
+    std::unique_ptr<juce::XmlElement> xml (projectToXml (snapshot));
+    auto file = getPresetsDirectory().getChildFile (name.trim() + ".xml");
+    return xml->writeTo (file, {});
+}
+
+bool GridTheoryProcessor::loadPreset (const juce::String& name)
+{
+    auto file = getPresetsDirectory().getChildFile (name + ".xml");
+    auto xml  = juce::XmlDocument::parse (file);
+    if (! xml) return false;
+    // Snapshot for undo before we clobber state.
+    pushUndoSnapshot();
+
+    // Parse outside the lock into a FRESH Project, then swap it in. Same two
+    // reasons as setStateInformation: the parse is tens of milliseconds and
+    // the audio thread spins on this lock, and projectFromXml merges rather
+    // than replaces, so a preset that omits an element would otherwise
+    // inherit the previous project's stale values (most visibly the
+    // mode-stash patterns, which would then surface on a mode switch).
+    auto loaded = std::make_unique<gridtheory::Project>();
+    projectFromXml (*xml, *loaded);
+
+    auto swapScratch = std::make_unique<gridtheory::Project>();
+    {
+        ScopedStateLock sl (stateLock);
+        swapProjectsViaHeap (project, *loaded, swapScratch);
+    }
+    // *loaded now holds the outgoing project; it is freed here, unlocked.
+
+    bumpStateVersion();
+    markStateDirty();
+    return true;
+}
+
+// ----------------------------------------------------------------------------
+// Undo / redo
+// ----------------------------------------------------------------------------
+
+void GridTheoryProcessor::pushUndoSnapshot()
+{
+    // The undo and redo stacks are message-thread-only: the audio thread
+    // never touches them, only `project`. So the ONLY thing that needs the
+    // spinlock is the read of `project` into a buffer. Everything else (the
+    // deque push, the depth trim, destroying the redo stack) is thousands of
+    // vector operations that used to run inside the lock while the audio
+    // thread busy-waited on it, and none of it needed to.
+    gridtheory::Project snap;
+    {
+        const juce::ScopedLock ul (undoLock);
+        if (! snapshotPool.empty())
+        {
+        // Reuse a retired snapshot's buffers: assigning into vectors that
+        // already have capacity skips most of the ~6000 allocations a fresh
+        // Project copy would otherwise ask the allocator for.
+            snap = std::move (snapshotPool.back());
+            snapshotPool.pop_back();
+        }
+    }
+
+    {
+        ScopedStateLock sl (stateLock);
+        snap = project;
+    }
+
+    {
+        const juce::ScopedLock ul (undoLock);
+        undoStack.push_back (std::move (snap));
+        while (undoStack.size() > kUndoDepth)
+        {
+            recycleSnapshot (std::move (undoStack.front()));
+            undoStack.pop_front();
+        }
+
+        // A new edit invalidates the redo branch. Retire the entries into the
+        // pool rather than freeing them outright, so the next few snapshots
+        // get warm buffers.
+        while (! redoStack.empty())
+        {
+            recycleSnapshot (std::move (redoStack.back()));
+            redoStack.pop_back();
+        }
+    }
+
+    // A plain snapshot is a NEW edit, so break any in-flight coalesce run.
+    lastCoalesceTag.clear();
+}
+
+// Caller must already hold undoLock.
+void GridTheoryProcessor::recycleSnapshot (gridtheory::Project&& p)
+{
+    if (snapshotPool.size() < kSnapshotPoolMax)
+        snapshotPool.push_back (std::move (p));
+}
+
+void GridTheoryProcessor::pushUndoSnapshotCoalesced (const juce::String& tag)
+{
+    const auto now = juce::Time::getMillisecondCounter();
+    if (tag == lastCoalesceTag && now - lastCoalesceMs < 600)
+    {
+        lastCoalesceMs = now;      // gesture continuing — keep the one snapshot
+        return;
+    }
+    pushUndoSnapshot();            // clears lastCoalesceTag...
+    lastCoalesceTag = tag;         // ...so re-arm it for this gesture
+    lastCoalesceMs  = now;
+}
+
+// Undo and redo are mirror images, so they share one implementation. `from`
+// is the stack we pop the restored project off; `to` is the stack the
+// project being replaced gets pushed onto.
+bool GridTheoryProcessor::swapProjectFromStack (std::deque<gridtheory::Project>& from,
+                                                std::deque<gridtheory::Project>& to)
+{
+    const juce::ScopedLock ul (undoLock);
+    if (from.empty()) return false;
+
+    // Pop OUTSIDE the lock. The old code did the pop, a full 538 KB copy of
+    // the live project onto the other stack, and a depth trim, all inside it.
+    // Heap, not stack: a Project is over half a megabyte and this would
+    // otherwise sit in the same frame as the swap temporary.
+    auto incomingPtr = std::make_unique<gridtheory::Project> (std::move (from.back()));
+    from.pop_back();
+    auto& incoming = *incomingPtr;
+
+    // Allocated before the lock so the critical section contains only moves.
+    auto swapScratch = std::make_unique<gridtheory::Project>();
+
+    {
+        ScopedStateLock sl (stateLock);
+
+        // View/tool preferences are NOT edits: undoing a note must never
+        // resize the window, change the grid zoom, or flip the chord-assist
+        // settings (which push no snapshots of their own).
+        const float viewScale  = project.uiScale;
+        const int   viewRows   = project.pitchedVisibleRows;
+        const bool  caOn       = project.chordAssistOn;
+        const int   caVoicing  = project.chordAssistVoicing;
+        const int   caInv      = project.chordAssistInversion;
+        // blockRegionVisible only collapses the Block strip in the editor and
+        // does not affect the sequencer, so it belongs with the view prefs.
+        // It became user-visible once refreshAfterProjectSwap started
+        // APPLYING it: collapsing the strip and then undoing an unrelated
+        // note edit would reopen it. songModeEnabled deliberately stays
+        // undoable, because that one really does change playback.
+        const bool  blockVis   = project.blockRegionVisible;
+
+        // A swap rather than a move-assign. A move-ASSIGN would free the
+        // destination's several thousand note vectors right here, inside the
+        // lock; a swap is pointer exchange and hands the outgoing buffers to
+        // `incoming`, which is destroyed (or recycled) after the lock is
+        // released.
+        swapProjectsViaHeap (project, incoming, swapScratch);
+
+        project.uiScale              = viewScale;
+        project.pitchedVisibleRows   = viewRows;
+        project.chordAssistOn        = caOn;
+        project.chordAssistVoicing   = caVoicing;
+        project.chordAssistInversion = caInv;
+        project.blockRegionVisible   = blockVis;
+    }
+
+    // `incoming` now holds the project we just replaced, which is exactly
+    // the entry the opposite stack needs. No copy is made anywhere.
+    to.push_back (std::move (incoming));
+    while (to.size() > kUndoDepth)
+    {
+        recycleSnapshot (std::move (to.front()));
+        to.pop_front();
+    }
+
+    // Break any in-flight coalesce run. Without this, an edit made within
+    // the 600 ms coalesce window AFTER an undo pushed no snapshot and left
+    // the redo stack uncleared, so redo jumped to a state that never existed
+    // on this branch of history and the edit itself could not be undone.
+    lastCoalesceTag.clear();
+
+    bumpStateVersion();
+    markStateDirty();
+    return true;
+}
+
+bool GridTheoryProcessor::undo() { return swapProjectFromStack (undoStack, redoStack); }
+bool GridTheoryProcessor::redo() { return swapProjectFromStack (redoStack, undoStack); }
+
+// ----------------------------------------------------------------------------
+// External MIDI output
+// ----------------------------------------------------------------------------
+
+void GridTheoryProcessor::setSelectedMidiOutputIdentifier (const juce::String& id)
+{
+    std::unique_ptr<juce::MidiOutput> newOut;
+    if (id.isNotEmpty())
+    {
+        newOut = juce::MidiOutput::openDevice (id);
+        if (newOut != nullptr)
+            newOut->startBackgroundThread();
+    }
+    {
+        juce::ScopedLock sl (midiOutLock);
+        externalMidiOut.swap (newOut);
+        selectedMidiOutIdentifier = (externalMidiOut != nullptr) ? id : juce::String{};
+    }
+    // Old device (if any) is destructed after we drop the lock — safe because
+    // its background thread is stopped in the destructor.
+    markStateDirty();
+}
+
+// ----------------------------------------------------------------------------
+// Clipboard
+// ----------------------------------------------------------------------------
+
+void GridTheoryProcessor::copyActToClipboard (int actIndex)
+{
+    if (actIndex < 0 || actIndex >= (int) project.acts.size()) return;
+    ScopedStateLock sl (stateLock);
+    actClipboard      = project.acts[actIndex];
+    actClipboardValid = true;
+}
+
+void GridTheoryProcessor::pasteActFromClipboard (int actIndex)
+{
+    if (! actClipboardValid) return;
+    if (actIndex < 0 || actIndex >= (int) project.acts.size()) return;
+
+    // Snapshot BEFORE the mutation and OUTSIDE the lock (pushUndoSnapshot
+    // takes the same non-recursive spinlock internally). Pasting an Act used
+    // to push nothing, so it destroyed the destination Act's steps,
+    // modeStash, LFOs, drum lanes and mode with no way back: Cmd+Z either
+    // did nothing or reverted an older, unrelated edit while leaving the
+    // paste in place.
+    pushUndoSnapshot();
+    {
+        ScopedStateLock sl (stateLock);
+        // Preserve the destination Act's name and mode-specific runtime state
+        // only the pattern + behaviour transfers. If the user wants a full
+        // clone including name, they can rename after pasting.
+        auto savedName = project.acts[actIndex].name;
+        project.acts[actIndex] = actClipboard;
+        project.acts[actIndex].name = savedName;
+    }
+    markStateDirty();
+}
+
+void GridTheoryProcessor::copyBlockToClipboard (int blockIndex)
+{
+    if (blockIndex < 0 || blockIndex >= (int) project.blocks.size()) return;
+    ScopedStateLock sl (stateLock);
+    blockClipboard      = project.blocks[blockIndex];
+    blockClipboardValid = true;
+}
+
+void GridTheoryProcessor::pasteBlockFromClipboard (int blockIndex)
+{
+    if (! blockClipboardValid) return;
+    if (blockIndex < 0 || blockIndex >= (int) project.blocks.size()) return;
+
+    // Same as pasteActFromClipboard: this replaces all 64 cells (act stamps,
+    // trigs, p-locks, retrigger overrides) and was not undoable.
+    pushUndoSnapshot();
+    {
+        ScopedStateLock sl (stateLock);
+        auto savedName = project.blocks[blockIndex].name;
+        project.blocks[blockIndex] = blockClipboard;
+        project.blocks[blockIndex].name = savedName;
+    }
+    markStateDirty();
+}
+
+// ----------------------------------------------------------------------------
+// State save/load
+// ----------------------------------------------------------------------------
+
+void GridTheoryProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    // Snapshot the project under the spinlock, then release before the slow
+    // XML conversion so the audio thread doesn't spin waiting for us.
+    gridtheory::Project snapshot;
+    int actIdxSnap, blockIdxSnap;
+    {
+        ScopedStateLock sl (stateLock);
+        snapshot    = project;
+        actIdxSnap  = currentActIndex;
+        blockIdxSnap = currentBlockIndex;
+    }
+
+    auto* root = projectToXml (snapshot);
+    root->setAttribute ("currentActIndex",   actIdxSnap);
+    root->setAttribute ("currentBlockIndex", blockIdxSnap);
+    root->setAttribute ("externalMidiOutId", selectedMidiOutIdentifier);
+
+    // Embed parameter state too
+    auto paramState = parameters.copyState();
+    if (auto px = paramState.createXml())
+        root->addChildElement (px.release());
+
+    std::unique_ptr<juce::XmlElement> xml (root);
+    copyXmlToBinary (*xml, destData);
+}
+
+void GridTheoryProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml == nullptr) return;
+
+    // Parse into a SEPARATE Project, outside the lock, then swap it in.
+    //
+    // projectFromXml walks 16 Acts x (64 steps + 5 x 64 stashed steps) =
+    // 6144 <Step> elements, each doing string-keyed attribute lookups,
+    // vector clears and push_backs. That is tens of milliseconds. It used to
+    // run inside the spinlock the audio thread busy-waits on every block, so
+    // loading a session or switching presets during playback guaranteed a
+    // dropout: a normal-priority thread holding a lock a real-time thread
+    // spins on is textbook priority inversion.
+    //
+    // A fresh local also fixes a second bug: projectFromXml MERGES into
+    // whatever it is given rather than replacing it, so loading a session
+    // that omitted an element (an older build's file, a hand-trimmed one)
+    // left the previous project's stale mode-stash patterns in place and
+    // they would surface when the user switched that Act's mode.
+    auto loaded = std::make_unique<gridtheory::Project>();
+    projectFromXml (*xml, *loaded);
+
+    const int actIdxLoaded   = juce::jlimit (0, (int) loaded->acts.size() - 1,
+                                             xml->getIntAttribute ("currentActIndex", 0));
+    const int blockIdxLoaded = juce::jlimit (0, (int) loaded->blocks.size() - 1,
+                                             xml->getIntAttribute ("currentBlockIndex", 0));
+    const juce::String midiOutIdSaved = xml->getStringAttribute ("externalMidiOutId", {});
+
+    // Build the parameter tree outside the lock too: ValueTree::fromXml
+    // allocates a node per parameter.
+    juce::ValueTree loadedParams;
+    if (auto* paramXml = xml->getChildByName (parameters.state.getType().toString()))
+        loadedParams = juce::ValueTree::fromXml (*paramXml);
+
+    auto swapScratch = std::make_unique<gridtheory::Project>();
+    {
+        ScopedStateLock sl (stateLock);
+        // swap, not assign, so the outgoing project's thousands of note
+        // vectors are freed after the lock is released rather than inside it.
+        // `loaded` holds the outgoing project afterwards and is destroyed at
+        // function exit, unlocked; no extra local is needed for that.
+        swapProjectsViaHeap (project, *loaded, swapScratch);
+        // Clamp on the way in. This path bypasses the clamping setters, so an
+        // out-of-range attribute (hand-edited session, corrupt state, a build
+        // with a different act/block count) would otherwise be handed straight
+        // to code that indexes the fixed-size arrays with it.
+        currentActIndex   = actIdxLoaded;
+        currentBlockIndex = blockIdxLoaded;
+        // Push restored focus into the sequencer so loop rewinds with SEQ
+        // off don't drop us back on Act A after a state reload.
+        sequencer.setEditorFocusAct (currentActIndex);
+        sequencer.setSongModeEnabled (project.songModeEnabled);   // before the index write (see prepareToPlay)
+        sequencer.setCurrentBlockIndex (currentBlockIndex);
+    }
+    // replaceState fires listener callbacks, so it must not hold the lock.
+    if (loadedParams.isValid())
+        parameters.replaceState (loadedParams);
+
+    // The host has handed us a completely different song. Undo history from
+    // the previous one is meaningless against it, and pressing Cmd+Z would
+    // have restored a full snapshot of the OLD session straight over the
+    // newly loaded one.
+    {
+        const juce::ScopedLock ul (undoLock);
+        undoStack.clear();
+        redoStack.clear();
+        snapshotPool.clear();
+    }
+    lastCoalesceTag.clear();
+
+    bumpStateVersion();
+    markStateDirty();
+
+    // Reopen the MIDI device AFTER dropping the spinlock — opening a device is
+    // heavyweight and we don't want the audio thread spinning on it.
+    if (midiOutIdSaved.isNotEmpty())
+        setSelectedMidiOutputIdentifier (midiOutIdSaved);
+}
+
+// ----------------------------------------------------------------------------
+// Parameter layout
+// ----------------------------------------------------------------------------
+
+juce::AudioProcessorValueTreeState::ParameterLayout
+GridTheoryProcessor::createParameterLayout()
+{
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+    params.push_back (std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "panic",       1 }, "Panic",        false));
+    params.push_back (std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "globalMute",  1 }, "Global Mute",  false));
+    params.push_back (std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "blockFreeze", 1 }, "Block Freeze", false));
+
+    return { params.begin(), params.end() };
+}
+
+// ----------------------------------------------------------------------------
+// Required JUCE factory function
+// ----------------------------------------------------------------------------
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new GridTheoryProcessor();
+}

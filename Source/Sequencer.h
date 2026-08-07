@@ -1,0 +1,265 @@
+// Sequencer.h
+//
+// Core sequencer engine. v0.1 implementation handles:
+//   - Song, Block, Act sequencer layers with independent rates
+//   - Empty-cell carry-forward at Song and Block levels
+//   - Counter rules + trig condition evaluation at all layers
+//   - Mode-aware step firing (Mono, Poly, Drum, Arp, Chord)
+//   - Held-chord tracking for Arp mode from incoming MIDI
+//   - Audition note queue (UI-driven preview)
+//   - LFO evaluation per Act with CC output
+//   - Scheduled note-offs with sample-accurate timing
+
+#pragma once
+
+#include "GridTheoryTypes.h"
+#include "TrigEval.h"
+#include "HeldChord.h"
+#include "LFOEngine.h"
+#include <juce_audio_processors/juce_audio_processors.h>
+
+namespace gridtheory
+{
+
+class Sequencer
+{
+public:
+    explicit Sequencer (Project& p);
+
+    void prepareToPlay (double sampleRate);
+    void reset();
+    void allNotesOff (juce::MidiBuffer& midi);
+
+    // Main entry. inputMidi is the host's incoming MIDI (for Arp note tracking).
+    // outputMidi is where we write our generated MIDI. externalOnlyMidi, if
+    // non-null, receives MIDI Clock / Start / Stop messages bound for an
+    // external hardware device (see the processor's external-MIDI-out path).
+    void processBlock (juce::MidiBuffer& outputMidi,
+                       int numSamples,
+                       juce::AudioPlayHead* playHead,
+                       double hostBPMFallback,
+                       bool globalMute,
+                       const juce::MidiBuffer& inputMidi,
+                       juce::MidiBuffer* externalOnlyMidi = nullptr);
+
+    int getActiveActIndex()    const { return activeActIndex.load(); }
+    int getActiveBlockIndex()  const { return activeBlockIndex.load(); }
+    int getCurrentBlockCell()  const { return currentBlockCell.load(); }
+    int getCurrentSongCell()   const { return currentSongCell.load(); }
+    int getCurrentActStep()    const { return currentActStep.load(); }
+    bool isPlaying()           const { return wasPlayingAnySource; }
+
+    // Fractional progress (0..1) through the CURRENT Act step, published at
+    // the end of every audio block. The editor uses it to draw a smooth
+    // sweeping playhead instead of a per-step jump. Freezes on stop.
+    float getActStepPhase()    const { return actStepPhase.load (std::memory_order_relaxed); }
+
+    void setCurrentBlockIndex (int idx)
+    {
+        currentBlockIndex = juce::jlimit (0, 15, idx);
+        // In Song mode the SONG owns which Block plays; the user's Block
+        // selection is just editing focus. The processor calls this every
+        // processBlock, so writing activeBlockIndex unconditionally used to
+        // clobber song-driven Block switches on the very next audio block.
+        if (! songModeEnabled)
+            activeBlockIndex = currentBlockIndex;
+    }
+    int  getCurrentBlockIndex() const   { return currentBlockIndex; }
+
+    // Editor-focus Act — the Act the user has selected for editing in the
+    // panel. Used by reset() to re-aim playback at the right Act after a
+    // host-driven loop rewind when SEQ is off (without this, Logic looping
+    // back to bar 1 also resets the sequencer to Act A).
+    void setEditorFocusAct (int idx) { editorFocusActIndex = juce::jlimit (0, 15, idx); }
+
+    // UI-driven features
+    void queueAuditionNote (int midiChannel, int pitch, float velocity);
+    void forceSwitchToAct  (int actIndex);
+
+    // Song mode enable/disable
+    void setSongModeEnabled (bool e) { songModeEnabled = e; }
+
+    // Access held chord for UI display (Arp mode)
+    std::vector<int> getHeldChordSnapshot() const { return heldChord.snapshot(); }
+    void setArpLatch (bool l) { heldChord.setLatch (l); }
+
+    // LFO engine access — the Settings panel reads display phase/value for
+    // the animated previews. Audio thread owns all mutation.
+    const LFOEngine& getLFOEngine() const { return lfoEngine; }
+
+    // Last tempo the engine resolved (host, internal or MIDI-slave). The
+    // MIDI exporter stamps it into dragged .mid files.
+    double getLastKnownBpm() const { return lastBpm.load (std::memory_order_relaxed); }
+
+private:
+    Project& project;
+
+    double sampleRate         = 44100.0;
+    double samplesPerQuarter  = 22050.0;
+    double lastPpqPosition    = -1.0;   // END of the previous scan window
+    // START ppq of the previous audio block — rewind detection compares the
+    // host position against this (comparing against the window END misfires
+    // on MIDI-slave clock-quantised ppq and on downward tempo ramps).
+    double lastBlockStartPpq  = -1.0;
+    bool   wasPlayingLastBlock = false;
+    bool   songModeEnabled    = false;
+
+    // Layer positions
+    int currentBlockIndex = 0;                      // user-selected Block (drives Act chain in non-Song mode)
+    int editorFocusActIndex = 0;                    // user-selected Act in the editor (sticky across loop rewinds when SEQ is off)
+    std::atomic<int> activeBlockIndex { 0 };         // playing Block (set by Song advance)
+    std::atomic<int> activeActIndex   { 0 };
+    std::atomic<int> currentSongCell  { 0 };
+    std::atomic<int> currentBlockCell { 0 };
+    std::atomic<int> currentActStep   { 0 };
+    std::atomic<float> actStepPhase   { 0.0f };      // 0..1 within the current step (UI only)
+
+    // Song-level counter tracking — same rule as Block→Act counter
+    std::array<bool, 64> songCellPrevFired { {} };
+    std::array<bool, 64> songCellOnceFired { {} };
+
+    // Block-level trackers
+    std::array<bool, 64> blockCellPrevFired { {} };
+    std::array<bool, 64> blockCellOnceFired { {} };
+
+    // Act-step trackers (for the CURRENT Act section). Sized at max Act length.
+    std::array<bool, 64> stepPrevFired { {} };
+
+    // When true, we're inside a Block cell whose actIndex == kBlockCellBlank.
+    // Output is suppressed while this is on. Cleared when a non-blank cell arrives.
+    bool silentCell = false;
+
+    // Internal/MIDI-slave clock state. Used when clockSource != HostSync.
+    // internalPpq advances sample-accurately each block at internalBPM rate.
+    double internalPpq        = 0.0;
+    // MIDI-slave state: we increment midiSlaveClocks on every 0xF8 received,
+    // and midiSlaveBpmEstimate is derived from recent inter-clock timing.
+    int    midiSlaveClocks    = 0;
+    bool   midiSlavePlaying   = false;
+    double midiSlaveBpmEstimate = 120.0;
+    double midiSlaveLastClockMs = 0.0;
+    double midiSlaveLastPpq   = 0.0;
+
+    // Transport LED indicator — true when any clock source says we're playing.
+    bool wasPlayingAnySource = false;
+
+    // Last resolved tempo — published for the MIDI exporter (UI thread reads).
+    std::atomic<double> lastBpm { 120.0 };
+
+    // Per-step play counters (1-based on first evaluation after section start).
+    std::array<int, 64> stepPlayCount { {} };
+
+    // Arp v2: a single act-wide counter that ticks every time the arp fires.
+    // Drives the pattern index. Resets on act switch / transport restart.
+    int arpFireCounter = 0;
+    // Last pool index emitted — used by the RandomWalk pattern to step
+    // ±1 from the previous fire instead of jumping arbitrarily.
+    int lastArpIdx     = 0;
+
+    // Set by forceSwitchToAct (called from the UI thread) when the active
+    // Act needs to switch immediately. The audio thread checks this at the
+    // start of processBlock and flushes any sounding notes so the previous
+    // Act doesn't bleed into the new one.
+    std::atomic<bool> pendingPanic { false };
+
+    // Session-level ONCE flags, per (act, step) — 16 acts x 64 step max.
+    std::array<std::array<bool, 64>, 16> onceFiredSession { { {} } };
+
+    // ---- Per-layer ppq anchors --------------------------------------------
+    // Playhead positions derive from (ppq - anchor) instead of absolute ppq,
+    // so a song-driven Block switch (or a Block-cell retrigger) genuinely
+    // RESTARTS the layer at the switch boundary instead of landing on
+    // whatever global-modulo position the timeline happens to be at. Both
+    // are 0 outside Song mode / with SEQ off (global grid, the old behaviour).
+    double blockAnchorPpq = 0.0;   // set when the Song switches Blocks
+    double actAnchorPpq   = 0.0;   // set on Block-cell retrigger + Song switch
+
+    // Song-cell progress tracking. Arrivals (block-cell advances) and bars
+    // are both counted so a cell can be held for N full Block cycles
+    // (cycleCount, counted in cell arrivals — robust for every Block
+    // transport mode) or for an explicit bar count (explicitBars).
+    // songRawAdvance drives the Song's own transport-mode mapping inside
+    // the loop region.
+    int    songRawAdvance       = 0;
+    int    songCellCellsElapsed = 0;
+    double songCellBarsElapsed  = 0.0;
+    // Edge detector so toggling Song mode ON mid-play (no transport restart)
+    // still enters the loop-start cell and applies its Block stamp.
+    bool   songModeWasOn        = false;
+
+    // Audition queue — UI thread writes, audio thread reads
+    struct AuditionEvent { int channel; int pitch; float velocity; int samplesUntilOff; };
+    juce::CriticalSection auditionLock;
+    std::vector<AuditionEvent> auditionPending;
+
+    // Scheduled note-offs (both sequencer and audition contribute)
+    struct PendingNoteOff { int64_t sampleTimestamp; int channel; int note; };
+    std::vector<PendingNoteOff> pendingNoteOffs;
+
+    // Mono-portamento book-keeping: last note-on pitch per channel, so a
+    // sliding Mono note can emit a pitch-bend ramp from the previous pitch
+    // to the new one (assuming the synth's default +/- 2 semitone bend).
+    std::array<int, 17> lastMonoPitch { {} };   // index 1..16 used; 0 unused
+
+    int64_t currentSamplePosition = 0;
+
+    // Number of samples in the block currently being rendered. fireStep and
+    // emitNote need it to clamp sub-step event offsets: a ratchet or arp
+    // sub-fire is spaced by a MUSICAL step, which is routinely longer than
+    // the buffer, so an unclamped offset landed past the end of the block.
+    // Hosts either assert on that or silently drop the event, and the
+    // matching note-off (scheduled from the in-range side) could then be
+    // consumed BEFORE its note-on, hanging the note indefinitely.
+    int currentBlockNumSamples = 0;
+
+    // Reused across blocks so the boundary walk does not malloc a fresh
+    // vector on every single audio callback.
+    struct Boundary { double eff; double base; int type; }; // 1 = block, 2 = act
+    std::vector<Boundary> boundaries;
+
+    // Scratch for fireStep's per-note pitch resolution. It used to return a
+    // std::vector by value once per note per ratchet fire, which is a malloc
+    // and a free on the audio thread for every drum hit.
+    struct ResolvedNote { int pitch; float velScale; int channelOverride; };
+    std::vector<ResolvedNote> resolveScratch;
+
+    juce::Random random;
+    HeldChord heldChord;
+    LFOEngine lfoEngine;
+
+    // Last Act index the LFO engine was told about — lets the audio thread
+    // detect Act switches from ANY source (Block advance, UI focus switch,
+    // CC-driven select) and apply the per-slot reset-on-switch policy.
+    int lfoActIndexLast = 0;
+
+    // Internal operations
+    void absorbInputMidi  (const juce::MidiBuffer& input);
+    void drainAuditionQueue (juce::MidiBuffer& output, int numSamples);
+
+    // basePpq is the UNSWUNG absolute ppq of the boundary — the cell index is
+    // derived inside from (basePpq - blockAnchorPpq) so song-driven switches
+    // restart the new Block at its first cell.
+    void onBlockCellAdvance (double basePpq, int sampleOffset, juce::MidiBuffer& midi);
+    void onActStepAdvance   (int newStep, int sampleOffset, juce::MidiBuffer& midi);
+
+    // Enter the Song cell selected by rawCounter (mapped through the Song's
+    // transport mode within the loop region): evaluates the cell's trig
+    // condition against the Block counter rule, switches or carries the
+    // active Block, and resets the cell-progress counters. On a Block switch
+    // the layer anchors move to anchorPpq (alignToGrid floors it onto the new
+    // Block's cell grid — used when Song mode is toggled on mid-play).
+    void enterSongCell (int rawCounter, double anchorPpq, bool alignToGrid);
+
+    void fireStep (const GridStep& step, const Act& act, int sampleOffset, juce::MidiBuffer& midi);
+    void emitNote (int channel, int pitch, float vel, float gate,
+                   double stepSamples, int sampleOffset, juce::MidiBuffer& midi,
+                   bool slide = false);
+
+    void emitScheduledNoteOffs (int lookAheadSamples, juce::MidiBuffer& midi);
+    void emitAllNoteOffsNow    (juce::MidiBuffer& midi, int sampleOffset);
+
+    // Tell the LFO engine when the active Act changed (audio thread only).
+    void maybeNoteLfoActSwitch();
+};
+
+} // namespace gridtheory

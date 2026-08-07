@@ -1,0 +1,302 @@
+// PluginEditor.h
+
+#pragma once
+
+#include <JuceHeader.h>
+#include "PluginProcessor.h"
+#include "UI/ActGridComponent.h"
+#include "UI/BlockComponent.h"
+#include "UI/ActsPanelComponent.h"
+#include "UI/SongComponent.h"
+#include "UI/SettingsPanel.h"
+#include "UI/LfoPanel.h"
+#include "UI/GlyphButton.h"
+
+class GridTheoryEditor : public juce::AudioProcessorEditor,
+                         private juce::Timer,
+                         private juce::KeyListener
+{
+public:
+    explicit GridTheoryEditor (GridTheoryProcessor&);
+    ~GridTheoryEditor() override;
+
+    void paint   (juce::Graphics&) override;
+    void resized () override;
+
+    void timerCallback() override;
+    bool keyPressed (const juce::KeyPress&, juce::Component*) override;
+
+    // -------------------------------------------------------------------------
+    // Public accessors used by SettingsPanel — toggle/query editor-side state
+    // that used to live in the Tools dropdown menu.
+    // -------------------------------------------------------------------------
+    void handleTapTempo();
+
+    void toggleAudition()              { auditionOn = ! auditionOn; }
+    bool isAuditionOn() const          { return auditionOn; }
+
+    void toggleBlockPageFollow();
+    bool isBlockPageFollowEnabled() const;
+
+    void toggleFollowActiveAct()       { followActiveAct = ! followActiveAct; }
+    bool isFollowActiveActEnabled() const { return followActiveAct; }
+
+    // MOD page (LFOs) — swaps in over the Act grid from the left rail. Public
+    // so menus elsewhere can jump straight to it.
+    void setModPageVisible (bool shouldShow);
+    bool isModPageVisible() const      { return lfoPanel.isVisible(); }
+
+    // UI scale (100%..150%) — persisted on the Project, applied as a
+    // transform on the content holder so fonts and cells scale together.
+    void  setUiScale (float s);
+    float getUiScale() const
+    {
+        return juce::jlimit (1.0f, 1.5f, processor.getProject().uiScale);
+    }
+
+private:
+    GridTheoryProcessor& processor;
+
+    // Scalable content holder — every visible child lives inside this and
+    // the editor scales it as one unit (see resized()/applyUiScale()).
+    struct ContentComp : public juce::Component
+    {
+        explicit ContentComp (GridTheoryEditor& o) : owner (o) {}
+        void paint (juce::Graphics& g) override { owner.paintContent (g); }
+        GridTheoryEditor& owner;
+    };
+    ContentComp content { *this };
+    float lastAppliedUiScale = 1.0f;
+
+    ActGridComponent    actGrid;
+    BlockComponent      blockView;
+    ActsPanelComponent  actsPanel;
+    SongComponent       songView;
+
+    // Single TooltipWindow on the editor — JUCE finds it and uses it for any
+    // child Component that has setTooltip("...") set.
+    juce::TooltipWindow tooltipWindow { this, 500 };
+
+    // Last-known sequencer activity (updated in timerCallback) — drives the
+    // transport LED in the top bar.
+    bool transportActive = false;
+    // Sticky MIDI-output indicator: lit when at least one MIDI event was
+    // emitted recently. Decays after ~250ms so brief notes are still visible.
+    int  midiActivityFramesLeft = 0;
+    // The on/off state the MIDI LED was last PAINTED with. The counter above
+    // is re-armed by incoming notes faster than its 15-frame decay, so testing
+    // "counter > 0" every tick meant a repaint on all 60 frames per second
+    // during playback; because `content` is not opaque, each of those dragged a
+    // full paintContent() pass (six juce::Font constructions, including an
+    // "Impact" FontOptions lookup) for a dot that had not changed. The timer
+    // now only invalidates the LED when this boolean actually transitions, and
+    // paintContent reads THIS rather than the counter so the tracked state and
+    // the rendered state can never disagree.
+    bool midiActivityLedShown = false;
+
+    // Global / transport buttons
+    juce::TextButton panicButton  { "Panic" };
+    juce::TextButton muteButton   { "Mute" };
+    juce::TextButton freezeButton { "Freeze" };
+
+    juce::TextButton toolsButton  { "Settings" };
+
+    // MIDI export chip — CLICK for a scope menu (Act / Block / Song, Save
+    // As...), DRAG it straight onto a DAW track to drop a .mid of the
+    // current Act. The drag writes a temp file and hands it to the OS.
+    struct MidiExportButton : public juce::TextButton
+    {
+        MidiExportButton() : juce::TextButton ("MIDI") {}
+        std::function<juce::File()> makeDragFile;
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (dragStarted || makeDragFile == nullptr
+                || e.getDistanceFromDragStart() < 8)
+            {
+                juce::TextButton::mouseDrag (e);
+                return;
+            }
+            dragStarted = true;
+            auto f = makeDragFile();
+            if (f.existsAsFile())
+                juce::DragAndDropContainer::performExternalDragDropOfFiles (
+                    { f.getFullPathName() }, false, this, nullptr);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            // Swallow the click that would follow a completed drag gesture.
+            const bool wasDrag = dragStarted;
+            dragStarted = false;
+            if (! wasDrag)
+                juce::TextButton::mouseUp (e);
+        }
+    private:
+        bool dragStarted = false;
+    };
+    MidiExportButton midiButton;
+    juce::TextButton songButton   { "Song" };
+    // Block region toggle — hides the Block sequencer strip when off,
+    // mirroring how Song collapses. SEQ ON / OFF (the Sequencer-driven Act
+    // switching) is a separate concept on its own button below.
+    juce::TextButton blockButton  { "Block" };
+    juce::TextButton seqOnButton  { "SEQ" };
+
+    // Modal-style Settings page — replaces the old Tools dropdown menu.
+    // Sized to cover the full editor; raised in front of all other components
+    // when toolsButton is clicked, hidden again on close.
+    SettingsPanel    settingsPanel { processor, *this };
+
+    // MOD page — the four per-Act LFO slots, promoted out of the Settings
+    // modal (2026-07-30). Hidden by default; the rail's MOD button swaps it in
+    // over the Act grid, leaving the Block and Song strips visible below.
+    LfoPanel         lfoPanel { processor };
+
+    // Pitched-mode controls:
+    //   scroll*  — change the visible octave range (display only)
+    //   trans*   — actual pitch transpose (act.octaveTranspose at play time)
+    // Grid navigation — vector-glyph buttons (crisper than text arrows,
+    // proper disabled states at the zoom limits).
+    GlyphButton scrollUpBtn { GlyphButton::Glyph::chevronUp };
+    GlyphButton scrollDnBtn { GlyphButton::Glyph::chevronDown };
+    GlyphButton zoomInBtn   { GlyphButton::Glyph::plus };
+    GlyphButton zoomOutBtn  { GlyphButton::Glyph::minus };
+    juce::TextButton transposeUpBtn { "Oct +" };
+    juce::TextButton transposeDnBtn { "Oct -" };
+
+    // Mode selector
+    juce::TextButton monoBtn  { "Mono" };
+    juce::TextButton polyBtn  { "Poly" };
+    juce::TextButton drumBtn  { "Drum" };
+    juce::TextButton arpBtn   { "Arp" };
+    juce::TextButton chordBtn { "Chord" };
+
+    // Scale + key + rate + MIDI channel + feel selectors — live on the mode row
+    juce::TextButton scaleBtn    { "Major" };
+    juce::TextButton keyBtn      { "C" };
+    juce::TextButton rateBtn     { "1/16" };
+    juce::TextButton channelBtn  { "Ch 1" };
+    juce::TextButton feelBtn     { "Feel" };
+
+    // Length stepper — three contiguous chips. minus/plus adjust by 1 each
+    // click; clicking the centre text opens a numeric entry dialog so the
+    // user can type any value 1..64 directly.
+    juce::TextButton lengthMinusBtn { juce::String::fromUTF8 ("\xe2\x88\x92") }; // "−"
+    juce::TextButton lengthBtn      { "16" };
+    juce::TextButton lengthPlusBtn  { "+" };
+
+    // Mode-specific config button (appears to the right of the rate chip and
+    // re-labels itself by mode — "Chord…", "Arp…"). Hidden for Mono/Poly/Drum.
+    juce::TextButton modeConfigBtn { "" };
+
+    // Clear button — wipes all step.notes for the current Act. Lives at the
+    // far right of the chip row.
+    juce::TextButton clearBtn { "Clear" };
+
+    // Inline ARP bar — pattern / rate / octaves / latch, shown only when the
+    // current Act is in Arp mode (replaces digging through the Arp... menu).
+    juce::Label      arpBarLabel { {}, "ARP" };
+    juce::ComboBox   arpPatternBox, arpRateBox, arpOctBox;
+    juce::TextButton arpLatchBtn { "Latch" };
+    juce::Rectangle<int> arpBarBounds;   // painted backdrop, set in layoutContent
+
+    // Inline CHORD bar — Poly-mode chord assist: toggle + voicing + inversion.
+    // Shares the strip below the chip row with the ARP bar (one of the two is
+    // visible at a time, keyed off the current Act's mode).
+    juce::Label      chordBarLabel { {}, "CHORD" };
+    juce::TextButton chordAssistBtn { "Assist" };
+    juce::ComboBox   chordVoicingBox, chordInversionBox;
+    juce::Rectangle<int> chordBarBounds; // painted backdrop, set in layoutContent
+
+    // Top-bar / chip-row group furniture (captions + dividers) — geometry
+    // captured during layoutContent, painted in paintContent.
+    juce::Rectangle<int> modeClusterR, arrangeClusterR, globalClusterR;
+    std::vector<int>     chipRowDividers;
+    juce::Rectangle<int> chipRowR;
+
+    // Left rail (mode stack / Acts panel / view cluster) — geometry captured
+    // during layoutContent, chrome painted in paintContent.
+    juce::Rectangle<int> leftRailR, railModeCapR, railViewCapR, railToolsCapR;
+
+    // Rail TOOLS group — the eraser (arms a rub-out drag on the grid), GEN
+    // (pattern generators + transforms) and MOD (swaps the LFO page in over
+    // the grid).
+    juce::TextButton eraseBtn { "Erase" };
+    juce::TextButton genBtn   { "Gen" };
+    juce::TextButton lfoBtn   { "MOD" };
+
+    juce::AudioProcessorValueTreeState::ButtonAttachment panicAttach;
+    juce::AudioProcessorValueTreeState::ButtonAttachment muteAttach;
+    juce::AudioProcessorValueTreeState::ButtonAttachment freezeAttach;
+
+    // Cached raw parameter pointer for the FROZEN badge. refreshNavAndTransport
+    // Buttons runs at 60Hz and used to call getRawParameterValue("blockFreeze")
+    // every tick, which is a string-keyed lookup through the APVTS parameter
+    // map; the pointer it returns is stable for the life of the processor, so
+    // it is resolved once in the constructor instead.
+    std::atomic<float>* blockFreezeParam = nullptr;
+
+    // Cache for refreshArpBar's early-out. The ARP/CHORD strip's tenant (and
+    // therefore whether layoutContent has anything to do) is decided purely by
+    // the current Act's mode, so re-running a ~40-call layout pass plus a full
+    // content repaint on every refresh was pure waste: refreshArpBar is
+    // reachable from the 60Hz timer via setCurrentAct -> refreshModeConfig
+    // Button, so a Block alternating two Acts at 1/16 with "grid follows active
+    // Act" on triggered several full layout passes per second. -1 means "never
+    // laid out yet", which forces the first call through.
+    int  arpBarLastMode    = -1;
+    bool arpBarLastVisible = false;
+
+    // Whether the Act grid is currently being fed a held-chord snapshot. Used
+    // to clear the grid's held-chord display exactly once when the Act leaves
+    // Arp mode, instead of pushing an empty vector at it every frame.
+    bool heldChordDisplayed = false;
+
+    // Last value seen from GridTheoryProcessor::getStateVersion(). The counter
+    // is bumped whenever the whole Project is replaced wholesale (preset load,
+    // host setStateInformation, undo, redo); polling it in timerCallback is
+    // what finally makes preset loads and host state pushes refresh the editor,
+    // which previously only happened on undo/redo. Seeded from the processor in
+    // the constructor because the counter does not start at any known value.
+    int  lastSeenStateVersion = 0;
+
+    // Audition lives in the Tools menu (toggleable) — stored on the editor so
+    // the Tools menu can read/write it without coupling to the processor.
+    bool auditionOn        = true;
+    // When true, the Act grid auto-focuses whichever Act the Block sequencer
+    // is currently playing. Useful for hearing/seeing A B A B alternation.
+    bool followActiveAct   = false;
+
+    // Tap tempo — ring buffer of recent "tap" timestamps (ms). Average gives BPM.
+    std::vector<double> tapTimestamps;
+
+    void paintContent (juce::Graphics&);
+    void layoutContent();
+    void applyUiScale();
+    void refreshArpBar();
+    void refreshChordBar();
+    void refreshNavAndTransportButtons();
+
+    void setCurrentAct (int idx);
+    void setMode (gridtheory::Mode mode);
+    void refreshModeButtons();
+    void refreshScaleAndKeyButtons();
+    // Re-read everything the UI caches from the Project. Call after undo/redo
+    // (or anything else that replaces the whole Project).
+    void refreshAfterProjectSwap();
+    // GEN — pattern generators + transforms (PatternHelpers). Rail button.
+    void showPatternToolsMenu();
+    void showScaleMenu();
+    void showKeyMenu();
+    void showRateMenu();
+    void showChannelMenu();
+    void showLengthMenu();
+    void showChordMenu();
+    void showArpMenu();
+    void showFeelMenu();
+    void refreshModeConfigButton();
+    void showPresetsMenu();
+    void showMidiExportMenu();
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GridTheoryEditor)
+};

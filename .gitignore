@@ -1,0 +1,22 @@
+build/
+Builds/
+JuceLibraryCode/
+_deps/
+.DS_Store
+*.swp
+*.user
+.vs/
+.vscode/
+*.xcworkspace/
+*.xcodeproj/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+CMakeScripts/
+Testing/
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+_local/
+# JUCE is a local symlink/clone, never committed — CI clones it fresh
+JUCE

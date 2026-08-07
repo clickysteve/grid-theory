@@ -1,0 +1,428 @@
+# Grid Theory — Project Context
+
+AMFAS MIDI sequencer plugin. JUCE 8 / C++. Pre-release, actively in development. No git repo yet.
+Global memory: `/Users/steve/Library/CloudStorage/Dropbox/Scripts/claude-mem/CLAUDE.md`
+
+## Session Start
+1. Check `_local/build.log` for last build errors
+2. Confirm current focus from global memory (Active Session Handoff): `/Users/steve/Library/CloudStorage/Dropbox/Scripts/claude-mem/CLAUDE.md`
+3. Run `./go.sh --logic` to verify current state loads cleanly in Logic
+
+---
+
+## Status
+Pre-release. Actively iterating.
+LFO page implemented (2026-07-10): engine fully wired (per-Act phase runtime,
+cross-mod, CC out with change detection, reset-on-Act-switch, velocity
+follower), internal destinations velocity/gate/probability applied at step-fire
+time, Settings > LFOs tab rebuilt as 4 animated strips (Act tabs A-P, shape /
+rate / sync / free-Hz / depth / internal target / CC out / reset toggle,
+cross-mod on right-click). LFO + arp + chord settings now serialised (they were
+silently dropped from session state before).
+Song layer completed + formats/CI (2026-07-10, second batch): Song cell trig
+conditions/probability with the Block counter rule, Song transport modes
+within the loop region, explicit bar counts per cell (overrides cycles),
+robust cycle counting (old wrap-detect burned a cycle per cell under Reverse
+Block transport), song starts at the loop-start cell's stamp (incl. toggled
+on mid-play), Block/Song cell p-locks + explicitBars now serialised, BLANK
+block cells now survive save/load. CMake: aumi target is APPLE-gated, Inst
+target adds VST3 (all platforms) + CLAP (clap-juce-extensions, pinned SHA).
+CI: 3-platform workflow (macOS AU/VST3/CLAP + Linux/Windows VST3/CLAP),
+unit tests on mac+linux, pluginval strictness 5 on the VST3.
+UI polish batch (2026-07-12): global UI scale 100/115/130/150% (Settings >
+Display — scales EVERYTHING incl. fonts via a content transform, window
+grows with it), vertical zoom for Mono/Poly/Arp grids (8..21 visible rows;
++/- buttons under the scroll arrows, Cmd+scroll on grid), smooth 60fps
+playhead sweep (fractional step phase from the sequencer, region-only
+repaints), hold-to-repeat scroll arrows, bigger settings/menu/combo fonts,
+rounded button styling, styled combos/sliders, note-cell top highlight.
+Undo no longer reverts view prefs; length-stepper undo snapshots coalesce.
+UX-fixes batch (2026-07-12, second): CRITICAL fix — the processor re-asserted
+setCurrentBlockIndex every processBlock, clobbering song-driven Block
+switches (song mode Block switching simply never worked through the plugin;
+regression-tested by mirroring the processor's per-block calls in the test
+harness). Freeze now targets the song-ACTIVE block, clears stale flags on
+other blocks, greys out when SEQ is off, and paints a FROZEN badge on the
+Block strip. Inline ARP bar (pattern/rate/octaves/latch strip below the chip
+row, Arp mode only) replaces the Arp... dropdown. Top bar grouped with
+MODE/ARRANGE/GLOBAL captions + dividers; chip row gets dividers; richer
+tooltips for Song/Block/SEQ/Freeze. Grid nav arrows + zoom are vector
+GlyphButtons (UI/GlyphButton.h) with disabled states; zoom greys at 8/21.
+UI mockups for 3 layout directions + 3 Chord-mode concepts delivered in
+chat (gridtheory-ui-directions.html); Steve picked Chord Concept 3 (assist
+inside Poly) + Direction B (left rail) — both implemented 2026-07-12:
+Chord-assist + left-rail batch (2026-07-12, third): Chord assist lives
+INSIDE Poly now — Assist toggle + voicing (Triad/7th/9th/Sus2/Sus4) +
+inversion (Root/1st/2nd) on an inline CHORD bar (same strip the ARP bar
+uses; Poly shows chord, Arp shows arp). Assist on: a grid click stamps the
+whole diatonic stack as REAL Poly notes (WYSIWYG — each tone editable
+after), hover shows a dashed ghost of where tones land, re-click clears the
+whole step (works with inversions via the nothing-to-add -> clear rule).
+Range checks use unclamped rawSemitoneForRow/rawPitchAtRow so top-of-grid
+chords skip overflowing tones instead of stamping bogus pitch-127 notes.
+Chord mode is retired from the UI (chordBtn hidden, '5' shortcut removed;
+engine keeps Mode::Chord for old sessions). chordAssist* fields serialised
++ treated as view/tool prefs in undo()/redo(). Left rail (96px): MODE stack
+(4 buttons), ActsPanel (moved from the right side), VIEW 2x2 scroll/zoom
+cluster; top bar is now logo + ARRANGE (Song/Block/SEQ/Freeze) + GLOBAL
+(Settings/Mute). Undo/redo now refreshes mode-dependent chrome (rail
+buttons, chip labels, ARP/CHORD strip) — it previously left them stale.
+Export/engine/tools batch (2026-07-30): MIDI DRAG-EXPORT — new MIDI chip in
+the top bar (GLOBAL cluster): drag it onto a DAW track to drop the current
+Act as a .mid, click for Act/Block/Song Save As. Source/MidiExport.h/.cpp
+renders offline, deterministic (fixed-seed RNG; trigs/probability/LFO not
+baked), mirrors playback timing incl. swing, per-step nudge, ratchets,
+p-locks (all 3 layers), drum lanes, legacy Chord voicings, and the arp walk
+via new shared Source/ArpHelpers.h (extracted from Sequencer::fireStep —
+one walk implementation for live + export). Project snapshot is copied under
+the state lock, rendered OUTSIDE it. Tempo meta from Sequencer::getLastKnownBpm.
+Tests/MidiExportTests.cpp (11 scenarios) + CI target added.
+PPQ-ANCHOR FIX — the documented "song-driven Block switches cannot retrigger
+playheads" limitation is FIXED: per-layer anchors (blockAnchorPpq/actAnchorPpq)
+make positions derive from (ppq - anchor); a Song switch or Block-cell
+retrigger re-anchors at the boundary so the new section starts at cell 0 /
+step 0 even with odd act lengths. Boundary walk REWRITTEN: inclusive-left
+carried windows [lastWindowEnd, hostPpq+est) tile the timeline exactly —
+fixes swung notes silently dropped at buffer edges (old strictly-after scan),
+host-jitter double-fires, MIDI-slave clock-quantised ppq re-fire storms, and
+spurious resets on tempo ramps (rewind now compared against last block START).
+Indices derived at EXECUTION time from anchors; act boundaries after a
+mid-buffer act SWITCH are dropped (rescan next block) rather than mistimed.
+Per-step GridStep::timingNudge (-0.5..0.5 step, serialised as "nudge") applied
+at boundary time on top of swing. Tests 8 (odd-length retrigger) + 9 (swing
+buffer-edge) added to SequencerSongTests.
+CREATIVE TOOLS — Euclidean now length-aware + rotation + per-drum-lane
+(applyEuclideanLane leaves other lanes alone); Mutate/Evolve (bounded random
+tweaks: velocity wobble, in-scale pitch moves, nudge/echo/drop with a
+structural budget); Humanize (bakes velocity + timingNudge, reset item);
+all reachable from the left rail's GEN button (see below). Multi-step
+SELECTION in the grid: Cmd+drag marquee selects a column range, right-click
+inside it for copy/cut/paste-at-click/nudge L-R/reverse/scale-velocity/clear
+(clipboard survives Act switches; menu items no-op if focus moved while open
+— the follow-active-act timer can switch acts under an open menu).
+Rail-tools batch (2026-07-30, second — v0.2.0): the rail grew a TOOLS group
+under VIEW holding three buttons. **MOD** promotes the four per-Act LFO slots
+out of the Settings modal onto the main UI: it swaps LfoPanel in over the Act
+grid (Block/Song strips stay visible), and the slot strips now live in a
+Viewport so slots 3/4 are still reachable at the 820x560 minimum. The 30fps
+preview timer is driven from `LfoPanel::visibilityChanged` — JUCE only fires
+that on the component whose own flag changed, so the old Body-level override
+never ran and the timer burned for the whole life of the editor.
+**ERASE** arms a rub-out drag: left-drag over the grid removes notes, one
+undo snapshot per gesture (lazily taken, so a stroke that hits nothing pushes
+nothing). The snapshot has to be taken OUTSIDE the state lock — `onBeginEdit`
+lands in `pushUndoSnapshot`, which takes the same non-recursive SpinLock — so
+`eraseAt` goes probe-under-lock, snapshot, re-find-under-lock, mutate, and
+trusts the second find. Page auto-flip and Act-follow are both suppressed
+while a gesture is in flight.
+**GEN** — CRITICAL RECOVERY: the whole `Source/PatternHelpers.cpp` library
+(Euclidean, per-lane Euclidean, randomise-in-scale, mutate/evolve, humanize,
+pattern presets, reverse, invert, transpose, rotate) had ZERO call sites. It
+had only ever been built into `showToolsMenu()`, which was never wired to any
+button, so every creative tool shipped completely unreachable. It now has its
+own rail button. The dead `showToolsMenu()` is deleted; while porting, its
+latent dangling-`Act*` bug was fixed (async menu callbacks now capture the Act
+INDEX and re-resolve under the lock, because undo() reallocates the acts
+vector and the follow-active-act timer can move focus under an open menu).
+Version now bumps every handoff batch (`CMakeLists.txt` project VERSION,
+rendered top-left as "GRID THEORY vX.Y.Z"). No v1.0 until Steve says release.
+Deep review batch (2026-07-31 — v0.3.0): six parallel adversarial reviews
+(RT safety, UI paint/timers, state/serialisation, memory/algorithms, plus a
+verification pass over the fixes themselves). No new features; this batch is
+entirely correctness and performance. Highlights:
+
+**A Project is ~538 KB, not "sub-4KB".** Measured: GridStep 80 B, Act 31,072 B
+(82% of which is the five-deep modeStash), Project 550,624 B. Every undo
+comment and design decision that assumed "cheap snapshot" was wrong by ~135x.
+Consequences fixed: undoStack/redoStack are now `std::deque` (the old
+`vector::erase(begin())` move-assigned 63 half-megabyte Projects down one
+slot, measured at 5.1-5.6 ms, ON EVERY EDIT once the stack filled, inside the
+audio-thread spinlock); the depth trim, the redo teardown and the stack push
+all moved OUTSIDE the lock (only the read of `project` needs it); undo/redo
+merged into `swapProjectFromStack`, which swaps instead of copying so an undo
+now makes zero Project copies; kUndoDepth 64 -> 32 (70 MB -> 35 MB per
+instance); a 4-deep `snapshotPool` recycles buffers so the copy reuses vector
+capacity. `swapProjectsViaHeap` exists because `std::swap` on a Project
+instantiates the generic three-move template and puts a 550 KB temporary on
+the STACK, which with the caller's own local was >1 MB in one frame, i.e. the
+whole default thread stack on Windows.
+**Stuck notes fixed (two paths).** `reset()` ends with
+`pendingNoteOffs.clear()` and runs on host loop rewind while isPlaying is
+still true, so the transport-stop flush never fired: any note whose gate
+straddled the loop point rang for the whole next pass. Now
+`emitAllNoteOffsNow` runs before `reset()`. `prepareToPlay` arms
+`pendingPanic` for the same reason (sample-rate/buffer change mid-play).
+**Sub-step MIDI events past the end of the block.** Ratchet and arp sub-fires
+are spaced by a MUSICAL step (5512 samples for a 1/16 at 120 BPM / 44.1k),
+routinely longer than the buffer, and the offset was clamped at 0 but not at
+numSamples-1. Hosts assert or silently drop those, and the surviving note-off
+could be consumed BEFORE its note-on, hanging the voice forever. Same bug in
+the mono-slide pitch-bend ramp. New `Sequencer::currentBlockNumSamples`
+clamps both. Three `jlimit(0, numSamples-1, x)` sites became
+`jlimit(0, jmax(0, numSamples-1), x)`: on a zero-sample render call (pluginval
+strictness 5 makes them) that was `jlimit(0,-1,x)`, which asserts and returns
+-1 into MidiBuffer::addEvent.
+**Audio-thread allocation removed.** `buildArpPools` was being rebuilt inside
+the ratchet loop (scans 64 steps, allocates per step, three sorts, plus a
+`std::mutex` acquire via heldChord.snapshot()) - roughly 1000 heap ops and 4
+mutex acquires per step at 1/16 grid + 1/32 arp + ratchet 2. Now built once
+per fireStep. `resolvePitches` filled a member scratch instead of returning a
+vector (was a malloc+free per note per ratchet). `boundaries` is a member
+(was a malloc/free per audio callback). `applyTransportMode(Random)` used a
+heap vector and a FULL Fisher-Yates per call, 4 call sites, several per block:
+now a stack `int[64]` with a partial shuffle (proven bit-identical; iteration
+i finalises perm[i], so stopping at i>=idx is safe).
+`juce::Random::getSystemRandom()` on the audio thread replaced with the
+Sequencer's own `random` (JUCE's is a plain function-local static, NOT
+thread_local, and its header says it is not thread-safe).
+`incoming.swapWith(midiMessages)` stole the wrapper's persistent MidiBuffer
+storage and freed it every block; now member scratch buffers + clear().
+`sendBlockOfMessagesNow` (one blocking OS syscall per message, on the audio
+thread, inside a lock) -> `sendBlockOfMessages`, which is what the already
+started-and-idle background thread exists for, and which also preserves each
+event's sample offset instead of flattening everything to block start.
+Added `ScopedNoDenormals` (the LFO velocity-follower decays into denormals).
+**Priority inversion on state load.** `setStateInformation` parsed 6144
+`<Step>` elements INSIDE the spinlock the audio thread spins on; loading a
+session or switching presets during playback was a guaranteed dropout. Both
+it and `loadPreset` now parse into a fresh heap Project outside the lock and
+swap it in. The fresh target also fixes stale-`modeStash` leakage, because
+`projectFromXml` MERGES rather than replaces.
+**Data loss fixed.** `blockSequencerEnabled` was never serialised, so SEQ
+silently reverted to OFF on every reload and a saved arrangement came back
+playing only the focused Act on loop. (`blockRegionVisible` too.) Pasting an
+Act, pasting a Block and switching an Act's mode pushed NO undo snapshot, so
+each destroyed data irrecoverably. `setStateInformation` now clears the undo
+stacks (Cmd+Z used to restore the previous session over a freshly loaded one).
+The coalesce tag is cleared on undo/redo (an edit within 600 ms of an undo
+pushed nothing and left a stale redo branch). `blockRegionVisible` joined the
+preserved view prefs.
+**Races.** `setCurrentActIndex`/`setCurrentBlockIndex` mutated Sequencer
+runtime state (stepPlayCount, stepPrevFired, arpFireCounter) from the message
+thread with no lock, racing the audio thread's increments so Ratio and ONCE
+trigs fired on the wrong pass; now locked. Undo containers got their own
+`undoLock` (NOT the audio spinlock): the refactor removed the incidental
+serialisation between `pushUndoSnapshot` and a host streaming state on a
+loader thread.
+**Clamps.** `Act::seqRateDivision`, `Block::seqRateDivision` and
+`Block::length` are now clamped on read; the two rate divisions become loop
+bounds in the boundary walk, so a corrupt value pushed half a million
+boundaries per block.
+**UI performance.** `paint()` runs its whole body even for a region repaint
+(JUCE clips rasterisation, not the paint call, and fillRect/drawLine do not
+clip-test), so the 60fps playhead was paying for everything: the Arp banner
+rebuilt the entire note pool with two sorts EVERY FRAME (now cached with a
+dirty flag plus a cheap pitch signature); the row-label loop constructed ~21
+juce::Strings and ~21 Fonts per paint (JUCE 8 `Font(FontOptions)` heap
+allocates every time) and is now clip-guarded with static Fonts; clip guards
+added for the banner, label column and page-tab strip. Hover repainted the
+WHOLE grid per cell crossed (now a region). Block/Song/Acts timers repainted
+unconditionally at 30/30/15 Hz drawing identical pixels (now change-gated with
+a 30-tick safety net). All four grid-ish components `setOpaque(true)` (each
+genuinely fillAll's an opaque colour first), removing a parent repaint per
+child repaint. The MIDI LED forced a full `paintContent()` every frame during
+playback (now transition-gated). `refreshArpBar` called `layoutContent()` +
+full repaint unconditionally from the 60Hz timer path. The LFO preview rebuilt
+and stroked a 65-point Path 4x per frame with nothing moving (path cached,
+repaint skipped when phase/value unchanged). The 60Hz timer pulled
+`getHeldChordSnapshot()` in EVERY mode, taking a `std::mutex` the audio thread
+also holds; now Arp-only.
+**Lifetime.** Five `juce::AlertWindow` modal callbacks captured a raw `this`
+(close the plugin window with a rename dialog open, click OK, dereference
+freed memory); all now use `Component::SafePointer`. The state spinlock was
+held across `repaint()` and `updateHostDisplay()` during note drags, i.e. an
+unbounded host callback up to 60x/sec with the audio thread spinning.
+**Cross-page notes.** A note spanning the 32-step page boundary was invisible
+and un-clickable on the following page while still playing. Paint and
+`findCoveringNote` now both look back into the previous page; `NoteRef` grew
+an `isValid()` because originStep can legitimately be negative now.
+Verification pass found and fixed 4 real defects in the above (the stack
+temporary, a dead `outgoing` local, the undo-container race, and one missed
+zero-sample clamp in the MIDI-clock emitter).
+**Next:** Build + test in Logic (`./go.sh --logic`). Everything in this batch
+is invisible if it worked, so what to watch for is the ABSENCE of problems:
+no stuck notes on loop rewind, no clicks when loading presets during
+playback, SEQ staying ON across a save/reload, Cmd+Z undoing a mode switch
+and an Act paste, and a smoother UI while the transport runs. Then `git init`
++ push. Live MIDI recording + CC lanes still queued.
+
+### LFO architecture notes
+- `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
+  The Sequencer advances them boundary-by-boundary inside `processBlock` so CC
+  output is sample-ordered and `fireStep` reads values sampled at its own
+  boundary (`internalModValue`).
+- CC emits only when the 7-bit value changes; act switches force a re-send.
+- Internal targets are additive bipolar offsets applied AFTER p-locks:
+  velocity, gate, probability (see `lfo_target` in GridTheoryTypes.h).
+- Cross-mod: source slot's depth-scaled value from the previous advance
+  modulates target's rate (2^(v*amt*2)) or depth (additive). One control
+  period of delay by design.
+- UI previews read lock-free `uiPhase`/`uiValue` atomics at 30fps.
+- Vel Follow slots are fed the PRE-modulation note velocity — feeding the
+  post-LFO value creates a feedback loop that pins velocity at the clamp rail.
+- Cross-mod sources do NOT need a destination of their own (value computed
+  whenever effective depth is nonzero).
+- Tests: `Tests/LFOEngineTests.cpp` (regression tests for all of the above).
+  Build+run: `cmake --build build --target LFOEngineTests` then run the binary.
+  Separate from GridTheoryTests because it links juce_audio_basics.
+
+### Song layer notes (v0.1 semantics now real)
+- Cell duration = `block.length * cycleCount` cell ARRIVALS (not wrap
+  detection — arrival counting is transport-mode-proof), or `explicitBars`
+  when set (1 cell = 1/seqRateDivision bars). Explicit bars beat cycles.
+- Song transport mode maps a raw advance counter through
+  `applyTransportMode` across the loop region [loopStart, loopEnd] clamped
+  to song.length.
+- Song cell trigs evaluate against the stamped Block's play counter
+  (increments every song cell where active incl. carry-forward; resets when
+  a different Block interrupts). Failed trig = carry forward.
+- Song-driven Block switches cannot retrigger the Block/Act playhead —
+  positions derive from host ppq, not internal counters. Known limitation;
+  a per-layer ppq anchor would be the structural fix.
+- Tests: `Tests/SequencerSongTests.cpp` — fake-playhead harness driving the
+  full Sequencer; run via `cmake --build build --target SequencerSongTests`.
+
+### Formats / CI
+- `Grid Theory` (aumi) = macOS-only. `Grid Theory Capture` (aumu) = AU + VST3 +
+  CLAP on macOS, VST3 + CLAP on Windows/Linux. VST3 program list needs a
+  non-empty program name (pluginval/Steinberg validator fails otherwise) —
+  `getProgramName` returns "Default".
+- clap-juce-extensions pinned to SHA 16e9d4c; update deliberately.
+- CI = `.github/workflows/build.yml`: 3 platforms, tests on mac+linux,
+  pluginval strictness 5. JUCE_REF pinned 8.0.4 (matches local checkout).
+- `JUCE` (local symlink) is gitignored — CI clones it fresh.
+
+### Performance invariants (established 2026-07-31 — do not regress)
+- **A Project is ~538 KB.** Never copy one under `stateLock`, never put one on
+  the stack, never assume a snapshot is cheap. Use `swapProjectsViaHeap`.
+- **The state lock is a SpinLock the audio thread busy-waits on.** Under it:
+  bounded, allocation-free work only. XML parsing, `repaint()`,
+  `updateHostDisplay()`, host callbacks and container churn all go outside.
+  `pushUndoSnapshot` takes it internally, so it can never be called from
+  inside a `ScopedStateLock` (non-recursive: self-deadlock).
+- **No allocation on the audio thread.** `Sequencer` keeps `boundaries` and
+  `resolveScratch` as reserved members; `applyTransportMode` uses a stack
+  array; `buildArpPools` is hoisted out of the ratchet loop. Check any new
+  `std::vector`, `std::function`, `juce::String` or return-by-value in
+  `processBlock`'s call tree.
+- **`juce::Random::getSystemRandom()` is NOT thread-safe** and is not
+  thread_local. The audio thread uses `Sequencer::random`.
+- **Sub-step event offsets must be clamped to `currentBlockNumSamples - 1`.**
+  Ratchet spacing is a musical step and is usually longer than the buffer.
+  Use `jlimit(0, jmax(0, numSamples - 1), x)`, never `jlimit(0, numSamples-1, x)`
+  (zero-sample render calls happen and make that `jlimit(0,-1,x)`).
+- **`paint()` runs in full even for a region repaint.** JUCE clips
+  rasterisation, not the paint call, and `fillRect`/`drawLine`/
+  `fillRoundedRectangle` do not clip-test. Guard expensive sections on
+  `g.getClipBounds()`; the 60fps playhead repaint pays for everything else in
+  the function otherwise.
+- **`juce::Font(FontOptions)` heap-allocates on every construction** in JUCE 8.
+  Hoist to `static const juce::Font` rather than constructing per row/cell.
+- **Timers must be change-gated.** An unconditional `repaint()` in a
+  `timerCallback` draws identical pixels forever. Keep a low-frequency safety
+  net (~every 30th tick) rather than repainting every tick.
+- **Async callbacks (menus, AlertWindows) need `Component::SafePointer`** and
+  must re-resolve by Act INDEX, never hold an `Act*` or a `GridStep*`.
+
+### UI architecture notes (scale / playhead)
+- ALL editor children live inside a `content` holder scaled by
+  AffineTransform (Project::uiScale, persisted). The ResizableCorner grip
+  stays on the editor in physical coords. New editor-level children must be
+  added to `content`, not the editor, or they won't scale.
+- Editor paint body lives in paintContent() (drawn by the holder); layout
+  lives in layoutContent() using content.getLocalBounds().
+- ActGrid paint geometry MUST come from gridArea() (it subtracts the
+  Arp/Chord banner AND the page-tab strip) — recomputing from local bounds
+  desyncs paint vs cellBounds/rowAtY on paginated Acts.
+- Playhead: Sequencer publishes atomic actStepPhase (0..1) per audio block;
+  ActGrid repaints only the playhead region at 60fps + a full repaint every
+  8th tick. Anything that changes grid content outside user interaction
+  must call repaint() itself (page flips do; see setPlayheadStep).
+- Project::uiScale / pitchedVisibleRows are VIEW prefs: undo()/redo()
+  deliberately preserve them across project swaps.
+
+## Formats
+Dual AU from one source:
+- `Grid Theory.component` — aumi (MIDI FX), `JucePlugin_IsSynth = 0`
+- `Grid Theory Capture.component` — aumu (Software Instrument), `JucePlugin_IsSynth = 1`. Renamed from "Grid Theory Inst" 2026-07-12 (name now says what it is for: capturing generated MIDI as regions + the cross-DAW VST3/CLAP vehicle). PLUGIN_CODE stays GrdI; bundle id is now com.amfas.gridtheory.capture; clean-build purges the legacy Inst bundles.
+
+## Build
+```bash
+./go.sh --logic       # configure + build + install both components + bounce Logic
+_local/clean-build.sh # purge both bundles, run preflight, build, install, auval
+```
+Preflight (`tools/preflight.py`) runs automatically before build — catches common issues (see below).
+
+## Architecture
+- **Grid:** 16 Acts × 64 steps (paginated at 32 steps/page)
+- **Sequencer layers:** Song > Block > Act
+- **Modes:** Mono / Poly / Drum / Arp / Chord
+- **Settings modal tabs:** Presets / MIDI / Clock / Display
+- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, MOD)
+- **LFOs:** rail MOD button, not a Settings tab (moved out 2026-07-30)
+- **LFOs:** 4 per Act
+
+### Arp v2
+Pattern: AsPlaced / Up / Down / UpDown / Random / RandomWalk / Pedal / Converge / Diverge.
+Independent rate division (1/2–1/32T incl. triplets). Octave range 1–4. Pool walks across step boundaries.
+
+### Chord mode (RETIRED from UI 2026-07-12)
+Replaced by chord assist inside Poly (Project::chordAssistOn/Voicing/
+Inversion + ActGridComponent::chordAssistRowOffsets). The engine keeps
+Mode::Chord for legacy sessions: per-row chord names via `chordNameFor()`,
+root octave selector, per-note voicing/octave overrides via right-click.
+No UI entry point creates new Chord acts (button hidden, shortcut removed).
+
+## Key Gotchas
+
+### Build & CMake
+- CMake product names: **no parentheses** — shell quoting breaks in post-build scripts. `"Grid Theory Capture"` not `"Grid Theory (Capture)"`
+- `COPY_PLUGIN_AFTER_BUILD` is unreliable for multiple targets — always also `cp -R` explicitly in build script
+- `auval` on aumi (MIDI FX) fails with "Cannot get Component's Name strings" — cosmetic only, Logic loads fine, ignore it
+- `isBusesLayoutSupported` on aumu: return **stereo only** — accepting mono makes Logic show duplicate Mono/Stereo entries
+
+### C++ / JUCE
+- **Floor-modulo:** C++ `%` is sign-of-dividend — use explicit floor-mod for `pitchForRow`/`rowForPitch` on negative values
+- **`\x` hex escapes:** `"\xc2\xb11"` parses as `\xb11` (3-digit, overflows). Split: `"\xc2\xb1" "1"`
+- **`setTooltip()`** needs `juce::SettableTooltipClient` not `juce::TooltipClient` — for per-cell hover, append inside `getTooltip()` instead
+- **Non-ASCII:** all non-ASCII bytes must be inside `juce::String::fromUTF8(...)` — preflight enforces this
+
+### Logic / Transport
+- `reset()` on Logic loop rewind: preserve `editorFocusActIndex`, don't snap back to Act 0
+
+## Preflight Script (`tools/preflight.py`)
+Moved from `_local/` so CI can run it (`_local/` is gitignored). The copy at
+`_local/preflight.py` is now redundant — safe to delete. `clean-build.sh`
+already points at the new path.
+Catches before build:
+- Ambiguous `\x` hex escapes (3+ hex digits)
+- Brace imbalance
+- `setTooltip` on TooltipClient-only types
+- Non-ASCII outside `fromUTF8` / comments
+
+## Release Checklist (when ready)
+1. Create git repo: `git init && git remote add origin <url>`
+2. Bump version in `CMakeLists.txt`
+3. Run `_local/clean-build.sh` — verify both AU components load cleanly in Logic
+4. `auval` on aumu: failures on aumi are cosmetic, ignore them
+5. Set up GitHub Actions workflows for Windows + Linux CI (copy from Loop-Saboteur)
+6. Run `_local/release.sh` for macOS pkg (signs + notarises, uses LOOPSAB_NOTARY)
+7. Test on clean macOS — check both aumi (MIDI FX) and aumu (Instrument) slots in Logic
+8. Tag: `git tag vX.Y.Z && git push origin vX.Y.Z`
+9. Download Windows/Linux artefacts, attach to GitHub Release
+
+---
+
+## Repo Layout
+```
+Source/          — plugin source
+Source/UI/       — all UI components
+Tests/           — unit tests (SeqHelpersTests.cpp)
+_local/          — local build scripts + logs
+  clean-build.sh — full clean build pipeline
+  preflight.py   — static checks
+  release.sh     — release build
+Resources/       — entitlements, pkg resources
+build/           — cmake build output (gitignored)
+go.sh            — top-level convenience build entry point
+```

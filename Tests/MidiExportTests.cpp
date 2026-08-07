@@ -1,0 +1,279 @@
+// MidiExportTests.cpp
+// Offline .mid rendering checks: tick math, gate lengths, ratchets, swing,
+// per-step nudge, drum lane filtering, p-locks, transport modes, and the
+// Block / Song flattening rules (stamp, carry, blank, explicit bars).
+// Build with:  cmake --build build --target MidiExportTests
+
+#include "MidiExport.h"
+#include <iostream>
+
+using namespace gridtheory;
+using namespace gridtheory::midiexport;
+
+static int failures = 0;
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { std::cout << "FAIL: " << msg << "\n"; ++failures; } \
+} while (0)
+
+namespace
+{
+    struct Ev { double tick; bool on; int pitch; int vel; int channel; };
+
+    // Flatten the note track of an exported file into a sorted event list.
+    std::vector<Ev> events (const juce::MidiFile& mf)
+    {
+        std::vector<Ev> evs;
+        for (int t = 0; t < mf.getNumTracks(); ++t)
+        {
+            const auto* seq = mf.getTrack (t);
+            for (int i = 0; i < seq->getNumEvents(); ++i)
+            {
+                const auto& m = seq->getEventPointer (i)->message;
+                if (m.isNoteOn())
+                    evs.push_back ({ m.getTimeStamp(), true,  m.getNoteNumber(),
+                                     (int) m.getVelocity(), m.getChannel() });
+                else if (m.isNoteOff())
+                    evs.push_back ({ m.getTimeStamp(), false, m.getNoteNumber(),
+                                     0, m.getChannel() });
+            }
+        }
+        std::sort (evs.begin(), evs.end(),
+                   [] (const Ev& a, const Ev& b) { return a.tick < b.tick; });
+        return evs;
+    }
+
+    std::vector<Ev> ons (const std::vector<Ev>& evs)
+    {
+        std::vector<Ev> r;
+        for (const auto& e : evs) if (e.on) r.push_back (e);
+        return r;
+    }
+
+    Note note (int pitch, float vel = 0.8f, float gate = 0.5f, int len = 1)
+    {
+        Note n;
+        n.pitch = pitch; n.velocity = vel; n.gate = gate; n.lengthSteps = len;
+        return n;
+    }
+
+    bool near (double a, double b, double eps = 0.5) { return std::abs (a - b) < eps; }
+}
+
+int main()
+{
+    constexpr double T = (double) kTicksPerQuarter;   // ticks per quarter
+    constexpr double S16 = T / 4.0;                   // ticks per 1/16 step
+
+    // --- 1. Basic Poly act: positions, velocity, gate length ------------------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Poly;
+        act.length = 16;
+        act.seqRateDivision = 16;
+        act.steps[0].notes.push_back (note (60, 1.0f, 0.5f));
+        act.steps[4].notes.push_back (note (64, 0.5f, 1.0f));
+
+        auto evs = events (exportAct (p, 0, 120.0));
+        auto on  = ons (evs);
+        CHECK (on.size() == 2, "poly: two note-ons");
+        CHECK (near (on[0].tick, 0.0),      "poly: step 0 at tick 0");
+        CHECK (near (on[1].tick, 4 * S16),  "poly: step 4 at one quarter");
+        CHECK (on[0].pitch == 60 && on[1].pitch == 64, "poly: pitches literal");
+        CHECK (on[0].vel == 127,            "poly: velocity 1.0 -> 127");
+
+        // gate 0.5 on a single step = half a 1/16 = 120 ticks
+        double offTick = -1;
+        for (const auto& e : evs) if (! e.on && e.pitch == 60) offTick = e.tick;
+        CHECK (near (offTick, 0.5 * S16), "poly: gate 0.5 note-off at half step");
+    }
+
+    // --- 2. lengthSteps spans multiply the duration ---------------------------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Poly;
+        act.steps[0].notes.push_back (note (60, 0.8f, 1.0f, 4));   // 4 steps, full gate
+
+        auto evs = events (exportAct (p, 0, 120.0));
+        double offTick = -1;
+        for (const auto& e : evs) if (! e.on && e.pitch == 60) offTick = e.tick;
+        CHECK (near (offTick, 4 * S16), "length: 4-step note lasts 4 steps");
+    }
+
+    // --- 3. Ratchets subdivide the step ---------------------------------------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Poly;
+        act.steps[0].notes.push_back (note (60));
+        act.steps[0].ratchetCount = 4;
+
+        auto on = ons (events (exportAct (p, 0, 120.0)));
+        CHECK (on.size() == 4, "ratchet: 4 fires");
+        CHECK (near (on[1].tick - on[0].tick, S16 / 4.0), "ratchet: evenly spaced");
+    }
+
+    // --- 4. Swing shifts odd raw steps later ----------------------------------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Poly;
+        act.microTiming = 1.0f;                       // full swing = half step late
+        act.steps[0].notes.push_back (note (60));
+        act.steps[1].notes.push_back (note (62));
+
+        auto on = ons (events (exportAct (p, 0, 120.0)));
+        CHECK (on.size() == 2, "swing: both fire");
+        CHECK (near (on[0].tick, 0.0),          "swing: even step unmoved");
+        CHECK (near (on[1].tick, 1.5 * S16),    "swing: odd step half a step late");
+    }
+
+    // --- 5. Per-step timing nudge ---------------------------------------------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Poly;
+        act.steps[2].notes.push_back (note (60));
+        act.steps[2].timingNudge = 0.25f;
+
+        auto on = ons (events (exportAct (p, 0, 120.0)));
+        CHECK (on.size() == 1 && near (on[0].tick, 2.25 * S16),
+               "nudge: fires a quarter-step late");
+    }
+
+    // --- 6. Drum lanes: mute / solo / velocity scale / channel override -------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Drum;
+        act.midiChannel = 1;
+        DrumLane kick;  kick.midiNote = 36; kick.velocityScale = 1.0f;
+        DrumLane snare; snare.midiNote = 38; snare.muted = true;
+        DrumLane hat;   hat.midiNote = 42; hat.velocityScale = 0.5f; hat.channelOverride = 10;
+        act.drum.lanes = { kick, snare, hat };
+        act.steps[0].notes.push_back (note (36, 1.0f));
+        act.steps[0].notes.push_back (note (38, 1.0f));   // muted lane
+        act.steps[0].notes.push_back (note (42, 1.0f));
+
+        auto on = ons (events (exportAct (p, 0, 120.0)));
+        CHECK (on.size() == 2, "drum: muted lane dropped");
+        bool sawHat = false;
+        for (const auto& e : on)
+            if (e.pitch == 42) { sawHat = true;
+                CHECK (e.channel == 10, "drum: lane channel override");
+                CHECK (e.vel <= 64 + 2,  "drum: lane velocity scale applied"); }
+        CHECK (sawHat, "drum: hat lane exported");
+    }
+
+    // --- 7. Step p-locks: velocity + transpose --------------------------------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Poly;
+        act.steps[0].notes.push_back (note (60, 0.2f));
+        act.steps[0].pLocks.push_back ({ "velocity", 1.0f });
+        act.steps[0].pLocks.push_back ({ "transpose", 7.0f });
+
+        auto on = ons (events (exportAct (p, 0, 120.0)));
+        CHECK (on.size() == 1, "plock: fires");
+        CHECK (on[0].pitch == 67, "plock: transpose +7");
+        CHECK (on[0].vel == 127,  "plock: velocity override");
+    }
+
+    // --- 8. Reverse act transport exports reversed ----------------------------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Poly;
+        act.length = 4;
+        act.transportMode = TransportMode::Reverse;
+        act.steps[0].notes.push_back (note (60));   // plays LAST under reverse
+        act.steps[3].notes.push_back (note (67));   // plays FIRST
+
+        auto on = ons (events (exportAct (p, 0, 120.0)));
+        CHECK (on.size() == 2, "reverse: both fire");
+        CHECK (on[0].pitch == 67 && near (on[0].tick, 0.0), "reverse: step 3 first");
+        CHECK (on[1].pitch == 60 && near (on[1].tick, 3 * S16), "reverse: step 0 last");
+    }
+
+    // --- 9. Block flatten: stamp, carry, blank --------------------------------
+    {
+        Project p;
+        auto& a0 = p.acts[0];
+        a0.mode = Mode::Poly; a0.length = 4; a0.seqRateDivision = 4;  // 4 quarter steps
+        a0.steps[0].notes.push_back (note (60));
+        auto& a1 = p.acts[1];
+        a1.mode = Mode::Poly; a1.length = 4; a1.seqRateDivision = 4;
+        a1.steps[0].notes.push_back (note (72));
+
+        auto& blk = p.blocks[0];
+        blk.seqRateDivision = 1;    // cell = 1 bar
+        blk.length = 4;
+        blk.cells[0].actIndex = 0;                  // bar 1: act 0
+        blk.cells[1].actIndex = kBlockCellEmpty;    // bar 2: carry act 0
+        blk.cells[2].actIndex = kBlockCellBlank;    // bar 3: silence
+        blk.cells[3].actIndex = 1;                  // bar 4: act 1
+
+        auto on = ons (events (exportBlock (p, 0, 120.0)));
+        // bar1: act0 (retrigger, step0 fires 60 at 0); bar2 carry: act len 4 =
+        // exactly one bar, counter continues -> step 0 again at bar 2; bar3
+        // silent; bar4: act1 note at bar 4 start.
+        CHECK (on.size() == 3, "block: 3 notes across 4 bars");
+        CHECK (on[0].pitch == 60 && near (on[0].tick, 0.0),      "block: bar1 stamp");
+        CHECK (on[1].pitch == 60 && near (on[1].tick, 4.0 * T),  "block: bar2 carry");
+        CHECK (on[2].pitch == 72 && near (on[2].tick, 12.0 * T), "block: bar4 new act after blank");
+    }
+
+    // --- 10. Song flatten: explicit bars + block switch retrigger -------------
+    {
+        Project p;
+        auto& a0 = p.acts[0];
+        a0.mode = Mode::Poly; a0.length = 16; a0.seqRateDivision = 16;
+        a0.steps[0].notes.push_back (note (60));
+        auto& a1 = p.acts[1];
+        a1.mode = Mode::Poly; a1.length = 16; a1.seqRateDivision = 16;
+        a1.steps[0].notes.push_back (note (72));
+
+        auto& b0 = p.blocks[0];
+        b0.seqRateDivision = 1; b0.length = 4; b0.cells[0].actIndex = 0;
+        auto& b1 = p.blocks[1];
+        b1.seqRateDivision = 1; b1.length = 4; b1.cells[0].actIndex = 1;
+
+        p.song.cells[0].blockIndex   = 0;
+        p.song.cells[0].explicitBars = 2;    // 2 bars only (block cycle would be 4)
+        p.song.cells[1].blockIndex   = 1;
+        p.song.cells[1].explicitBars = 1;
+        p.song.loopStart = 0;
+        p.song.loopEnd   = 1;
+
+        auto on = ons (events (exportSong (p, 120.0)));
+        // Block cells stamp act each bar (retrigger) -> act restarts each bar.
+        // Bars 1,2 = act 0 note at bar starts; bar 3 = block 1 -> act 1.
+        CHECK (on.size() == 3, "song: 3 notes over 3 bars");
+        CHECK (on[0].pitch == 60 && near (on[0].tick, 0.0),     "song: bar1");
+        CHECK (on[1].pitch == 60 && near (on[1].tick, 4.0 * T), "song: bar2 (explicit bars)");
+        CHECK (on[2].pitch == 72 && near (on[2].tick, 8.0 * T), "song: block switch at bar3");
+    }
+
+    // --- 11. Determinism: same project twice -> identical bytes ---------------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Poly;
+        act.velocityJitter = 1.0f;    // exercises the seeded RNG
+        for (int i = 0; i < 16; i += 2)
+            act.steps[i].notes.push_back (note (60 + i));
+
+        juce::MemoryOutputStream m1, m2;
+        exportAct (p, 0, 120.0).writeTo (m1, 1);
+        exportAct (p, 0, 120.0).writeTo (m2, 1);
+        CHECK (m1.getDataSize() == m2.getDataSize()
+               && memcmp (m1.getData(), m2.getData(), m1.getDataSize()) == 0,
+               "determinism: identical output for identical input");
+    }
+
+    if (failures == 0) { std::cout << "all midi export tests passed\n"; return 0; }
+    std::cout << failures << " failure(s)\n";
+    return 1;
+}

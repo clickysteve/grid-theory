@@ -1,0 +1,12 @@
+Grid Theory — a step sequencer that sequences step sequencers
+
+This installer places one plugin format on your Mac:
+
+  • Audio Unit MIDI Effect (.component)  — for Logic Pro's MIDI FX slot
+
+After install, open Logic, add a Software Instrument track with any synth,
+click the MIDI FX slot, and pick Grid Theory from the AMFAS menu.
+
+VST3 and Windows support are planned for later versions.
+
+For support, updates, and more: https://allmyfriendsaresynths.com
