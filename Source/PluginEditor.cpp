@@ -1740,7 +1740,15 @@ void GridTheoryEditor::showPatternToolsMenu()
     const int   actIdx   = juce::jlimit (0, (int) projActs.size() - 1,
                                          processor.getCurrentActIndex());
 
+    // Explicit return type, deliberately. MSVC cannot deduce it here: the
+    // returned lambda's early-out guards are bare `return;` statements, and
+    // MSVC collapses the OUTER lambda's deduced type to void, so every
+    // `addItem (String, withAct (...))` below fails to resolve with
+    // "cannot convert argument 2 from 'void'". Clang and GCC deduce it
+    // correctly, so this only ever broke the Windows CI build. Do not
+    // "tidy" the arrow away.
     auto withAct = [this, actIdx] (std::function<void (Act&)> fn)
+                       -> std::function<void()>
     {
         return [safe = juce::Component::SafePointer<GridTheoryEditor> (this),
                 actIdx, fn = std::move (fn)]
@@ -1835,7 +1843,7 @@ void GridTheoryEditor::showPatternToolsMenu()
     // groove, not a shifted one), and it is a different operation from
     // "Nudge / rotate" below, which moves whole GridSteps including trigs,
     // ratchets, mutes and p-locks.
-    auto rotationsFor = [&withAct] (auto applyFn)
+    auto rotationsFor = [&withAct] (auto applyFn) -> juce::PopupMenu
     {
         juce::PopupMenu rots;
         for (int r : { 0, 1, 2, 3 })
