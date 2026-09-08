@@ -1,70 +1,35 @@
 # Grid Theory
 
-A step sequencer that sequences step sequencers. v0.1 ships as an AU MIDI Effect for macOS (Logic Pro).
+A step sequencer that sequences step sequencers.
 
-## Project setup
+Grid Theory is a MIDI FX plugin (AU, macOS/Logic Pro) built for Elektron-grade
+step-sequencing depth — conditional trigs, parameter locks, probabilistic
+sequencing, ratchets, scene chaining — aimed at driving any synth in any DAW,
+rather than being a synth itself.
 
-JUCE is not vendored. The build expects a `JUCE` directory (or symlink) at the repo root, pointing at a JUCE 8 checkout. The simplest way is to reuse whatever clone sits next to Loop Saboteur:
+For build-from-source instructions, see [BUILDING.md](BUILDING.md). This
+document covers using the plugin.
 
-```fish
-cd ~/Documents/Scripts/Grid-Theory
-ln -s ../Loop-Saboteur/JUCE JUCE
-```
+## Concept
 
-(If Loop Saboteur's `JUCE` is itself a symlink elsewhere, this chain resolves correctly — you end up pointed at the same JUCE checkout LS builds against.)
+Three nested sequencer levels share the same grammar (empty-cell
+carry-forward, probability, p-locks, transport modes):
 
-## Build (dev)
+    Song > Block > Act > Grid
 
-```fish
-cd ~/Documents/Scripts/Grid-Theory
-cmake -B build -G Xcode
-cmake --build build --config Debug
-```
+- **Song** — a sequencer of Blocks.
+- **Block** — a sequencer of Acts.
+- **Act** — a self-contained 16-step pattern with its own scale, voicing, and
+  mode-specific grid. There are 16 Acts (A–P) in a shared pool.
+- **Grid** — the per-step data inside an Act (notes, velocity, gate, p-locks).
 
-Post-build, the `.component` bundle is auto-installed to `~/Library/Audio/Plug-Ins/Components/Grid Theory.component`. Xcode ad-hoc signs during the build; Logic will load it without further steps.
-
-If Logic doesn't see it on first scan:
-
-```fish
-rm -rf ~/Library/Caches/AudioUnitCache
-killall -9 coreaudiod
-```
-
-Then reopen Logic.
-
-Subsequent rebuilds after code changes are just:
-
-```fish
-cmake --build build --config Debug
-```
-
-The post-build hook reinstalls the new bundle automatically. Close and reopen the plugin window in Logic to pick up the change.
-
-## Release (signed + notarized installer)
-
-The `_local/release.sh` script wraps the full ship pipeline: Release build → Developer ID signing → pkgbuild → productbuild → notary → staple.
-
-Prerequisites:
-
-- Developer ID Application certificate in login keychain
-- Developer ID Installer certificate in login keychain
-- A notarytool keychain profile (one-time: `xcrun notarytool store-credentials GRIDTHEORY_NOTARY ...`)
-
-Usage:
-
-```fish
-bash _local/release.sh                # full pipeline
-bash _local/release.sh --no-notarize  # skip notarization (dev smoke test)
-bash _local/release.sh --verify       # re-verify existing build without rebuilding
-```
-
-Output lands at `build_release/release/Grid_Theory_<version>.pkg`.
-
-Version string is derived from `project(GridTheory VERSION x.y.z ...)` in CMakeLists plus an auto-incrementing build number stored in `.pkg_build_number`.
+Chaining Blocks and Acts is how you build a progression, an arrangement, or
+an evolving arp pattern out of small, reusable pieces.
 
 ## Loading in Logic
 
-Grid Theory is a MIDI FX plugin (aumi). Single-track setup:
+Grid Theory is a MIDI FX plugin (`aumi`), not an instrument — it sits
+upstream of a synth and drives it.
 
 1. Create a Software Instrument track.
 2. In the Instrument slot: your synth (Alchemy, ES2, etc).
@@ -73,53 +38,133 @@ Grid Theory is a MIDI FX plugin (aumi). Single-track setup:
 
 ### Recording Grid Theory's output as a MIDI region
 
-Logic's Cmd+Shift+R (Capture As Recording) does NOT capture MIDI FX output —
-Apple's design intent for MIDI FX is "transform what the user plays", not
-"generate patterns for recording". For an autonomous sequencer, use IAC
-loopback:
+Logic's Cmd+Shift+R (Capture As Recording) does **not** capture MIDI FX
+output — Apple's design intent for MIDI FX is "transform what the user
+plays", not "generate patterns for recording". For an autonomous sequencer,
+route through IAC loopback instead:
 
-1. Open */Applications/Utilities/Audio MIDI Setup* (Tools → Help → How to
-   record MIDI has a button that opens it for you). Double-click the IAC
-   Driver, tick "Device is online". Bus 1 is created by default.
+1. Open **Audio MIDI Setup** (`/Applications/Utilities`). Double-click the
+   IAC Driver, tick "Device is online". Bus 1 is created by default.
 2. In Grid Theory: **Tools → MIDI output → Send to device → IAC Driver
-   Bus 1**. Plugin now mirrors its output to that virtual MIDI port.
+   Bus 1**. The plugin now mirrors its output to that virtual MIDI port.
 3. Create a second track in Logic, set its input to *IAC Driver Bus 1*, arm
-   it, hit record. Notes land as a normal region.
+   it, hit record. Notes land as a normal MIDI region.
 
-## Project layout
+## Modes
 
-```
-Grid-Theory/
-├── CMakeLists.txt              # Build config — mirrors Loop Saboteur
-├── JUCE -> ...                  # Symlink to JUCE 8 checkout
-├── DESIGN.md                    # Full v0.1 spec — source of truth
-├── README.md                    # This file
-├── .gitignore
-├── _local/
-│   └── release.sh              # Signed + notarized installer pipeline
-├── Resources/
-│   ├── GridTheory.entitlements # Hardened-runtime entitlements
-│   └── pkg/
-│       ├── Distribution.xml    # productbuild installer definition
-│       └── welcome.txt         # Installer welcome screen text
-└── Source/
-    ├── GridTheoryTypes.h       # Core data model (Song/Block/Act/Grid)
-    ├── ScaleUtil.h             # Scale → pitch mapping
-    ├── TrigEval.h              # Trig condition evaluation
-    ├── Sequencer.h/.cpp        # Runtime sequencer engine
-    ├── LFOEngine.h/.cpp        # Per-Act LFO runtime
-    ├── HeldChord.h             # Arp-mode held-chord tracking
-    ├── ChordUtil.h             # Chord voicing math
-    ├── PatternHelpers.h/.cpp   # Euclidean, randomise, pattern presets
-    ├── PluginProcessor.h/.cpp
-    ├── PluginEditor.h/.cpp
-    └── UI/
-        ├── ActGridComponent.h/.cpp
-        ├── BlockComponent.h/.cpp
-        ├── ActsPanelComponent.h/.cpp
-        └── ContextMenus.h/.cpp
-```
+Mode is set per plugin instance and determines what the grid represents:
 
-## Status
+| Mode  | Row meaning               | Notes per step | Scale constraint | MIDI output              |
+|-------|---------------------------|-----------------|-------------------|---------------------------|
+| Mono  | Pitch (scale rows)        | 1               | Yes               | Single melodic line       |
+| Poly  | Pitch (scale rows)        | 1–16            | Yes               | Polyphonic melody         |
+| Drum  | Drum lanes                | Multi-lane      | No                | Per-lane MIDI notes       |
+| Arp   | Note-index in held chord  | 1–many          | Optional          | Held-chord arpeggiation   |
+| Chord | Scale degree (I–VII)      | 1 (chord)       | Yes               | Chord on scale degree     |
 
-v0.1 is the first working prototype. See `DESIGN.md` for the complete feature plan and what's deferred to v0.2+.
+- **Mono** — one note per step; placing a note on a different row in the same
+  column replaces it. Supports slide (portamento) between consecutive notes.
+- **Poly** — multiple notes per step (default cap 8, max 16). See Chord
+  Assist below for building chords quickly.
+- **Drum** — rows are lanes, each mapped to a MIDI note (default GM drum
+  map). Multiple lanes can fire on the same step. Per-lane mute/solo,
+  velocity curve, and channel override.
+- **Arp** — the grid describes *what to play from the currently-held chord*,
+  not fixed pitches. Row 1 plays the 1st held note, row 2 the 2nd, and so
+  on; with fewer held notes than rows, higher rows wrap with an octave
+  offset. Pattern presets (Up, Down, UpDown, Random, Chord-Hold, Chord-Stab)
+  give you a starting pattern to tweak. Latch mode keeps notes held after
+  release. A step can be flagged as a chord-stab to play all held notes
+  at once instead of the single indexed note.
+- **Chord** — rows are scale degrees (I–VII diatonic, plus extended rows for
+  borrowed chromatics). Placing a cell fires a full chord on that degree.
+  Voicing (triad/7th/9th/11th/13th/sus2/sus4), inversion, and spread are set
+  per Act, with per-step p-lock overrides.
+
+## Working the grid
+
+Interaction patterns are consistent across Act, Block, and Song panels:
+
+- **Click** to place or toggle a step.
+- **Shift-click** to enter p-lock edit mode on a step.
+- **Right-click** for context menu (trig conditions, ratchet count, etc).
+- **Drag-select** (Cmd+drag) across step columns for range operations —
+  right-click inside the selection for copy / cut / paste / nudge / reverse
+  / clear.
+- **Click-and-drag on a placed note**: vertical drag adjusts velocity,
+  horizontal drag adjusts gate length. Grabbing the right edge of a note and
+  dragging extends its length across multiple steps.
+
+### Chord Assist (Poly mode)
+
+With Chord Assist on, placing a single note in Poly mode stamps a full
+chord — the root plus the chord tones implied by the current voicing and
+inversion settings — instead of just one note. A dashed ghost preview shows
+what will be stamped before you click. Useful for sketching chord-based
+parts without switching to Chord mode.
+
+### Note entry helpers
+
+Available from the Act editor's toolbar:
+
+- **Euclidean** — distribute N notes evenly across M steps.
+- **Randomise-within-scale** — fill empty cells with random in-scale notes.
+- **Musical pattern presets** — four-on-floor, syncopated, Latin, breakbeat,
+  etc. (especially useful in Drum mode).
+- **Invert** — flip grid content vertically (pitch mirror).
+- **Reverse** — flip grid content horizontally (step mirror).
+- **Transpose** — shift all notes ±N semitones or ±N scale degrees.
+
+### Preview / audition
+
+Hovering or clicking a step auditions it by sending a real MIDI note to
+whatever synth is routed downstream — no separate built-in sound, so preview
+always matches playback. Modifier-click auditions a step without the
+sequencer running.
+
+## LFOs
+
+Four LFO slots per Act (sine, triangle, saw, square, sample-and-hold, AHD
+envelope, velocity follower), tempo-synced or free-rate. Each can target an
+internal parameter (velocity, gate length, swing offset, probability bias,
+Act rate, any p-lockable parameter) and/or emit as MIDI CC output — so an
+LFO can modulate Grid Theory's own playback and drive an external synth's
+mod wheel or filter cutoff simultaneously.
+
+## MIDI I/O
+
+- **Note out** — each Act has its own MIDI channel, so different Acts can
+  drive different synths.
+- **CC out** — from LFOs configured with a CC destination, or from p-locks
+  targeting CC parameters.
+- **Note in** — live recording into the grid (record-armed + transport
+  running, with configurable snap quantisation). In Arp mode, Note In is the
+  held-chord source. Audition pass-through lets incoming notes drive the
+  preview path without being captured.
+- **CC in** — MIDI Learn: right-click any knob/parameter → "MIDI Learn" →
+  move your hardware controller.
+- **Program Change in** — switches Acts (PC 0–15 → Act A–P).
+
+### DAW routing recipes
+
+- **Logic Pro** — target synth on the channel strip, Grid Theory in the
+  MIDI FX slot above it. Single track, no routing needed.
+- **Ableton Live / Bitwig / Studio One / Cubase / Reaper** (VST3, v0.2+) —
+  Grid Theory on one MIDI track, target synth on another, with the synth
+  track's MIDI input set to Grid Theory's track output.
+
+## Transport and global controls
+
+- **Clock source** — Host-sync (default), Internal, or MIDI-slave. Tap tempo
+  available on Internal clock.
+- **Swing** — per-Block.
+- **Micro-timing** — per-Act humanisation knob.
+- **Panic** (all notes off) and **Global Mute** — top-bar buttons, both
+  automatable.
+- **Block Freeze** — pauses Block advancement while the current Act keeps
+  looping; automatable, so Logic's arrangement can drive it.
+
+## Further reading
+
+[DESIGN.md](DESIGN.md) is the full design reference — every decision behind
+the data model, sequencer semantics, and UI is documented there in detail.
