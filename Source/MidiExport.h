@@ -3,7 +3,10 @@
 // Offline rendering of Grid Theory patterns to standard MIDI files, so the
 // user can drag a .mid straight into their DAW (or Save As...). Three scopes:
 //
-//   exportAct   — one pass of a single Act (act.length steps).
+//   exportAct   — one pass of a single Act (act.length steps). A polymetric
+//                 Drum Act exports its FULL cycle instead (the LCM of its
+//                 lane lengths, capped at kMaxExportSteps), so the dropped
+//                 region loops exactly like the plugin does.
 //   exportBlock — one full cycle of a Block (length cells; stamped cells
 //                 switch/retrigger Acts, empty cells carry forward, BLANK
 //                 cells are silence).
@@ -28,6 +31,13 @@ namespace gridtheory::midiexport
 {
 
 constexpr int kTicksPerQuarter = 960;
+
+// Longest Act export, in steps (64 bars of 1/16). Only a polymetric Act can
+// get anywhere near it: 16 x 15 x 13 lanes would otherwise be 3120 steps.
+constexpr int kMaxExportSteps = 1024;
+
+// Steps exportAct renders: act.length, or the capped polymeter cycle.
+int polymeterCycleSteps (const Act& act);
 
 juce::MidiFile exportAct   (const Project& p, int actIndex,   double bpm);
 juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm);

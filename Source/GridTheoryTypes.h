@@ -218,6 +218,14 @@ struct DrumLane
     // Steve assigns: Kick=red, Snare=green, HH-C=orange, HH-O=yellow, Tom-L=dark
     // blue, Tom-R=purple, FX=pink, Clap=white.
     juce::uint32 colourARGB      = 0;
+
+    // Polymeter: this lane's own loop length in steps. 0 = follow the Act's
+    // length (the default, and the only behaviour before polymeter existed).
+    // The effective length is clamped to the Act's length at play time, so
+    // the Act length is always the longest lane and the stored value survives
+    // the Act being shortened and lengthened again. See laneLength() in
+    // SeqHelpers.h, which every reader (engine, export, grid) goes through.
+    int          length          = 0;
 };
 
 struct DrumSettings

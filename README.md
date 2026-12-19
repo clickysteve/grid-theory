@@ -68,7 +68,8 @@ Mode is set per plugin instance and determines what the grid represents:
   Assist below for building chords quickly.
 - **Drum** — rows are lanes, each mapped to a MIDI note (default GM drum
   map). Multiple lanes can fire on the same step. Per-lane mute/solo,
-  velocity curve, and channel override.
+  velocity curve, and channel override. Each lane can also loop over its
+  own length (polymeter): see below.
 - **Arp** — the grid describes *what to play from the currently-held chord*,
   not fixed pitches. Row 1 plays the 1st held note, row 2 the 2nd, and so
   on; with fewer held notes than rows, higher rows wrap with an octave
@@ -94,6 +95,29 @@ Interaction patterns are consistent across Act, Block, and Song panels:
 - **Click-and-drag on a placed note**: vertical drag adjusts velocity,
   horizontal drag adjusts gate length. Grabbing the right edge of a note and
   dragging extends its length across multiple steps.
+
+### Step conditions
+
+The strip under the grid (labelled COND) shows each step's trig condition:
+`1:4` fires on the first pass of every four, `50%` is a coin flip, `PRE`
+fires only if that step fired last time, `!PRE` only if it did not, and
+`ONCE` fires on the first pass only. Click a column in the strip to set or
+clear its condition. A condition on an empty step is drawn faint. Notes
+with their own chance below 100% show the percentage in their corner.
+
+### Polymeter (Drum mode)
+
+Right-click a lane name and pick **Loop length** to make that lane loop
+over fewer steps than the Act, for example a 12-step hat or a 5-step perc
+against a 16-step kick. The lanes drift against each other and only line
+up again after the least common multiple of their lengths. A polymetric
+lane shows its length next to its name, steps past its end are shaded,
+and it gets its own playhead outline. The Act length is always the
+longest loop, so lengthen the Act if you want a lane longer than 16.
+Trig conditions count each lane's own visits, per-lane Euclidean fills a
+lane across its own length, Reverse and Rotate keep each lane inside its
+loop, and dragging the Act out as MIDI exports the full cycle (up to 64
+bars).
 
 ### Chord Assist (Poly mode)
 

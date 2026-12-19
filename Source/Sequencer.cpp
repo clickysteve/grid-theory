@@ -51,6 +51,7 @@ void Sequencer::reset()
     currentSongCell  = 0;
     currentBlockCell = 0;
     currentActStep   = 0;
+    currentActRaw    = 0;
     songRawAdvance       = 0;
     songCellCellsElapsed = 0;
     songCellBarsElapsed  = 0.0;
@@ -58,8 +59,8 @@ void Sequencer::reset()
     blockAnchorPpq = 0.0;
     actAnchorPpq   = 0.0;
 
-    stepPrevFired.fill (false);
-    stepPlayCount.fill (0);
+    clearStepPrevFired();
+    clearStepPlayCounts();
     arpFireCounter = 0;
     lastArpIdx = 0;
     silentCell = false;
@@ -180,7 +181,7 @@ void Sequencer::forceSwitchToAct (int actIdx)
     if (prev != actIdx)
     {
         project.acts[prev].playCount = 0;
-        stepPrevFired.fill (false);
+        clearStepPrevFired();
         // Flag the audio thread to flush any sounding notes from the
         // previous Act on its next pass. Without this, long-gate notes
         // keep ringing into the new Act.
@@ -188,7 +189,8 @@ void Sequencer::forceSwitchToAct (int actIdx)
     }
     activeActIndex = actIdx;
     currentActStep = 0;
-    stepPlayCount.fill (0);
+    currentActRaw  = 0;
+    clearStepPlayCounts();
     arpFireCounter = 0;
     lastArpIdx = 0;
     project.acts[actIdx].playCount++;
@@ -475,7 +477,7 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
             const double eff = blockAnchorPpq + (double) raw * blockCellPpq;
             if (eff >= windowEnd) break;
             if (eff >= windowStart)
-                boundaries.push_back ({ eff, eff, 1 });
+                boundaries.push_back ({ eff, eff, 1, kAllLanesMask });
         }
     }
 
@@ -483,23 +485,30 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
     // fire time by up to +/- half a step, so scan a widened base range and
     // keep only the boundaries whose EFFECTIVE time lands in this window.
     {
-        const int actLen = juce::jlimit (1, 64, currentAct.length);
         const int rawLo = juce::jmax (0, (int) std::ceil (
             (windowStart - actAnchorPpq - actStepPpq) / actStepPpq - 1.0e-9));
         const int rawHi = (int) std::floor (
             (windowEnd - actAnchorPpq + 0.5 * actStepPpq) / actStepPpq + 1.0e-9);
+        // Polymeter: lanes on different steps at the same raw counter get one
+        // boundary each, because each step carries its own timing nudge. A
+        // non-polymetric Act always yields a single all-lanes group, so this
+        // is the original one-boundary-per-step walk.
+        LaneStepGroup groups[kMaxDrumLanes + 1];
         for (int raw = rawLo; raw <= rawHi; ++raw)
         {
             const double base = actAnchorPpq + (double) raw * actStepPpq;
-            const int stepIdx = applyTransportMode (raw, actLen,
-                                                    currentAct.transportMode);
-            double eff = base
-                       + swingOffsetPpq (raw, actStepPpq, currentAct.microTiming)
-                       + (double) juce::jlimit (-0.5f, 0.5f,
-                             currentAct.steps[(size_t) juce::jlimit (0, 63, stepIdx)]
-                                 .timingNudge) * actStepPpq;
-            if (eff >= windowStart && eff < windowEnd)
-                boundaries.push_back ({ eff, base, 2 });
+            const double swing = swingOffsetPpq (raw, actStepPpq, currentAct.microTiming);
+            const int nGroups = laneStepGroups (currentAct, raw, groups);
+            for (int gi = 0; gi < nGroups; ++gi)
+            {
+                const int stepIdx = groups[gi].stepIdx;
+                const double eff = base + swing
+                           + (double) juce::jlimit (-0.5f, 0.5f,
+                                 currentAct.steps[(size_t) juce::jlimit (0, 63, stepIdx)]
+                                     .timingNudge) * actStepPpq;
+                if (eff >= windowStart && eff < windowEnd)
+                    boundaries.push_back ({ eff, base, 2, groups[gi].laneMask });
+            }
         }
     }
 
@@ -574,10 +583,7 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
             if (rel < -1.0e-6)
                 continue;   // boundary predates the section start — never fire
             const int rawNow = (int) std::llround (rel / stepPpqNow);
-            onActStepAdvance (applyTransportMode (rawNow,
-                                  juce::jlimit (1, 64, actNow.length),
-                                  actNow.transportMode),
-                              sampleOffset, outputMidi);
+            onActStepAdvance (rawNow, b2.laneMask, sampleOffset, outputMidi);
         }
     }
 
@@ -714,8 +720,8 @@ void Sequencer::onBlockCellAdvance (double basePpq, int sampleOffset, juce::Midi
             project.acts[prevAct].playCount = 0;
             activeActIndex = targetAct;
             project.acts[targetAct].playCount++;
-            stepPrevFired.fill (false);
-            stepPlayCount.fill (0);
+            clearStepPrevFired();
+            clearStepPlayCounts();
             // Switching to a different Act starts a fresh arp walk —
             // different pool, different musical intent.
             arpFireCounter = 0;
@@ -723,6 +729,7 @@ void Sequencer::onBlockCellAdvance (double basePpq, int sampleOffset, juce::Midi
             if (shouldRetrigger)
             {
                 currentActStep = 0;
+                currentActRaw  = 0;
                 actAnchorPpq   = basePpq;   // act step 0 IS this boundary now
             }
         }
@@ -732,9 +739,10 @@ void Sequencer::onBlockCellAdvance (double basePpq, int sampleOffset, juce::Midi
             if (shouldRetrigger)
             {
                 currentActStep = 0;
+                currentActRaw  = 0;
                 actAnchorPpq   = basePpq;
-                stepPrevFired.fill (false);
-                stepPlayCount.fill (0);
+                clearStepPrevFired();
+                clearStepPlayCounts();
                 // DO NOT reset arpFireCounter here. Same-act cell retrigger
                 // happens every block-cell boundary (every bar by default),
                 // and resetting the counter there means the arp index
@@ -753,14 +761,52 @@ void Sequencer::onBlockCellAdvance (double basePpq, int sampleOffset, juce::Midi
     }
 }
 
-void Sequencer::onActStepAdvance (int newStep, int sampleOffset, juce::MidiBuffer& midi)
+void Sequencer::clearStepPrevFired()
+{
+    stepPrevFired.fill (false);
+    for (auto& row : lanePrevFired) row.fill (false);
+}
+
+void Sequencer::clearStepPlayCounts()
+{
+    stepPlayCount.fill (0);
+    for (auto& row : lanePlayCount) row.fill (0);
+}
+
+void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask,
+                                  int sampleOffset, juce::MidiBuffer& midi)
 {
     // Suppress all firing while a blank cell is active.
     if (silentCell) { juce::ignoreUnused (sampleOffset, midi); return; }
 
-    currentActStep = juce::jlimit (0, 63, newStep);
-    int sIdx = currentActStep.load();
     auto& act = project.acts[activeActIndex.load()];
+    currentActStep = juce::jlimit (0, 63, applyTransportMode (rawStep, actLength (act),
+                                                              act.transportMode));
+    currentActRaw  = juce::jmax (0, rawStep);
+
+    if (actIsPolymetric (act))
+    {
+        // Re-group at execution time (lane lengths can change between the
+        // scan and now) and fire only the lanes this boundary was made for.
+        LaneStepGroup groups[kMaxDrumLanes + 1];
+        const int nGroups = laneStepGroups (act, rawStep, groups);
+        for (int gi = 0; gi < nGroups; ++gi)
+        {
+            const juce::uint32 m = groups[gi].laneMask & laneMask;
+            if (m != 0)
+                fireLaneGroup (act, juce::jlimit (0, 63, groups[gi].stepIdx),
+                               m, sampleOffset, midi);
+        }
+        return;
+    }
+
+    // Non-polymetric. A partial mask means this boundary was scanned while
+    // the Act WAS polymetric (a lane length changed mid-buffer); only the
+    // group holding the orphan bit sits on the Act step, so only it fires.
+    if (laneMask != kAllLanesMask && ((laneMask >> kOrphanLaneBit) & 1u) == 0)
+        return;
+
+    int sIdx = currentActStep.load();
     const auto& step = act.steps[sIdx];
 
     // Arp v2 special case: a long note (lengthSteps > 1) should NOT collapse
@@ -823,7 +869,70 @@ void Sequencer::onActStepAdvance (int newStep, int sampleOffset, juce::MidiBuffe
 
     if (! fires) return;
 
-    fireStep (evalStep, act, sampleOffset, midi);
+    fireStep (evalStep, act, sIdx, kAllLanesMask, sampleOffset, midi);
+}
+
+void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
+                               int sampleOffset, juce::MidiBuffer& midi)
+{
+    const auto& step = act.steps[(size_t) sIdx];
+
+    bool anyNote = false;
+    if (! step.muted)
+        for (const auto& n : step.notes)
+            if (noteInLaneMask (act, n, laneMask)) { anyNote = true; break; }
+
+    if (! anyNote)
+    {
+        for (int bit = 0; bit <= kOrphanLaneBit; ++bit)
+            if ((laneMask >> bit) & 1u) lanePrevFired[(size_t) bit][(size_t) sIdx] = false;
+        return;
+    }
+
+    // The trig is the column's, but its HISTORY is per lane: Ratio and PREV
+    // count this lane's own visits to the step. Percent rolls once for the
+    // whole group (so a 50% column still fires its lanes together, as it
+    // does without polymeter), and ONCE stays per column per session.
+    const auto& tc = step.trig;
+    const int actIdx = activeActIndex.load();
+    bool groupRoll = true;
+    if (tc.type == TrigConditionType::Percent)
+        groupRoll = random.nextFloat() * 100.0f < tc.percent;
+    else if (tc.type == TrigConditionType::Once)
+    {
+        groupRoll = ! onceFiredSession[(size_t) actIdx][(size_t) sIdx];
+        onceFiredSession[(size_t) actIdx][(size_t) sIdx] = true;
+    }
+
+    juce::uint32 firedMask = 0;
+    for (int bit = 0; bit <= kOrphanLaneBit; ++bit)
+    {
+        if (((laneMask >> bit) & 1u) == 0) continue;
+        auto& count = lanePlayCount[(size_t) bit][(size_t) sIdx];
+        auto& prev  = lanePrevFired[(size_t) bit][(size_t) sIdx];
+        ++count;
+
+        bool fires = groupRoll;
+        if (tc.type == TrigConditionType::Ratio
+            || tc.type == TrigConditionType::Prev
+            || tc.type == TrigConditionType::NotPrev)
+        {
+            TrigEvalState st;
+            st.playCount = count;
+            st.prevFired = prev;
+            bool unusedOnce = false;
+            fires = evaluateTrig (tc, st, random, unusedOnce);
+        }
+        prev = fires;
+        if (fires) firedMask |= (1u << bit);
+    }
+
+    // Mirror into the column-wide trackers so nothing that reads them (and
+    // a later switch back to a non-polymetric layout) sees stale history.
+    stepPrevFired[(size_t) sIdx] = firedMask != 0;
+
+    if (firedMask != 0)
+        fireStep (step, act, sIdx, firedMask, sampleOffset, midi);
 }
 
 void Sequencer::emitNote (int channel, int pitch, float vel, float gate,
@@ -890,8 +999,8 @@ void Sequencer::emitNote (int channel, int pitch, float vel, float gate,
     pendingNoteOffs.push_back ({ offTs, channel, pitch });
 }
 
-void Sequencer::fireStep (const GridStep& step, const Act& act,
-                          int sampleOffset, juce::MidiBuffer& midi)
+void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
+                          juce::uint32 laneMask, int sampleOffset, juce::MidiBuffer& midi)
 {
     // Resolve P-locks (step-level + Block-cell-level + Song-cell-level).
     // Precedence: later layer wins on conflicting overrides. Transpose/
@@ -947,7 +1056,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act,
     double stepSamples = stepPpq * samplesPerQuarter;
     double ratchetSpacing = stepSamples / (double) juce::jmax (1, totalFires);
     int channel = juce::jlimit (1, 16, act.midiChannel);
-    int sIdx = currentActStep.load();
+    const int sIdx = juce::jlimit (0, 63, stepIdx);
 
     // Act-level octave transpose rolls into the same offset.
     const int totalSemiOffset = pl.transposeSemis + 12 * act.octaveTranspose;
@@ -1107,6 +1216,8 @@ void Sequencer::fireStep (const GridStep& step, const Act& act,
         for (const auto& n : step.notes)
         {
             if (arpSingleTrigger && firedThisRatchet) break;
+            // Polymeter: this fire only carries the lanes in laneMask.
+            if (! noteInLaneMask (act, n, laneMask)) continue;
             // Per-note probability roll — independent per note within a step,
             // so a 100% kick can coexist with a 30% snare ghost on the same
             // column. An LFO routed at "probability" biases the roll up or

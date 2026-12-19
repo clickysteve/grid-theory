@@ -273,6 +273,48 @@ int main()
                "determinism: identical output for identical input");
     }
 
+    // --- 12. Polymeter: an Act drag exports the whole lane cycle --------------
+    // 16-step Act, kick lane following it, hat lane looping over 12. The two
+    // only line up again after LCM(16, 12) = 48 steps, so the file holds
+    // three Act passes: 3 kicks and 4 hats, with hats 12 steps apart.
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Drum;
+        act.length = 16;
+        act.seqRateDivision = 16;
+        act.drum.lanes.clear();
+        DrumLane kick; kick.midiNote = 36;
+        DrumLane hat;  hat.midiNote  = 42; hat.length = 12;
+        act.drum.lanes.push_back (kick);
+        act.drum.lanes.push_back (hat);
+        act.steps[0].notes.push_back (note (36));
+        act.steps[0].notes.push_back (note (42));
+
+        CHECK (polymeterCycleSteps (act) == 48, "polymeter: cycle is LCM(16,12) = 48");
+        auto on = ons (events (exportAct (p, 0, 120.0)));
+        int kicks = 0, hats = 0;
+        std::vector<double> hatTicks;
+        for (const auto& e : on)
+        {
+            if (e.pitch == 36) ++kicks;
+            if (e.pitch == 42) { ++hats; hatTicks.push_back (e.tick); }
+        }
+        CHECK (kicks == 3, "polymeter: 3 kicks over the cycle (got " + juce::String (kicks) + ")");
+        CHECK (hats == 4,  "polymeter: 4 hats over the cycle (got " + juce::String (hats) + ")");
+        const double stepTicks = kTicksPerQuarter / 4.0;
+        CHECK (hatTicks.size() == 4 && near (hatTicks[1], 12 * stepTicks)
+               && near (hatTicks[3], 36 * stepTicks),
+               "polymeter: hats land every 12 steps");
+
+        // Coprime lengths blow up fast; the export is capped to whole passes.
+        act.drum.lanes[1].length = 15;
+        DrumLane perc; perc.midiNote = 39; perc.length = 13;
+        act.drum.lanes.push_back (perc);
+        CHECK (polymeterCycleSteps (act) == kMaxExportSteps,
+               "polymeter: 16x15x13 cycle capped to whole Act passes");
+    }
+
     if (failures == 0) { std::cout << "all midi export tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

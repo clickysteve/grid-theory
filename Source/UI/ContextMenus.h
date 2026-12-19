@@ -39,6 +39,21 @@ void addTrigConditionSubmenu (juce::PopupMenu& parent,
                               StateLockType* lock,
                               std::function<void()> onChange);
 
+// Value-based form of the same trig grammar: fills `menu` with the items
+// directly (no submenu wrapper), ticks the entry matching `current`, and
+// calls `apply` with the chosen condition. The caller does its own locking,
+// undo snapshot and re-resolution, so nothing here holds a pointer into the
+// Project across the async menu (the grid's condition strip uses this).
+void addTrigConditionItems (juce::PopupMenu& menu,
+                            const TrigCondition& current,
+                            std::function<void (TrigCondition)> apply);
+
+// Short label for a trig condition as drawn on the grid ("1:4", "50%",
+// "PRE", "!PRE", "ONCE"). `compact` gives a narrower form for thin columns
+// ("50", "P", "!P", "1st").
+// Empty for TrigConditionType::None.
+juce::String trigConditionLabel (const TrigCondition& tc, bool compact);
+
 // NB: the old "Tools" dropdown is gone. Its contents were split by kind:
 // audition / page-follow / MIDI / presets / clock became SettingsPanel tabs,
 // LFOs became the rail's MOD page, and the pattern generators + transforms

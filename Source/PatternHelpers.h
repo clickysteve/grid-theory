@@ -33,8 +33,9 @@ namespace gridtheory
 void applyEuclidean (Act& act, int pulses, int steps = 16, int rotation = 0);
 
 // Per-lane Euclidean for Drum mode: distributes `pulses` hits of the given
-// lane's MIDI note across the active length, leaving every OTHER lane's
-// notes untouched. Rotation shifts the pattern right.
+// lane's MIDI note across that lane's own loop length (the Act length unless
+// the lane is polymetric), leaving every OTHER lane's notes untouched.
+// Rotation shifts the pattern right.
 void applyEuclideanLane (Act& act, int laneMidiNote, int pulses, int rotation = 0);
 
 // Mutate: bounded random tweaks that keep the pattern recognisable —
@@ -68,7 +69,8 @@ void applyOffbeatEighths (Act& act);
 // Rock backbeat: root on 1 & 9, snare-register note on 5 & 13, per bar.
 void applyBackbeat (Act& act);
 
-// Horizontal reverse — step 0 swaps with 15, 1 with 14, etc.
+// Horizontal reverse — step 0 swaps with 15, 1 with 14, etc. In a Drum Act
+// with polymetric lanes, each such lane's hits reverse within its own loop.
 void reverseGrid (Act& act);
 
 // Vertical mirror — flip each note's pitch around middle row (C4 by default).
@@ -80,6 +82,8 @@ void transposeGrid (Act& act, int semitones);
 // Rotate the step array by `delta` positions with wrap. Positive shifts right
 // (step i -> step (i+delta) % 16); negative shifts left. Full GridStep is
 // moved — notes, trig, ratchet, muted flag, everything rotates together.
+// Polymetric drum lanes rotate their hits by the same delta within their own
+// loop length (column data still rotates over the Act length).
 void rotateGrid (Act& act, int delta);
 
 } // namespace gridtheory

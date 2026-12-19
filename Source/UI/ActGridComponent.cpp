@@ -4,6 +4,7 @@
 #include "ContextMenus.h"
 #include "../ScaleUtil.h"
 #include "../ChordUtil.h"
+#include "../SeqHelpers.h"
 
 using namespace gridtheory;
 
@@ -15,6 +16,7 @@ namespace
     constexpr int    kGridPadY        = 2;
     constexpr int    kMaxCols         = 64;   // hard upper limit per-Act length
     constexpr int    kPageTabsH       = 18;   // page-tab strip height when paged
+    constexpr int    kCondStripH      = 14;   // trig-condition strip under the grid
 
     const juce::Colour bgColour       { 0xFF1A1A1A };
     const juce::Colour gridBgColour   { 0xFF1E1E1E };
@@ -89,6 +91,7 @@ ActGridComponent::ActGridComponent (gridtheory::Project& p, StateLockType& l)
     // removes one full parent repaint for every grid repaint (and the playhead
     // timer asks for one 60 times a second).
     setOpaque (true);
+    lanePlayheadStep.fill (-1);
     startTimerHz (60);   // playhead sweep repaints region-only; full paints are ~7.5Hz
 }
 
@@ -232,6 +235,37 @@ void ActGridComponent::setPlayheadStep (int step)
     }
 }
 
+void ActGridComponent::setPlayheadRaw (int raw)
+{
+    playheadRaw = raw;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    const bool poly = actIsPolymetric (act);
+    const int  al   = actLength (act);
+    const int  nLanes = juce::jmin (16, (int) act.drum.lanes.size());
+
+    for (int i = 0; i < 16; ++i)
+    {
+        int step = -1;
+        if (poly && i < nLanes && raw >= 0)
+        {
+            const int len = laneLength (act, act.drum.lanes[(size_t) i]);
+            if (len != al)
+                step = applyTransportMode (raw, len, act.transportMode);
+        }
+        const int old = lanePlayheadStep[(size_t) i];
+        if (step == old) continue;
+        lanePlayheadStep[(size_t) i] = step;
+
+        // Repaint just the two lane cells involved (plus their outline).
+        for (int s2 : { old, step })
+        {
+            const int local = s2 - pageStep0();
+            if (s2 >= 0 && local >= 0 && local < colCount() && i < rowCount())
+                repaint (cellBounds (local, i).expanded (kGridPadX + 1, kGridPadY + 1));
+        }
+    }
+}
+
 juce::Rectangle<int> ActGridComponent::playheadRegion() const
 {
     int local = playheadStep - pageStep0();
@@ -281,6 +315,10 @@ juce::Rectangle<int> ActGridComponent::gridArea() const
     // separately, so we just remove it from the playable grid area.
     if (pageCount() > 1 && r.getHeight() > kPageTabsH)
         r.removeFromBottom (kPageTabsH);
+    // Trig-condition strip. Removed here so every geometry helper (cells,
+    // rows, playhead region) agrees the grid stops above it.
+    if (r.getHeight() > kCondStripH * 4)
+        r.removeFromBottom (kCondStripH);
     return r;
 }
 
@@ -289,6 +327,18 @@ juce::Rectangle<int> ActGridComponent::pageTabsArea() const
     auto r = getLocalBounds();
     if (pageCount() <= 1) return {};
     return r.removeFromBottom (kPageTabsH);
+}
+
+juce::Rectangle<int> ActGridComponent::conditionStripArea() const
+{
+    const auto g = gridArea();
+    auto r = getLocalBounds();
+    if (pageCount() > 1 && r.getHeight() > kPageTabsH)
+        r.removeFromBottom (kPageTabsH);
+    // Whatever gridArea() gave up at the bottom is the strip (empty when the
+    // component is too short to afford one).
+    if (r.getBottom() - g.getBottom() < kCondStripH) return {};
+    return { r.getX(), g.getBottom(), r.getWidth(), r.getBottom() - g.getBottom() };
 }
 
 juce::Rectangle<int> ActGridComponent::cellBounds (int col, int row) const
@@ -780,11 +830,25 @@ void ActGridComponent::paint (juce::Graphics& g)
                     g.fillRect (glyphX, glyphY, 8, 8);
                 }
 
+                // Polymeter: a lane with its own loop length shows it at the
+                // right of the label, in the lane colour.
+                int nameRight = labelColumnWidth() - 4;
+                const int laneLen = laneLength (act, lane);
+                if (laneLen != actLength (act))
+                {
+                    static const juce::Font laneLenFont (juce::FontOptions (10.0f, juce::Font::bold));
+                    g.setColour (laneCol.withAlpha (lane.muted ? 0.4f : 0.95f));
+                    g.setFont (laneLenFont);
+                    g.drawText (juce::String (laneLen), nameRight - 18, y, 18, rh,
+                                juce::Justification::centredRight);
+                    nameRight -= 20;
+                }
+
                 // The lane name itself, dimmer when muted.
                 g.setColour (lane.muted ? juce::Colour (0xFF666666) : juce::Colour (0xFFCCCCCC));
                 g.setFont (drumLaneFont);
                 int nameX = 18;
-                g.drawText (label, nameX, y, labelColumnWidth() - nameX - 4, rh,
+                g.drawText (label, nameX, y, nameRight - nameX, rh,
                             juce::Justification::centredLeft);
                 continue;
             }
@@ -957,12 +1021,13 @@ void ActGridComponent::paint (juce::Graphics& g)
             // per-lane overrides from DrumLane.colourARGB).
             juce::Colour base = noteColourForMode (act, row);
 
-            // Per-step customization tint: any step with a trig condition,
-            // a ratchet > 1, P-locks, mute, slide, or chord stab gets shifted
-            // towards a complementary hue so the user sees at a glance which
-            // steps have been touched.
-            bool customised = (s.trig.type != TrigConditionType::None)
-                           || (s.ratchetCount > 1)
+            // Per-step customization tint: any step with a ratchet > 1,
+            // P-locks, slide, or chord stab gets shifted towards a
+            // complementary hue so the user sees at a glance which steps have
+            // been touched. Trig conditions are NOT in this list any more:
+            // they have their own labelled strip under the grid, and tinting
+            // them too turned every conditioned kick orange instead of red.
+            bool customised = (s.ratchetCount > 1)
                            || (! s.pLocks.empty())
                            || s.chordStab
                            || (! s.notes.empty() && s.notes.front().slide);
@@ -1021,6 +1086,31 @@ void ActGridComponent::paint (juce::Graphics& g)
                 g.setColour (juce::Colour (0xFF1A1A1A).withAlpha (0.9f));
                 g.fillPath (arrow);
             }
+
+            // Per-note chance (< 100%): the percentage in the note's top-left
+            // when it fits, otherwise a small notch in that corner. Drawn on
+            // the note's FIRST visible column only.
+            if (n.probability < 0.995f && visFrom == juce::jmax (0, step))
+            {
+                static const juce::Font probFont (juce::FontOptions (9.0f, juce::Font::bold));
+                const auto first = startRect.toFloat();
+                g.setColour (juce::Colour (0xFF1A1A1A).withAlpha (0.85f));
+                if (first.getWidth() >= 22.0f && first.getHeight() >= 12.0f)
+                {
+                    g.setFont (probFont);
+                    g.drawText (juce::String (juce::roundToInt (n.probability * 100.0f)) + "%",
+                                first.reduced (2.0f, 1.0f).withHeight (10.0f).toNearestInt(),
+                                juce::Justification::topLeft, false);
+                }
+                else
+                {
+                    juce::Path notch;
+                    notch.addTriangle (first.getX(), first.getY(),
+                                       first.getX() + 6.0f, first.getY(),
+                                       first.getX(), first.getY() + 6.0f);
+                    g.fillPath (notch);
+                }
+            }
         }
 
         // P-lock indicator — a small cyan dot in the bottom-left of the column
@@ -1049,10 +1139,100 @@ void ActGridComponent::paint (juce::Graphics& g)
             g.drawText (juce::String::fromUTF8 ("\xc3\x97") + juce::String (s.ratchetCount),  // × = U+00D7
                         r, juce::Justification::centredLeft);
         }
-        // Trig chip overlay removed: customisation is now indicated by the
-        // hue-shift (per-step customised tint applied to the note rect) and
-        // the small P-lock dot in the bottom-left of the cell. The trig type
-        // is editable via right-click.
+        // Trig conditions are drawn in the condition strip under the grid
+        // (see conditionStripArea), not on the cells.
+    }
+
+    // Polymeter overlay (Drum Acts whose lanes loop over their own length).
+    // Cells past a lane's end are dimmed (they never play), the lane's last
+    // step gets an end bar in the lane colour, and each such lane gets its
+    // own playhead outline. Clip-tested per cell: the 60Hz playhead repaint
+    // only covers a narrow column.
+    if (act.mode == Mode::Drum && actIsPolymetric (act))
+    {
+        const int al = actLength (act);
+        const int nLanes = juce::jmin (juce::jmin (16, rc), (int) act.drum.lanes.size());
+        for (int li = 0; li < nLanes; ++li)
+        {
+            const int len = laneLength (act, act.drum.lanes[(size_t) li]);
+            if (len == al) continue;
+            const int y = gridTop + (rc - 1 - li) * rh;
+
+            for (int c = 0; c < nSteps; ++c)
+            {
+                const int absStep = c + p0;
+                const auto cell = juce::Rectangle<int> (labelColumnWidth() + c * cw, y, cw, rh);
+                if (! clip.intersects (cell)) continue;
+                if (absStep >= len)
+                {
+                    g.setColour (juce::Colours::black.withAlpha (0.55f));
+                    g.fillRect (cell);
+                }
+                else if (absStep == len - 1)
+                {
+                    g.setColour (drumLaneColourFor (act, li).withAlpha (0.9f));
+                    g.fillRect (cell.getRight() - 2, cell.getY() + 1, 2, cell.getHeight() - 2);
+                }
+            }
+
+            const int lp = lanePlayheadStep[(size_t) li] - p0;
+            if (lanePlayheadStep[(size_t) li] >= 0 && lp >= 0 && lp < nSteps)
+            {
+                const auto r = cellBounds (lp, li).toFloat().expanded (1.0f);
+                g.setColour (juce::Colour (0xFFFF5A3C).withAlpha (0.18f));
+                g.fillRoundedRectangle (r, 2.5f);
+                g.setColour (juce::Colour (0xFFFF8A6C).withAlpha (0.95f));
+                g.drawRoundedRectangle (r.reduced (0.5f), 2.5f, 1.5f);
+            }
+        }
+    }
+
+    // Trig-condition strip. Each column with a condition gets a small pill
+    // ("1:4", "50%", "PRE", "!PRE", "ONCE"), coloured by kind, so the
+    // pattern's hidden variation is readable at a glance. Click to edit.
+    if (const auto strip = conditionStripArea(); ! strip.isEmpty() && clip.intersects (strip))
+    {
+        static const juce::Font stripFont    (juce::FontOptions (9.0f, juce::Font::bold));
+        static const juce::Font stripCapFont (juce::FontOptions (8.5f));
+        g.setColour (juce::Colour (0xFF141414));
+        g.fillRect (strip);
+        g.setColour (gridLine);
+        g.drawLine ((float) strip.getX(), (float) strip.getY() + 0.5f,
+                    (float) strip.getRight(), (float) strip.getY() + 0.5f, 1.0f);
+
+        g.setColour (rowLabelColour);
+        g.setFont (stripCapFont);
+        g.drawText ("COND", strip.withWidth (labelColumnWidth() - 4),
+                    juce::Justification::centredRight);
+
+        const bool compact = cw < 26;
+        g.setFont (stripFont);
+        for (int c = 0; c < nSteps; ++c)
+        {
+            const auto& st = act.steps[(size_t) (c + p0)];
+            if (st.trig.type == TrigConditionType::None) continue;
+
+            juce::Colour pill;
+            switch (st.trig.type)
+            {
+                case TrigConditionType::Ratio:   pill = juce::Colour (0xFFE8A33A); break;
+                case TrigConditionType::Percent: pill = juce::Colour (0xFF5BA8E6); break;
+                case TrigConditionType::Prev:    pill = juce::Colour (0xFF6CC46C); break;
+                case TrigConditionType::NotPrev: pill = juce::Colour (0xFFE0706A); break;
+                case TrigConditionType::Once:    pill = juce::Colour (0xFFB58AE6); break;
+                case TrigConditionType::None:    break;
+            }
+
+            auto r = juce::Rectangle<int> (labelColumnWidth() + c * cw, strip.getY(),
+                                           cw, strip.getHeight()).reduced (1, 2).toFloat();
+            // A condition on an empty column does nothing: show it, but faint.
+            const bool live = ! st.notes.empty() && ! st.muted;
+            g.setColour (pill.withAlpha (live ? 0.9f : 0.3f));
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (juce::Colour (0xFF141414));
+            g.drawText (trigConditionLabel (st.trig, compact), r.toNearestInt(),
+                        juce::Justification::centred, false);
+        }
     }
 
     // First-run hint: if the user has never clicked anywhere in the plugin,
@@ -1370,6 +1550,19 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
             int tabW = tabsR.getWidth() / juce::jmax (1, n);
             int p = juce::jlimit (0, n - 1, (e.x - tabsR.getX()) / juce::jmax (1, tabW));
             if (p != currentActPage) { currentActPage = p; repaint(); }
+            return;
+        }
+    }
+
+    // Condition strip under the grid: click a column to set its trig
+    // condition. Either button, so it reads as a button row, not a lane.
+    {
+        const auto strip = conditionStripArea();
+        if (strip.contains (e.getPosition()))
+        {
+            const int col = colAtX (e.x);
+            if (col >= 0)
+                showConditionMenu (col + pageStep0(), e.getScreenPosition());
             return;
         }
     }
@@ -2308,6 +2501,8 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
     }
     menu.addSubMenu ("MIDI channel", chanMenu);
 
+    showLaneLengthMenu (menu, laneIdx);
+
     menu.addSeparator();
     menu.addSectionHeader ("MIDI note (currently " + chromaticNoteName (lane.midiNote)
                            + " / " + juce::String (lane.midiNote) + ")");
@@ -2337,6 +2532,84 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
     menu.showMenuAsync (juce::PopupMenu::Options()
                         .withTargetComponent (this)
                         .withTargetScreenArea (anchor));
+}
+
+// Polymeter: per-lane loop length. Added to the lane menu as a submenu.
+// Captures the Act INDEX and re-resolves under the lock when clicked (the
+// follow-active-act timer can move focus while the menu is open).
+void ActGridComponent::showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx)
+{
+    const int actIdx = currentActIndex;
+    const auto& act  = project.acts[(size_t) actIdx];
+    if (laneIdx < 0 || laneIdx >= (int) act.drum.lanes.size()) return;
+    const auto& lane = act.drum.lanes[(size_t) laneIdx];
+    const int al     = actLength (act);
+    const int cur    = laneLength (act, lane);
+
+    juce::Component::SafePointer<ActGridComponent> safe (this);
+    auto setLength = [safe, actIdx, laneIdx] (int len)
+    {
+        if (safe == nullptr) return;
+        if (safe->onBeginEdit) safe->onBeginEdit();
+        {
+            ScopedStateLock sl (safe->stateLock);
+            auto& a = safe->project.acts[(size_t) actIdx];
+            if (laneIdx < (int) a.drum.lanes.size())
+                a.drum.lanes[(size_t) laneIdx].length = len;
+        }
+        safe->repaint();
+        safe->notifyGridChanged();
+    };
+
+    juce::PopupMenu lenMenu;
+    lenMenu.addItem ("Follow Act (" + juce::String (al) + " steps)", true, cur == al,
+                     [setLength] { setLength (0); });
+    lenMenu.addSeparator();
+
+    // Common odd lengths first: they are why polymeter exists.
+    juce::PopupMenu all;
+    for (int len : { 3, 5, 6, 7, 9, 10, 11, 12, 13, 15 })
+        if (len < al)
+            lenMenu.addItem (juce::String (len) + " steps", true, cur == len,
+                             [setLength, len] { setLength (len); });
+    for (int len = 1; len < al; ++len)
+        all.addItem (juce::String (len), true, cur == len,
+                     [setLength, len] { setLength (len); });
+    if (al > 1)
+        lenMenu.addSubMenu ("Any length", all);
+
+    parent.addSubMenu ("Loop length"
+                         + (cur != al ? juce::String (" (") + juce::String (cur) + ")"
+                                      : juce::String()),
+                       lenMenu, al > 1);
+}
+
+void ActGridComponent::showConditionMenu (int absStep, juce::Point<int> screenPos)
+{
+    const int actIdx = currentActIndex;
+    if (absStep < 0 || absStep >= kMaxCols) return;
+    const auto current = project.acts[(size_t) actIdx].steps[(size_t) absStep].trig;
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Step " + juce::String (absStep + 1) + " condition");
+
+    juce::Component::SafePointer<ActGridComponent> safe (this);
+    gridtheory::addTrigConditionItems (menu, current,
+        [safe, actIdx, absStep] (TrigCondition tc)
+        {
+            if (safe == nullptr) return;
+            if (safe->onBeginEdit) safe->onBeginEdit();
+            {
+                ScopedStateLock sl (safe->stateLock);
+                safe->project.acts[(size_t) actIdx].steps[(size_t) absStep].trig = tc;
+            }
+            safe->repaint();
+            safe->notifyGridChanged();
+        });
+
+    menu.showMenuAsync (juce::PopupMenu::Options()
+                        .withTargetComponent (this)
+                        .withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 }));
 }
 
 void ActGridComponent::promptRenameDrumLane (int laneIdx)

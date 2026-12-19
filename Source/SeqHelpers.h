@@ -124,6 +124,111 @@ inline int applyTransportMode (int rawIdx, int length, TransportMode mode)
 }
 
 // ---------------------------------------------------------------------------
+// Drum-lane polymeter
+// ---------------------------------------------------------------------------
+//
+// Each drum lane can loop over its own length (DrumLane::length, 0 = follow
+// the Act). On every Act step boundary the raw step counter is mapped through
+// the Act's transport mode PER LANE, so a 16-step kick, a 12-step hat and a
+// 5-step perc drift against each other and only line up every LCM steps.
+//
+// Lanes that land on the same step index at the same moment are grouped, and
+// each group fires as one unit (one boundary, one trig evaluation, one swing
+// and nudge value). Notes whose pitch matches no lane are "orphans": they
+// always follow the Act's own length, and their bit (kOrphanLaneBit) lives in
+// whichever group sits on the Act-length step, so exactly one group per
+// boundary carries it. That is also how a non-polymetric reader can tell the
+// primary group apart.
+
+constexpr int          kMaxDrumLanes  = 16;
+constexpr int          kOrphanLaneBit = 16;
+constexpr juce::uint32 kAllLanesMask  = 0xFFFFFFFFu;
+
+inline int actLength (const Act& act) { return juce::jlimit (1, 64, act.length); }
+
+// Effective loop length of one lane: its own length when set, otherwise the
+// Act's, and never longer than the Act.
+inline int laneLength (const Act& act, const DrumLane& lane)
+{
+    const int al = actLength (act);
+    return lane.length > 0 ? juce::jlimit (1, al, lane.length) : al;
+}
+
+// True when a Drum Act has at least one lane whose effective length differs
+// from the Act's. Everything else takes the original single-step path.
+inline bool actIsPolymetric (const Act& act)
+{
+    if (act.mode != Mode::Drum) return false;
+    const int al = actLength (act);
+    const int n  = juce::jmin (kMaxDrumLanes, (int) act.drum.lanes.size());
+    for (int i = 0; i < n; ++i)
+        if (laneLength (act, act.drum.lanes[(size_t) i]) != al)
+            return true;
+    return false;
+}
+
+// Lane index for a drum pitch (first match, like the engine's lookup), or -1.
+inline int drumLaneIndexForPitch (const Act& act, int pitch)
+{
+    const int n = juce::jmin (kMaxDrumLanes, (int) act.drum.lanes.size());
+    for (int i = 0; i < n; ++i)
+        if (act.drum.lanes[(size_t) i].midiNote == pitch) return i;
+    return -1;
+}
+
+// Does this note belong to a lane in `mask`? kAllLanesMask matches everything
+// (and is what every non-polymetric path passes).
+inline bool noteInLaneMask (const Act& act, const Note& n, juce::uint32 mask)
+{
+    if (mask == kAllLanesMask) return true;
+    const int li  = drumLaneIndexForPitch (act, n.pitch);
+    const int bit = li < 0 ? kOrphanLaneBit : li;
+    return (mask >> bit) & 1u;
+}
+
+struct LaneStepGroup
+{
+    int          stepIdx  = 0;
+    juce::uint32 laneMask = 0;
+};
+
+// Groups the lanes of `act` by the step each one plays at raw counter `raw`.
+// Fills `out` and returns the group count (1..17). A non-polymetric Act
+// always yields exactly one group, { mapped Act step, kAllLanesMask }.
+// Allocation-free: safe on the audio thread.
+inline int laneStepGroups (const Act& act, int raw,
+                           LaneStepGroup (&out)[kMaxDrumLanes + 1])
+{
+    const int al       = actLength (act);
+    const int mainStep = applyTransportMode (raw, al, act.transportMode);
+    if (! actIsPolymetric (act))
+    {
+        out[0] = { mainStep, kAllLanesMask };
+        return 1;
+    }
+
+    int count = 0;
+    auto addToGroup = [&] (int step, int bit)
+    {
+        for (int g = 0; g < count; ++g)
+            if (out[g].stepIdx == step) { out[g].laneMask |= (1u << bit); return; }
+        out[count++] = { step, 1u << bit };
+    };
+
+    // Orphan notes first, so group 0 is always the Act-length (primary) step.
+    addToGroup (mainStep, kOrphanLaneBit);
+    const int n = juce::jmin (kMaxDrumLanes, (int) act.drum.lanes.size());
+    for (int i = 0; i < n; ++i)
+    {
+        const int len  = laneLength (act, act.drum.lanes[(size_t) i]);
+        const int step = (len == al) ? mainStep
+                                     : applyTransportMode (raw, len, act.transportMode);
+        addToGroup (step, i);
+    }
+    return count;
+}
+
+// ---------------------------------------------------------------------------
 // Swing offset for a given step index
 // ---------------------------------------------------------------------------
 //

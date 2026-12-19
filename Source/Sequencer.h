@@ -47,6 +47,10 @@ public:
     int getCurrentBlockCell()  const { return currentBlockCell.load(); }
     int getCurrentSongCell()   const { return currentSongCell.load(); }
     int getCurrentActStep()    const { return currentActStep.load(); }
+    // Raw (pre-transport-mode) Act step counter of the most recent boundary.
+    // The grid maps it through each drum lane's own length to draw the
+    // per-lane polymeter playheads.
+    int getCurrentActRaw()     const { return currentActRaw.load(); }
     bool isPlaying()           const { return wasPlayingAnySource; }
 
     // Fractional progress (0..1) through the CURRENT Act step, published at
@@ -112,6 +116,7 @@ private:
     std::atomic<int> currentSongCell  { 0 };
     std::atomic<int> currentBlockCell { 0 };
     std::atomic<int> currentActStep   { 0 };
+    std::atomic<int> currentActRaw    { 0 };
     std::atomic<float> actStepPhase   { 0.0f };      // 0..1 within the current step (UI only)
 
     // Song-level counter tracking — same rule as Block→Act counter
@@ -148,6 +153,14 @@ private:
 
     // Per-step play counters (1-based on first evaluation after section start).
     std::array<int, 64> stepPlayCount { {} };
+
+    // Polymeter trig state, per (drum lane, step). Only used when the active
+    // Act is polymetric: a lane looping over 12 steps visits step 3 on a
+    // different schedule from a 16-step lane, so Ratio and PREV need their
+    // own history per lane. Index kOrphanLaneBit (16) holds notes that match
+    // no lane. Reset everywhere stepPlayCount / stepPrevFired are.
+    std::array<std::array<int,  64>, 17> lanePlayCount { { {} } };
+    std::array<std::array<bool, 64>, 17> lanePrevFired { { {} } };
 
     // Arp v2: a single act-wide counter that ticks every time the arp fires.
     // Drives the pattern index. Resets on act switch / transport restart.
@@ -214,7 +227,9 @@ private:
 
     // Reused across blocks so the boundary walk does not malloc a fresh
     // vector on every single audio callback.
-    struct Boundary { double eff; double base; int type; }; // 1 = block, 2 = act
+    // laneMask: for act boundaries of a polymetric Drum Act, which lanes this
+    // boundary fires (see laneStepGroups in SeqHelpers.h). All bits otherwise.
+    struct Boundary { double eff; double base; int type; juce::uint32 laneMask; }; // 1 = block, 2 = act
     std::vector<Boundary> boundaries;
 
     // Scratch for fireStep's per-note pitch resolution. It used to return a
@@ -240,7 +255,16 @@ private:
     // derived inside from (basePpq - blockAnchorPpq) so song-driven switches
     // restart the new Block at its first cell.
     void onBlockCellAdvance (double basePpq, int sampleOffset, juce::MidiBuffer& midi);
-    void onActStepAdvance   (int newStep, int sampleOffset, juce::MidiBuffer& midi);
+    // rawStep is the pre-transport-mode counter; each lane group maps it
+    // through its own length. laneMask limits which lanes may fire (one
+    // boundary per lane group when the Act is polymetric).
+    void onActStepAdvance   (int rawStep, juce::uint32 laneMask,
+                             int sampleOffset, juce::MidiBuffer& midi);
+    // Polymeter path of onActStepAdvance: one trig evaluation per lane group.
+    void fireLaneGroup      (const Act& act, int stepIdx, juce::uint32 laneMask,
+                             int sampleOffset, juce::MidiBuffer& midi);
+    void clearStepPrevFired();
+    void clearStepPlayCounts();
 
     // Enter the Song cell selected by rawCounter (mapped through the Song's
     // transport mode within the loop region): evaluates the cell's trig
@@ -250,7 +274,10 @@ private:
     // Block's cell grid — used when Song mode is toggled on mid-play).
     void enterSongCell (int rawCounter, double anchorPpq, bool alignToGrid);
 
-    void fireStep (const GridStep& step, const Act& act, int sampleOffset, juce::MidiBuffer& midi);
+    // stepIdx drives the velocity-curve accents; laneMask filters Drum notes
+    // by lane (kAllLanesMask outside polymeter).
+    void fireStep (const GridStep& step, const Act& act, int stepIdx,
+                   juce::uint32 laneMask, int sampleOffset, juce::MidiBuffer& midi);
     void emitNote (int channel, int pitch, float vel, float gate,
                    double stepSamples, int sampleOffset, juce::MidiBuffer& midi,
                    bool slide = false);

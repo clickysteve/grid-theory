@@ -2,6 +2,7 @@
 
 #include "PatternHelpers.h"
 #include "ScaleUtil.h"
+#include "SeqHelpers.h"
 #include <juce_core/juce_core.h>
 #include <algorithm>
 #include <initializer_list>
@@ -52,10 +53,16 @@ void applyEuclidean (Act& act, int pulses, int steps, int rotation)
 
 void applyEuclideanLane (Act& act, int laneMidiNote, int pulses, int rotation)
 {
-    const int steps = juce::jlimit (1, 64, act.length);
+    // Distribute across the LANE's own loop (polymeter), not the Act's: a
+    // 5-step perc lane with 3 hits is the classic E(3,5), whatever the Act
+    // length is. Hits past the lane's end would never play, so the strip
+    // below still clears the whole Act length but only places inside it.
+    const int actLen = juce::jlimit (1, 64, act.length);
+    const int li     = drumLaneIndexForPitch (act, laneMidiNote);
+    const int steps  = li >= 0 ? laneLength (act, act.drum.lanes[(size_t) li]) : actLen;
     pulses = juce::jlimit (0, steps, pulses);
 
-    for (int i = 0; i < steps && i < (int) act.steps.size(); ++i)
+    for (int i = 0; i < actLen && i < (int) act.steps.size(); ++i)
     {
         auto& s = act.steps[i];
         // Strip this lane's existing hits, leave other lanes alone.
@@ -63,7 +70,7 @@ void applyEuclideanLane (Act& act, int laneMidiNote, int pulses, int rotation)
                            [laneMidiNote] (const Note& n)
                            { return n.pitch == laneMidiNote; }),
                        s.notes.end());
-        if (euclidPulseAt (i, pulses, steps, rotation))
+        if (i < steps && euclidPulseAt (i, pulses, steps, rotation))
             s.notes.push_back (makeNote (laneMidiNote, 0.85f, 0.4f));
     }
 }
@@ -263,13 +270,60 @@ void applyBackbeat (Act& act)
     stampFigure (act, { { 0, kick }, { 4, snare }, { 8, kick }, { 12, snare } });
 }
 
+namespace
+{
+    // Polymeter-aware column transform. A lane looping over 5 steps has to be
+    // reversed or rotated within ITS 5 steps, not the Act's 16, or its hits
+    // land past its end and go silent. So: lift the notes of every polymetric
+    // lane out of its active range, run the ordinary whole-column transform
+    // (which still moves column data: trigs, ratchets, nudges, p-locks, and
+    // every lane that follows the Act), then drop the lifted notes back at
+    // laneMap(step, laneLength). Non-polymetric Acts just run the transform.
+    template <typename ColumnOp, typename LaneMap>
+    void transformPolymeterAware (Act& act, ColumnOp columnOp, LaneMap laneMap)
+    {
+        if (! actIsPolymetric (act)) { columnOp(); return; }
+
+        const int al = actLength (act);
+        struct Lifted { int len; int step; Note note; };
+        std::vector<Lifted> lifted;
+        const int nLanes = juce::jmin (kMaxDrumLanes, (int) act.drum.lanes.size());
+        for (int li = 0; li < nLanes; ++li)
+        {
+            const int len = laneLength (act, act.drum.lanes[(size_t) li]);
+            if (len == al) continue;
+            for (int i = 0; i < len; ++i)
+            {
+                auto& notes = act.steps[(size_t) i].notes;
+                for (auto it = notes.begin(); it != notes.end();)
+                {
+                    if (drumLaneIndexForPitch (act, it->pitch) == li)
+                    {
+                        lifted.push_back ({ len, i, *it });
+                        it = notes.erase (it);
+                    }
+                    else ++it;
+                }
+            }
+        }
+
+        columnOp();
+
+        for (const auto& l : lifted)
+            act.steps[(size_t) juce::jlimit (0, l.len - 1, laneMap (l.step, l.len))]
+                .notes.push_back (l.note);
+    }
+}
+
 void reverseGrid (Act& act)
 {
     // Only reverse the active portion (0..length-1). The tail (length..63)
     // holds stored-but-inactive steps; leaving them alone matches the user's
     // mental model ("reverse my pattern" means the VISIBLE pattern).
     const int len = juce::jlimit (1, 64, act.length);
-    std::reverse (act.steps.begin(), act.steps.begin() + len);
+    transformPolymeterAware (act,
+        [&] { std::reverse (act.steps.begin(), act.steps.begin() + len); },
+        [] (int i, int laneLen) { return laneLen - 1 - i; });
 }
 
 void invertGrid (Act& act)
@@ -294,13 +348,17 @@ void rotateGrid (Act& act, int delta)
     // Rotate within the active length only (same rationale as reverseGrid).
     const int N = juce::jlimit (1, 64, act.length);
     int d = ((delta % N) + N) % N;    // normalise to [0, N)
-    if (d == 0) return;
+    if (d == 0 && ! actIsPolymetric (act)) return;
 
     // In place, move-based, zero allocation. The old version built a
     // temporary vector and deep-copied every GridStep twice (up to 128 note
     // vector allocations for a 64-step Act) to achieve the same result.
-    // std::rotate with the pivot at N-d shifts right by d.
-    std::rotate (act.steps.begin(), act.steps.begin() + (N - d), act.steps.begin() + N);
+    // std::rotate with the pivot at N-d shifts right by d. Polymetric lanes
+    // rotate by the same delta within their own loop instead.
+    transformPolymeterAware (act,
+        [&] { if (d != 0) std::rotate (act.steps.begin(), act.steps.begin() + (N - d),
+                                       act.steps.begin() + N); },
+        [delta] (int i, int laneLen) { return (((i + delta) % laneLen) + laneLen) % laneLen; });
 }
 
 } // namespace gridtheory

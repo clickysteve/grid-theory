@@ -53,6 +53,10 @@ public:
     int  getCurrentActIndex() const { return currentActIndex; }
 
     void setPlayheadStep (int step);
+    // Raw (pre-transport-mode) Act step counter from the sequencer. Drum Acts
+    // with polymetric lanes map it through each lane's own length to draw a
+    // playhead per lane; repaints only the lane cells that moved.
+    void setPlayheadRaw (int raw);
     // Fractional progress (0..1) through the current step + transport state.
     // Drives the smooth sweep line inside the playhead column.
     void setPlayheadPhase (float phase01, bool transportPlaying)
@@ -88,6 +92,10 @@ private:
     StateLockType& stateLock;
     int currentActIndex = 0;
     int playheadStep    = -1;
+    int playheadRaw     = -1;
+    // Per-lane playhead step for polymetric drum lanes (-1 = lane follows the
+    // Act, drawn by the ordinary column playhead).
+    std::array<int, 16> lanePlayheadStep;
     float playheadPhase = 0.0f;      // 0..1 within the current step
     bool  transportActive = false;
     // Region painted by the playhead last frame — timerCallback repaints only
@@ -182,6 +190,11 @@ private:
     // The bottom strip used by the page selector when the Act has more than
     // one page. Empty rect when the Act fits on a single page.
     juce::Rectangle<int> pageTabsArea() const;
+    // Strip under the grid showing each step's trig condition ("1:4", "50%",
+    // "PRE", ...). Click a column to set it. Sits above the page tabs.
+    juce::Rectangle<int> conditionStripArea() const;
+    void showConditionMenu (int absStep, juce::Point<int> screenPos);
+    void showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx);
     juce::Rectangle<int> cellBounds (int col, int row) const;
     // Rect the playhead column + sweep glow occupy right now (for repaints).
     juce::Rectangle<int> playheadRegion() const;

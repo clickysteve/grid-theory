@@ -45,15 +45,31 @@ namespace
         return inner;
     }
 
-    // Render ONE act step (raw counter `raw`) firing at absolute ppq `atPpq`.
-    // Mirrors Sequencer::onActStepAdvance + fireStep minus trig conditions,
+    // Render one lane group of one act step: the step `stepIdx`, carrying only
+    // the drum lanes in `laneMask` (all lanes outside polymeter). Mirrors
+    // Sequencer::onActStepAdvance + fireStep minus trig conditions,
     // probability rolls and LFO modulation (see header).
+    void renderStepGroup (const Act& act, int raw, int stepIdx, juce::uint32 laneMask,
+                          double atPpq, const PLockResolved& outerLocks, RenderState& rs);
+
+    // Render ONE act step (raw counter `raw`) firing at absolute ppq `atPpq`.
+    // A polymetric Drum Act fans out into one group per distinct lane step,
+    // exactly like the live engine's boundary walk.
     void renderOneStep (const Act& act, int raw, double atPpq,
                         const PLockResolved& outerLocks, RenderState& rs)
     {
-        const int actLen  = juce::jlimit (1, 64, act.length);
-        const int stepIdx = applyTransportMode (raw, actLen, act.transportMode);
-        const auto& step  = act.steps[(size_t) juce::jlimit (0, 63, stepIdx)];
+        LaneStepGroup groups[kMaxDrumLanes + 1];
+        const int nGroups = laneStepGroups (act, raw, groups);
+        for (int gi = 0; gi < nGroups; ++gi)
+            renderStepGroup (act, raw, groups[gi].stepIdx, groups[gi].laneMask,
+                             atPpq, outerLocks, rs);
+    }
+
+    void renderStepGroup (const Act& act, int raw, int stepIdx, juce::uint32 laneMask,
+                          double atPpq, const PLockResolved& outerLocks, RenderState& rs)
+    {
+        stepIdx = juce::jlimit (0, 63, stepIdx);
+        const auto& step  = act.steps[(size_t) stepIdx];
 
         const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
 
@@ -187,6 +203,7 @@ namespace
             for (const auto& n : evalStep->notes)
             {
                 if (arpSingleTrigger && firedThisRatchet) break;
+                if (! noteInLaneMask (act, n, laneMask)) continue;
 
                 auto pitches = resolvePitches (n);
                 const int effectiveSteps = arpSingleTrigger
@@ -298,12 +315,33 @@ namespace
     }
 } // namespace
 
+int polymeterCycleSteps (const Act& act)
+{
+    const int al = actLength (act);
+    if (! actIsPolymetric (act)) return al;
+
+    // Least common multiple of every lane's length (the Act's own length is
+    // always one of them, via orphan notes).
+    juce::int64 cycle = al;
+    for (const auto& lane : act.drum.lanes)
+    {
+        const juce::int64 l = laneLength (act, lane);
+        juce::int64 a = cycle, b = l;
+        while (b != 0) { const auto t = a % b; a = b; b = t; }
+        cycle = cycle / a * l;
+        if (cycle > kMaxExportSteps) break;
+    }
+    if (cycle <= kMaxExportSteps) return (int) cycle;
+    // Too long to export whole: as many complete Act passes as fit.
+    return juce::jmax (al, (kMaxExportSteps / al) * al);
+}
+
 juce::MidiFile exportAct (const Project& p, int actIndex, double bpm)
 {
     RenderState rs;
     const auto& act = p.acts[(size_t) juce::jlimit (0, 15, actIndex)];
     const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
-    const int len = juce::jlimit (1, 64, act.length);
+    const int len = polymeterCycleSteps (act);
     for (int raw = 0; raw < len; ++raw)
         renderOneStep (act, raw, (double) raw * stepPpq, {}, rs);
     return finalise (rs, bpm, act.name);

@@ -176,6 +176,88 @@ static void test_plock_transpose_accumulates()
     REQUIRE_EQ (r.transposeSemis, 5 + 12);
 }
 
+// ---------------------------------------------------------------------------
+// Drum-lane polymeter helpers
+// ---------------------------------------------------------------------------
+
+static gridtheory::Act makeDrumAct (std::initializer_list<int> laneLengths)
+{
+    using namespace gridtheory;
+    Act a;
+    a.mode = Mode::Drum;
+    a.length = 16;
+    int note = 36;
+    for (int len : laneLengths)
+    {
+        DrumLane l; l.midiNote = note++; l.length = len;
+        a.drum.lanes.push_back (l);
+    }
+    return a;
+}
+
+static void test_lane_length_follow_and_clamp()
+{
+    using namespace gridtheory;
+    auto a = makeDrumAct ({ 0, 5, 40 });
+    REQUIRE_EQ (laneLength (a, a.drum.lanes[0]), 16);   // follows the Act
+    REQUIRE_EQ (laneLength (a, a.drum.lanes[1]), 5);
+    REQUIRE_EQ (laneLength (a, a.drum.lanes[2]), 16);   // clamped to the Act
+    REQUIRE (actIsPolymetric (a));
+
+    auto flat = makeDrumAct ({ 0, 16, 64 });
+    REQUIRE (! actIsPolymetric (flat));                  // every lane plays 16
+
+    flat.mode = Mode::Poly;
+    flat.drum.lanes[0].length = 3;
+    REQUIRE (! actIsPolymetric (flat));                  // only Drum mode
+}
+
+static void test_lane_step_groups()
+{
+    using namespace gridtheory;
+    LaneStepGroup g[kMaxDrumLanes + 1];
+
+    // Non-polymetric: a single all-lanes group on the mapped Act step.
+    auto flat = makeDrumAct ({ 0, 0 });
+    REQUIRE_EQ (laneStepGroups (flat, 18, g), 1);
+    REQUIRE_EQ (g[0].stepIdx, 2);
+    REQUIRE (g[0].laneMask == kAllLanesMask);
+
+    // Lanes 16 / 3 / 3 at raw 7: lane 0 (and orphans) on step 7, lanes 1
+    // and 2 on step 1. Group 0 is always the Act-length step.
+    auto a = makeDrumAct ({ 0, 3, 3 });
+    REQUIRE_EQ (laneStepGroups (a, 7, g), 2);
+    REQUIRE_EQ (g[0].stepIdx, 7);
+    REQUIRE (g[0].laneMask == ((1u << kOrphanLaneBit) | 1u));
+    REQUIRE_EQ (g[1].stepIdx, 1);
+    REQUIRE (g[1].laneMask == ((1u << 1) | (1u << 2)));
+
+    // Raw 0: everyone is on step 0, one group with every lane in it.
+    REQUIRE_EQ (laneStepGroups (a, 0, g), 1);
+    REQUIRE (g[0].laneMask == ((1u << kOrphanLaneBit) | 0x7u));
+
+    // Reverse transport is applied per lane length.
+    a.transportMode = TransportMode::Reverse;
+    REQUIRE_EQ (laneStepGroups (a, 0, g), 2);
+    REQUIRE_EQ (g[0].stepIdx, 15);
+    REQUIRE_EQ (g[1].stepIdx, 2);
+}
+
+static void test_note_in_lane_mask()
+{
+    using namespace gridtheory;
+    auto a = makeDrumAct ({ 0, 3 });      // lane 0 = note 36, lane 1 = note 37
+    Note kick;   kick.pitch   = 36;
+    Note hat;    hat.pitch    = 37;
+    Note orphan; orphan.pitch = 99;
+    REQUIRE (noteInLaneMask (a, kick, 1u));
+    REQUIRE (! noteInLaneMask (a, hat, 1u));
+    REQUIRE (noteInLaneMask (a, hat, 2u));
+    REQUIRE (noteInLaneMask (a, orphan, 1u << kOrphanLaneBit));
+    REQUIRE (! noteInLaneMask (a, orphan, 3u));
+    REQUIRE (noteInLaneMask (a, orphan, kAllLanesMask));
+}
+
 int main()
 {
     test_transport_forward();
@@ -193,6 +275,9 @@ int main()
     test_snap_to_c_major();
     test_plock_velocity_override();
     test_plock_transpose_accumulates();
+    test_lane_length_follow_and_clamp();
+    test_lane_step_groups();
+    test_note_in_lane_mask();
 
     if (failures > 0)
     {

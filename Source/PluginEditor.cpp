@@ -4,6 +4,7 @@
 #include "MidiExport.h"
 #include "UI/ContextMenus.h"
 #include "PatternHelpers.h"
+#include "SeqHelpers.h"
 
 namespace
 {
@@ -1875,14 +1876,18 @@ void GridTheoryEditor::showPatternToolsMenu()
         for (const auto& lane : act.drum.lanes)
         {
             juce::PopupMenu laneMenu;
+            const int laneLen = laneLength (act, lane);
             for (int n : { 2, 3, 4, 5, 7 })
             {
-                if (n > actLen) continue;
+                if (n > laneLen) continue;
                 laneMenu.addSubMenu (juce::String (n) + " hits",
                     rotationsFor ([ln = lane.midiNote, n] (Act& a, int rot) {
                         applyEuclideanLane (a, ln, n, rot); }));
             }
-            euclid.addSubMenu (lane.name + " only", laneMenu);
+            euclid.addSubMenu (lane.name + " only"
+                                 + (laneLen != actLen ? " (" + juce::String (laneLen) + " steps)"
+                                                      : juce::String()),
+                               laneMenu);
         }
     }
     menu.addSubMenu ("Euclidean", euclid, euclid.containsAnyActiveItems());
@@ -1977,6 +1982,7 @@ void GridTheoryEditor::timerCallback()
     int blockCell = seq.getCurrentBlockCell();
 
     actGrid.setPlayheadStep (actStep);
+    actGrid.setPlayheadRaw  (seq.getCurrentActRaw());
     actGrid.setPlayheadPhase (seq.getActStepPhase(), seq.isPlaying());
     blockView.setPlayheadCell (blockCell);
     songView.setPlayheadCell (seq.getCurrentSongCell());

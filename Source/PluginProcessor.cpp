@@ -282,6 +282,8 @@ namespace
             le->setAttribute ("velScale",   L.velocityScale);
             le->setAttribute ("muted",      L.muted);
             le->setAttribute ("soloed",     L.soloed);
+            if (L.length > 0)   // polymeter; absent = follow the Act
+                le->setAttribute ("length", L.length);
             drumXml->addChildElement (le);
         }
         xml->addChildElement (drumXml);
@@ -381,6 +383,7 @@ namespace
                 L.velocityScale   = (float) le->getDoubleAttribute ("velScale", 1.0);
                 L.muted           = le->getBoolAttribute   ("muted",      false);
                 L.soloed          = le->getBoolAttribute   ("soloed",     false);
+                L.length          = juce::jlimit (0, 64, le->getIntAttribute ("length", 0));
                 act.drum.lanes.push_back (L);
             }
         }

@@ -7,7 +7,9 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Sequencer.h"
+#include "PatternHelpers.h"
 #include <iostream>
+#include <map>
 
 using namespace gridtheory;
 
@@ -86,7 +88,49 @@ namespace
             }
             return count;
         }
+
+        // Note-ons per MIDI pitch up to `target` (polymeter tests).
+        std::map<int, int> noteOnsByPitchTo (double target)
+        {
+            const double spq = sampleRate * 60.0 / ph.bpm;
+            std::map<int, int> counts;
+            while (ph.ppq < target)
+            {
+                out.clear();
+                seq.setSongModeEnabled (project.songModeEnabled);
+                seq.setCurrentBlockIndex (userBlockIndex);
+                seq.processBlock (out, blockSize, &ph, 0.0, false, in, nullptr);
+                for (const auto meta : out)
+                    if (meta.getMessage().isNoteOn())
+                        ++counts[meta.getMessage().getNoteNumber()];
+                ph.ppq += (double) blockSize / spq;
+            }
+            return counts;
+        }
     };
+
+    // A single looping 16-step 1/16 Drum Act with a kick lane (36) and a hat
+    // lane (42), each with one hit on step 0. hatLength 0 = follow the Act.
+    void setupPolymeterAct (Harness& h, int hatLength)
+    {
+        h.project.songModeEnabled = false;
+        h.seq.setSongModeEnabled (false);
+        h.project.blockSequencerEnabled = false;
+        auto& a = h.project.acts[0];
+        a.mode = Mode::Drum;
+        a.length = 16;
+        a.seqRateDivision = 16;
+        a.drum.lanes.clear();
+        DrumLane kick; kick.midiNote = 36; kick.name = "Kick";
+        DrumLane hat;  hat.midiNote  = 42; hat.name  = "Hat"; hat.length = hatLength;
+        a.drum.lanes.push_back (kick);
+        a.drum.lanes.push_back (hat);
+        for (int p : { 36, 42 })
+        {
+            Note n; n.pitch = p;
+            a.steps[0].notes.push_back (n);
+        }
+    }
 
     // A block whose cells advance once per quarter note, N cells long.
     void setupQuarterBlock (Block& b, int length, int stampAct)
@@ -306,6 +350,115 @@ int main()
         int fired = h.countNoteOnsTo (3.95);
         CHECK (fired == 16, "swing: all 16 steps fire across buffer edges (got "
                             + std::to_string (fired) + ")");
+    }
+
+    // --- 10. Polymeter: a 3-step hat lane loops independently of the Act ------
+    // Three bars = 48 steps (stopping at 11.9 keeps bar 4 out: each audio
+    // block runs ~0.02 ppq past the loop target). The 16-step kick hits on raw 0/16/32; the hat
+    // lane wraps every 3 steps, so its step 0 comes round on 0,3,...,45.
+    {
+        Harness h;
+        setupPolymeterAct (h, 3);
+        h.start();
+        auto counts = h.noteOnsByPitchTo (11.9);
+        CHECK (counts[36] == 3,  "poly: kick follows the Act (3 hits, got "
+                                 + std::to_string (counts[36]) + ")");
+        CHECK (counts[42] == 16, "poly: 3-step hat lane wraps on its own (16 hits, got "
+                                 + std::to_string (counts[42]) + ")");
+    }
+
+    // --- 11. Polymeter off: the same Act with the hat following the Act -------
+    {
+        Harness h;
+        setupPolymeterAct (h, 0);
+        h.start();
+        auto counts = h.noteOnsByPitchTo (11.9);
+        CHECK (counts[36] == 3 && counts[42] == 3,
+               "poly off: both lanes follow the Act (got kick "
+               + std::to_string (counts[36]) + ", hat " + std::to_string (counts[42]) + ")");
+    }
+
+    // --- 12. A lane longer than the Act is clamped to the Act -----------------
+    {
+        Harness h;
+        setupPolymeterAct (h, 40);
+        h.start();
+        auto counts = h.noteOnsByPitchTo (11.9);
+        CHECK (counts[42] == 3, "poly clamp: hat length 40 plays as 16 (got "
+                                + std::to_string (counts[42]) + ")");
+    }
+
+    // --- 13. Ratio trigs count each lane's OWN visits to the step -------------
+    // Step 0 carries 1:2. The hat (3-step loop) visits it 16 times in three
+    // bars and fires on visits 1,3,5,...: 8 hits. The kick visits it 3 times
+    // and fires on visits 1 and 3: 2 hits. A shared column counter would
+    // interleave the two lanes' visits and give neither of these.
+    {
+        Harness h;
+        setupPolymeterAct (h, 3);
+        auto& tc = h.project.acts[0].steps[0].trig;
+        tc.type = TrigConditionType::Ratio;
+        tc.ratioN = 1;
+        tc.ratioM = 2;
+        h.start();
+        auto counts = h.noteOnsByPitchTo (11.9);
+        CHECK (counts[42] == 8, "poly ratio: hat fires every other visit (8, got "
+                                + std::to_string (counts[42]) + ")");
+        CHECK (counts[36] == 2, "poly ratio: kick fires every other visit (2, got "
+                                + std::to_string (counts[36]) + ")");
+    }
+
+    // --- 14. Per-lane timing nudge only moves the lane that owns the step -----
+    // Hat (3-step loop) has a hit on step 1 nudged late by half a step; the
+    // kick lane is on step 0. Both still fire the right number of times
+    // across buffer edges (nudged boundaries are scanned per lane group).
+    {
+        Harness h;
+        setupPolymeterAct (h, 3);
+        auto& a = h.project.acts[0];
+        a.steps[0].notes.clear();
+        { Note n; n.pitch = 36; a.steps[0].notes.push_back (n); }
+        { Note n; n.pitch = 42; a.steps[1].notes.push_back (n); }
+        a.steps[1].timingNudge = 0.5f;
+        h.start();
+        auto counts = h.noteOnsByPitchTo (11.9);
+        CHECK (counts[36] == 3,  "poly nudge: kick unaffected (3, got "
+                                 + std::to_string (counts[36]) + ")");
+        CHECK (counts[42] == 16, "poly nudge: nudged hat still fires every loop (16, got "
+                                 + std::to_string (counts[42]) + ")");
+    }
+
+    // --- 15. GEN transforms keep polymetric lanes inside their own loop -------
+    {
+        Act a;
+        a.mode = Mode::Drum;
+        a.length = 16;
+        DrumLane kick; kick.midiNote = 36;
+        DrumLane perc; perc.midiNote = 39; perc.length = 5;
+        a.drum.lanes = { kick, perc };
+        auto hitsOf = [&a] (int pitch)
+        {
+            std::vector<int> v;
+            for (int i = 0; i < 16; ++i)
+                for (const auto& n : a.steps[(size_t) i].notes)
+                    if (n.pitch == pitch) v.push_back (i);
+            return v;
+        };
+        auto put = [&a] (int step, int pitch) { Note n; n.pitch = pitch; a.steps[(size_t) step].notes.push_back (n); };
+
+        put (0, 36); put (1, 39);
+        reverseGrid (a);
+        CHECK (hitsOf (36) == std::vector<int> { 15 }, "gen: kick reversed over 16 steps");
+        CHECK (hitsOf (39) == std::vector<int> { 3 },  "gen: 5-step perc reversed within its loop");
+
+        rotateGrid (a, 3);   // perc 3 -> (3+3)%5 = 1; kick 15 -> 2
+        CHECK (hitsOf (36) == std::vector<int> { 2 },  "gen: kick rotated over 16 steps");
+        CHECK (hitsOf (39) == std::vector<int> { 1 },  "gen: perc rotated within its loop");
+
+        applyEuclideanLane (a, 39, 3, 0);   // E(3,5) inside the perc lane only
+        auto perc3 = hitsOf (39);
+        CHECK (perc3.size() == 3 && perc3.back() < 5, "gen: per-lane euclid uses the lane length");
+        CHECK (hitsOf (36) == std::vector<int> { 2 },  "gen: per-lane euclid leaves other lanes alone");
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

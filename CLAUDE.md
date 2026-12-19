@@ -245,6 +245,41 @@ no stuck notes on loop rewind, no clicks when loading presets during
 playback, SEQ staying ON across a save/reload, Cmd+Z undoing a mode switch
 and an Act paste, and a smoother UI while the transport runs. Then `git init`
 + push. Live MIDI recording + CC lanes still queued.
+Polymeter + condition strip batch (2026-12-19, v0.4.0): **POLYMETER**:
+`DrumLane::length` (0 = follow the Act, clamped to the Act length at play
+time; serialised as `length` on `<Lane>`, absent when 0). Every reader goes
+through `laneLength()` / `actIsPolymetric()` / `laneStepGroups()` in
+SeqHelpers.h. The boundary walk emits one act boundary PER LANE GROUP (lanes
+on the same step at the same raw counter), each with its own step's nudge,
+tagged with a `laneMask`; `onActStepAdvance` now takes the RAW counter and
+regroups at execution time. Non-polymetric Acts yield one all-lanes group, so
+that path is the original code. Polymeter trig history is per (lane, step)
+(`lanePlayCount` / `lanePrevFired`, reset with the column arrays via
+`clearStepPlayCounts` / `clearStepPrevFired`): Ratio and PRE count each
+lane's own visits, Percent rolls once per group, ONCE stays per column.
+Orphan notes (pitch matches no lane) follow the Act and carry
+`kOrphanLaneBit`, which is how a non-polymetric executor picks the primary
+group after a mid-buffer length change. `fireStep` takes the step index and
+lane mask explicitly. MIDI export renders the same groups; an Act drag of a
+polymetric Act exports the full LCM cycle (capped at `kMaxExportSteps` =
+1024 steps, then whole Act passes). Per-lane Euclidean uses the lane length;
+Reverse/Rotate move polymetric lanes within their own loop
+(`transformPolymeterAware`). UI: lane menu "Loop length", length tag on the
+label, shaded steps past the lane end + end bar, per-lane playhead outline
+from `Sequencer::getCurrentActRaw` (repaints only the lane cells that move).
+**CONDITION STRIP**: 14px strip under every grid (inside `gridArea()`'s
+bookkeeping, above the page tabs) with a coloured pill per step condition;
+click a column to set it (value-based `addTrigConditionItems`, undoable,
+re-resolves by Act index). Compact labels below 26px columns. Per-note
+chance < 100% shows its percentage (or a corner notch) on the note. Trig
+conditions no longer trigger the "customised" hue shift (it turned every
+conditioned kick orange). Tests: SeqHelpersTests (groups/masks/clamp),
+SequencerSongTests 10-15 (polymeter firing, clamp, per-lane Ratio, nudge,
+GEN transforms), MidiExportTests 12 (LCM export + cap). pluginval 5 passes
+on Linux VST3.
+**Next:** check both in Logic. Not yet done: lane length by dragging the
+end bar, per-lane RATE (true polyrhythm, not just polymeter), and a FILL
+condition.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
