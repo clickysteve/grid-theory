@@ -193,6 +193,8 @@ void ActGridComponent::setCurrentActIndex (int idx)
         eraseDidSnapshot   = false;
         dragStep           = -1;
         dragNoteIdx        = -1;
+        laneDragIdx        = -1;
+        laneHandleHover    = -1;
     }
     // Re-clamp the page index when switching Acts — different Acts can have
     // different lengths (1..64), so what was "page 1" on a 64-step Act is
@@ -218,7 +220,8 @@ void ActGridComponent::setPlayheadStep (int step)
     // origin and is legitimately negative for a note grabbed on an earlier
     // page, which would have made this read "no gesture" and let the page
     // flip out from under a live drag.
-    const bool gestureInFlight = eraseGestureActive || selDragging || dragNoteIdx >= 0;
+    const bool gestureInFlight = eraseGestureActive || selDragging || dragNoteIdx >= 0
+                              || laneDragIdx >= 0;
 
     // Auto-flip to the page that contains the live playhead, so a 64-step
     // Act visibly switches to page 2 when the cursor crosses step 32.
@@ -235,7 +238,7 @@ void ActGridComponent::setPlayheadStep (int step)
     }
 }
 
-void ActGridComponent::setPlayheadRaw (int raw)
+void ActGridComponent::setPlayheadRaw (int raw, double actStepPos)
 {
     playheadRaw = raw;
     const auto& act = project.acts[(size_t) currentActIndex];
@@ -248,8 +251,20 @@ void ActGridComponent::setPlayheadRaw (int raw)
         int step = -1;
         if (poly && i < nLanes && raw >= 0)
         {
-            const int len = laneLength (act, act.drum.lanes[(size_t) i]);
-            if (len != al)
+            const auto& lane = act.drum.lanes[(size_t) i];
+            const int  len   = laneLength (act, lane);
+            const auto clk   = laneRate (lane);
+            if (! clk.isUnity())
+            {
+                // Lane on its own clock: count its steps from the continuous
+                // Act position rather than the Act's raw step.
+                if (actStepPos >= 0.0)
+                {
+                    const int laneRaw = (int) std::floor (actStepPos * clk.num / clk.den + 1.0e-6);
+                    step = applyTransportMode (laneRaw, len, act.transportMode);
+                }
+            }
+            else if (len != al)
                 step = applyTransportMode (raw, len, act.transportMode);
         }
         const int old = lanePlayheadStep[(size_t) i];
@@ -373,6 +388,44 @@ int ActGridComponent::colAtX (int x) const
     int col = (x - labelColumnWidth()) / cw;
     if (col < 0 || col >= colCount()) return -1;
     return col;
+}
+
+int ActGridComponent::laneEndHandleAt (juce::Point<int> p) const
+{
+    using namespace gridtheory;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    if (act.mode != Mode::Drum || eraserArmed) return -1;
+    if (! gridArea().contains (p)) return -1;
+
+    const int cc = colCount();
+    const int cw = gridArea().withTrimmedLeft (labelColumnWidth()).getWidth() / juce::jmax (1, cc);
+    if (cw <= 0) return -1;
+
+    const int nLanes = juce::jmin (juce::jmin (16, rowCount()), (int) act.drum.lanes.size());
+    const int row    = rowAtY (p.y);
+    if (row < 0 || row >= nLanes) return -1;
+
+    // The handle is the boundary AFTER the lane's last step, so it is only
+    // on this page when that boundary is (local 1..cc).
+    const int len   = laneLength (act, act.drum.lanes[(size_t) row]);
+    const int local = len - pageStep0();
+    if (local < 1 || local > cc) return -1;
+
+    const int edgeX = labelColumnWidth() + local * cw;
+    const int slop  = juce::jlimit (3, 5, cw / 5);
+    return std::abs (p.x - edgeX) <= slop ? row : -1;
+}
+
+int ActGridComponent::laneLengthForX (int x) const
+{
+    using namespace gridtheory;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    const int cc = colCount();
+    const int cw = gridArea().withTrimmedLeft (labelColumnWidth()).getWidth() / juce::jmax (1, cc);
+    const int al = actLength (act);
+    if (cw <= 0) return al;
+    const int n = (int) std::lround ((x - labelColumnWidth()) / (double) cw) + pageStep0();
+    return juce::jlimit (1, al, n);
 }
 
 juce::String ActGridComponent::rowLabel (int row) const
@@ -832,16 +885,23 @@ void ActGridComponent::paint (juce::Graphics& g)
 
                 // Polymeter: a lane with its own loop length shows it at the
                 // right of the label, in the lane colour.
+                // A lane at its own rate shows that too ("x2", "x3/4").
                 int nameRight = labelColumnWidth() - 4;
-                const int laneLen = laneLength (act, lane);
-                if (laneLen != actLength (act))
+                const int  laneLen = laneLength (act, lane);
+                const auto laneClk = laneRate (lane);
+                if (laneLen != actLength (act) || ! laneClk.isUnity())
                 {
                     static const juce::Font laneLenFont (juce::FontOptions (10.0f, juce::Font::bold));
+                    juce::String tag;
+                    if (laneLen != actLength (act)) tag << laneLen;
+                    if (! laneClk.isUnity())
+                        tag << (tag.isEmpty() ? "" : " ") << laneRateLabel (laneClk);
+                    const int tw = 6 * tag.length() + 4;
                     g.setColour (laneCol.withAlpha (lane.muted ? 0.4f : 0.95f));
                     g.setFont (laneLenFont);
-                    g.drawText (juce::String (laneLen), nameRight - 18, y, 18, rh,
+                    g.drawText (tag, nameRight - tw, y, tw, rh,
                                 juce::Justification::centredRight);
-                    nameRight -= 20;
+                    nameRight -= tw + 2;
                 }
 
                 // The lane name itself, dimmer when muted.
@@ -1155,7 +1215,7 @@ void ActGridComponent::paint (juce::Graphics& g)
         for (int li = 0; li < nLanes; ++li)
         {
             const int len = laneLength (act, act.drum.lanes[(size_t) li]);
-            if (len == al) continue;
+            if (len == al && laneRate (act.drum.lanes[(size_t) li]).isUnity()) continue;
             const int y = gridTop + (rc - 1 - li) * rh;
 
             for (int c = 0; c < nSteps; ++c)
@@ -1168,7 +1228,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                     g.setColour (juce::Colours::black.withAlpha (0.55f));
                     g.fillRect (cell);
                 }
-                else if (absStep == len - 1)
+                else if (absStep == len - 1 && len != al)
                 {
                     g.setColour (drumLaneColourFor (act, li).withAlpha (0.9f));
                     g.fillRect (cell.getRight() - 2, cell.getY() + 1, 2, cell.getHeight() - 2);
@@ -1183,6 +1243,38 @@ void ActGridComponent::paint (juce::Graphics& g)
                 g.fillRoundedRectangle (r, 2.5f);
                 g.setColour (juce::Colour (0xFFFF8A6C).withAlpha (0.95f));
                 g.drawRoundedRectangle (r.reduced (0.5f), 2.5f, 1.5f);
+            }
+        }
+    }
+
+    // Lane end handle (hovered or being dragged): a solid bar on the lane's
+    // end boundary, plus a length tag while dragging. Drawn for follow-Act
+    // lanes too, which have no end bar of their own until they are shortened.
+    if (const int hl = laneDragIdx >= 0 ? laneDragIdx : laneHandleHover;
+        act.mode == Mode::Drum && hl >= 0
+        && hl < juce::jmin (rc, (int) act.drum.lanes.size()))
+    {
+        const int len   = laneLength (act, act.drum.lanes[(size_t) hl]);
+        const int local = len - p0;
+        if (local >= 1 && local <= nSteps)
+        {
+            const int x = labelColumnWidth() + local * cw;
+            const int y = gridTop + (rc - 1 - hl) * rh;
+            g.setColour (drumLaneColourFor (act, hl).brighter (0.3f));
+            g.fillRect (x - 2, y, 4, rh);
+
+            if (laneDragIdx >= 0)
+            {
+                static const juce::Font tagFont (juce::FontOptions (10.0f, juce::Font::bold));
+                const juce::String txt (len);
+                const int tw = 22, th = juce::jmin (14, rh - 2);
+                const int tx = (local >= nSteps) ? x - tw - 4 : x + 4;
+                const auto tr = juce::Rectangle<int> (tx, y + (rh - th) / 2, tw, th);
+                g.setColour (juce::Colour (0xEE101010));
+                g.fillRoundedRectangle (tr.toFloat(), 3.0f);
+                g.setColour (juce::Colours::white);
+                g.setFont (tagFont);
+                g.drawText (txt, tr, juce::Justification::centred);
             }
         }
     }
@@ -1220,6 +1312,10 @@ void ActGridComponent::paint (juce::Graphics& g)
                 case TrigConditionType::Prev:    pill = juce::Colour (0xFF6CC46C); break;
                 case TrigConditionType::NotPrev: pill = juce::Colour (0xFFE0706A); break;
                 case TrigConditionType::Once:    pill = juce::Colour (0xFFB58AE6); break;
+                case TrigConditionType::First:
+                case TrigConditionType::NotFirst: pill = juce::Colour (0xFF4FC1B5); break;
+                case TrigConditionType::Fill:     pill = juce::Colour (0xFFF0D24A); break;
+                case TrigConditionType::NotFill:  pill = juce::Colour (0xFFB0B0B0); break;
                 case TrigConditionType::None:    break;
             }
 
@@ -1381,6 +1477,22 @@ void ActGridComponent::mouseMove (const juce::MouseEvent& e)
         }
     }
 
+    // Drum lane end handle: resize cursor + highlight. laneEndHandleAt
+    // already declines while the eraser is armed.
+    {
+        const int h = laneEndHandleAt (e.getPosition());
+        if (h != laneHandleHover)
+        {
+            laneHandleHover = h;
+            repaint();
+        }
+        if (h >= 0)
+        {
+            setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+            return;
+        }
+    }
+
     // While the eraser is armed the crosshair is the whole point of the
     // feedback — don't let the resize-grab hover swap it out, and don't offer
     // a resize affordance for a gesture that can't resize anything.
@@ -1452,9 +1564,10 @@ void ActGridComponent::shiftOctave (int delta)
 
 void ActGridComponent::mouseExit (const juce::MouseEvent&)
 {
-    if (hoverCol != -1 || hoverRow != -1)
+    if (hoverCol != -1 || hoverRow != -1 || laneHandleHover != -1)
     {
         hoverCol = hoverRow = -1;
+        laneHandleHover = -1;
         repaint();
     }
 }
@@ -1576,6 +1689,23 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
         if (r >= 0 && r < (int) act.drum.lanes.size())
         {
             showDrumLaneMenu (r, e.getScreenPosition());
+            return;
+        }
+    }
+
+    // Drum lane end handle: grab it to drag the lane's loop length. Checked
+    // before colAtX, which rejects the grid's right edge where a full-length
+    // lane's handle sits on the last page.
+    if (! e.mods.isRightButtonDown() && ! e.mods.isCommandDown())
+    {
+        const int li = laneEndHandleAt (e.getPosition());
+        if (li >= 0)
+        {
+            if (hasSelection())
+                clearSelection();
+            laneDragIdx         = li;
+            laneDragDidSnapshot = false;
+            repaint();
             return;
         }
     }
@@ -1980,6 +2110,40 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
 
 void ActGridComponent::mouseDrag (const juce::MouseEvent& e)
 {
+    // Lane end-bar drag: sets the lane's loop length. The undo snapshot is
+    // taken lazily on the first real change (outside the lock, as always), so
+    // a click on the handle that moves nothing pushes nothing.
+    if (laneDragIdx >= 0)
+    {
+        using namespace gridtheory;
+        const auto& act = project.acts[(size_t) currentActIndex];
+        if (act.mode != Mode::Drum || laneDragIdx >= (int) act.drum.lanes.size())
+        {
+            laneDragIdx = -1;
+            return;
+        }
+        const int al     = actLength (act);
+        const int newLen = laneLengthForX (e.x);
+        const int stored = newLen >= al ? 0 : newLen;
+        if (stored != act.drum.lanes[(size_t) laneDragIdx].length)
+        {
+            if (! laneDragDidSnapshot)
+            {
+                if (onBeginEdit) onBeginEdit();
+                laneDragDidSnapshot = true;
+            }
+            {
+                ScopedStateLock sl (stateLock);
+                auto& a = project.acts[(size_t) currentActIndex];
+                if (laneDragIdx < (int) a.drum.lanes.size())
+                    a.drum.lanes[(size_t) laneDragIdx].length = stored;
+            }
+            repaint();
+            notifyGridChanged();
+        }
+        return;
+    }
+
     // Eraser rub — first, so nothing else can claim the drag. Note this reads
     // the CURRENT cell each event rather than interpolating: at 60Hz a normal
     // hand movement lands in every column it passes through, and skipping a
@@ -2153,6 +2317,13 @@ void ActGridComponent::mouseUp (const juce::MouseEvent&)
     // gets its own undo step (one Cmd-Z per stroke, not per note).
     eraseGestureActive = false;
     eraseDidSnapshot   = false;
+
+    if (laneDragIdx >= 0)
+    {
+        laneDragIdx         = -1;
+        laneDragDidSnapshot = false;
+        repaint();
+    }
 
     selDragging = false;
     dragStep = -1;
@@ -2502,6 +2673,7 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
     menu.addSubMenu ("MIDI channel", chanMenu);
 
     showLaneLengthMenu (menu, laneIdx);
+    showLaneRateMenu   (menu, laneIdx);
 
     menu.addSeparator();
     menu.addSectionHeader ("MIDI note (currently " + chromaticNoteName (lane.midiNote)
@@ -2582,6 +2754,52 @@ void ActGridComponent::showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx)
                          + (cur != al ? juce::String (" (") + juce::String (cur) + ")"
                                       : juce::String()),
                        lenMenu, al > 1);
+}
+
+void ActGridComponent::showLaneRateMenu (juce::PopupMenu& parent, int laneIdx)
+{
+    const int actIdx = currentActIndex;
+    const auto& act  = project.acts[(size_t) actIdx];
+    if (laneIdx < 0 || laneIdx >= (int) act.drum.lanes.size()) return;
+    const auto cur = laneRate (act.drum.lanes[(size_t) laneIdx]);
+
+    juce::Component::SafePointer<ActGridComponent> safe (this);
+    auto setRate = [safe, actIdx, laneIdx] (int num, int den)
+    {
+        if (safe == nullptr) return;
+        if (safe->onBeginEdit) safe->onBeginEdit();
+        {
+            ScopedStateLock sl (safe->stateLock);
+            auto& a = safe->project.acts[(size_t) actIdx];
+            if (laneIdx < (int) a.drum.lanes.size())
+            {
+                a.drum.lanes[(size_t) laneIdx].rateNum = num;
+                a.drum.lanes[(size_t) laneIdx].rateDen = den;
+            }
+        }
+        safe->repaint();
+        safe->notifyGridChanged();
+    };
+
+    struct R { int num, den; const char* label; };
+    static constexpr R rates[] = {
+        { 1, 2, "Half speed (1/2)" },
+        { 2, 3, "2/3 (2 steps per 3)" },
+        { 3, 4, "3/4 (3 steps per 4)" },
+        { 1, 1, "Normal (Act rate)" },
+        { 4, 3, "4/3 (4 steps per 3)" },
+        { 3, 2, "3/2 (3 steps per 2)" },
+        { 2, 1, "Double speed (2x)" },
+    };
+
+    juce::PopupMenu rateMenu;
+    for (const auto& r : rates)
+        rateMenu.addItem (r.label, true, cur.num == r.num && cur.den == r.den,
+                          [setRate, n = r.num, d = r.den] { setRate (n, d); });
+
+    parent.addSubMenu ("Rate" + (cur.isUnity() ? juce::String()
+                                               : " (" + laneRateLabel (cur) + ")"),
+                       rateMenu);
 }
 
 void ActGridComponent::showConditionMenu (int absStep, juce::Point<int> screenPos)

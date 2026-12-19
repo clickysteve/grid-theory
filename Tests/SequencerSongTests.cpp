@@ -461,6 +461,103 @@ int main()
         CHECK (hitsOf (36) == std::vector<int> { 2 },  "gen: per-lane euclid leaves other lanes alone");
     }
 
+    // --- 16. FILL / !FILL / 1ST / !1ST ----------------------------------------
+    // One bar = one pass of a 16-step Act. Step 0 = FILL (pitch 60), step 4 =
+    // !FILL (62), step 8 = 1ST (64), step 12 = !1ST (65). Three passes with
+    // Fill off for the first two and on for the third.
+    {
+        Harness h;
+        h.project.songModeEnabled = false;
+        h.seq.setSongModeEnabled (false);
+        h.project.blockSequencerEnabled = false;
+        auto& a = h.project.acts[0];
+        a.mode = Mode::Poly;
+        a.length = 16;
+        a.seqRateDivision = 16;
+        auto put = [&a] (int step, int pitch, TrigConditionType t)
+        {
+            Note n; n.pitch = pitch;
+            a.steps[(size_t) step].notes.push_back (n);
+            a.steps[(size_t) step].trig.type = t;
+        };
+        put (0,  60, TrigConditionType::Fill);
+        put (4,  62, TrigConditionType::NotFill);
+        put (8,  64, TrigConditionType::First);
+        put (12, 65, TrigConditionType::NotFirst);
+
+        h.start();
+        auto off = h.noteOnsByPitchTo (7.9);          // passes 1-2, Fill off
+        h.seq.setFillActive (true);
+        auto on  = h.noteOnsByPitchTo (11.9);         // pass 3, Fill on
+        CHECK (off[60] == 0 && on[60] == 1, "fill: FILL plays only while Fill is on");
+        CHECK (off[62] == 2 && on[62] == 0, "fill: !FILL drops out while Fill is on");
+        CHECK (off[64] + on[64] == 1,       "1st: 1ST plays on the first pass only");
+        CHECK (off[65] + on[65] == 2,       "1st: !1ST plays on every pass but the first");
+    }
+
+    // --- 17. Per-lane rate: double and half speed ---------------------------
+    // 16-step 1/16 Act, one bar = 4 ppq. Kick at the Act rate hits once per
+    // bar. A hat at x2 runs its 16 lane steps in half a bar (2 hits/bar); at
+    // x1/2 it needs two bars per loop.
+    {
+        Harness h;
+        setupPolymeterAct (h, 0);
+        h.project.acts[0].drum.lanes[1].rateNum = 2;
+        h.project.acts[0].drum.lanes[1].rateDen = 1;
+        h.start();
+        auto c = h.noteOnsByPitchTo (11.9);   // 3 bars
+        CHECK (c[36] == 3, "rate x2: kick 3 (got " + std::to_string (c[36]) + ")");
+        CHECK (c[42] == 6, "rate x2: hat 6 (got " + std::to_string (c[42]) + ")");
+    }
+    {
+        Harness h;
+        setupPolymeterAct (h, 0);
+        h.project.acts[0].drum.lanes[1].rateNum = 1;
+        h.project.acts[0].drum.lanes[1].rateDen = 2;
+        h.start();
+        auto c = h.noteOnsByPitchTo (11.9);   // 3 bars: hat at 0 and 8 ppq
+        CHECK (c[36] == 3, "rate x1/2: kick 3 (got " + std::to_string (c[36]) + ")");
+        CHECK (c[42] == 2, "rate x1/2: hat 2 (got " + std::to_string (c[42]) + ")");
+    }
+
+    // --- 18. Per-lane rate: x3/4 timing + lane length together ---------------
+    // Hat on every step at x3/4: lane step = 4/3 of a 1/16 = 1/3 ppq, so one
+    // bar (4 ppq) holds exactly 12 hats, none on a 1/16 grid line except
+    // every third. With length 5 as well, a 1/16 kick on all steps is
+    // unaffected (16 per bar).
+    {
+        Harness h;
+        setupPolymeterAct (h, 5);
+        auto& a = h.project.acts[0];
+        a.drum.lanes[1].rateNum = 3;
+        a.drum.lanes[1].rateDen = 4;
+        for (int s2 = 1; s2 < 16; ++s2)
+            for (int p : { 36, 42 })
+            {
+                Note n; n.pitch = p;
+                a.steps[(size_t) s2].notes.push_back (n);
+            }
+        h.start();
+        auto c = h.noteOnsByPitchTo (3.95);
+        CHECK (c[36] == 16, "rate x3/4: kick 16 per bar (got " + std::to_string (c[36]) + ")");
+        CHECK (c[42] == 12, "rate x3/4: hat 12 per bar (got " + std::to_string (c[42]) + ")");
+
+        // The published Act playhead follows the Act clock, not the hat's.
+        CHECK (h.seq.getCurrentActStep() == 15, "rate: Act playhead stays on the Act clock");
+    }
+
+    // --- 19. Per-lane rate: changing a rate mid-play moves the lane ----------
+    {
+        Harness h;
+        setupPolymeterAct (h, 0);
+        h.start();
+        auto c1 = h.noteOnsByPitchTo (3.9);
+        h.project.acts[0].drum.lanes[1].rateNum = 2;   // hat to x2 from bar 2
+        auto c2 = h.noteOnsByPitchTo (7.9);
+        CHECK (c1[42] == 1 && c2[42] == 2, "rate: switching to x2 mid-play doubles the hat");
+        CHECK (c1[36] == 1 && c2[36] == 1, "rate: kick unaffected by the hat's rate");
+    }
+
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

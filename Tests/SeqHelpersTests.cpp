@@ -243,6 +243,46 @@ static void test_lane_step_groups()
     REQUIRE_EQ (g[1].stepIdx, 2);
 }
 
+static void test_lane_rate_clocks()
+{
+    using namespace gridtheory;
+    auto a = makeDrumAct ({ 0, 0, 0 });
+    REQUIRE (! actIsPolymetric (a));
+
+    // 2/2 reduces to unity; out-of-range sides clamp to 1..4.
+    a.drum.lanes[0].rateNum = 2; a.drum.lanes[0].rateDen = 2;
+    REQUIRE (laneRate (a.drum.lanes[0]).isUnity());
+    REQUIRE (! actIsPolymetric (a));
+    a.drum.lanes[0].rateNum = 9; a.drum.lanes[0].rateDen = 0;
+    REQUIRE (laneRate (a.drum.lanes[0]) == (LaneClock { 4, 1 }));
+
+    // A rate alone makes the Act polymetric.
+    a.drum.lanes[0].rateNum = 2; a.drum.lanes[0].rateDen = 1;
+    a.drum.lanes[1].rateNum = 3; a.drum.lanes[1].rateDen = 4;
+    REQUIRE (actIsPolymetric (a));
+
+    LaneClock c[kMaxDrumLanes + 1];
+    REQUIRE_EQ (actLaneClocks (a, c), 3);        // unity first, then 2/1, 3/4
+    REQUIRE (c[0].isUnity());
+    REQUIRE (c[1] == (LaneClock { 2, 1 }));
+    REQUIRE (c[2] == (LaneClock { 3, 4 }));
+
+    // Groups are per clock: unity carries orphans + lane 2, 2/1 lane 0 only.
+    LaneStepGroup g[kMaxDrumLanes + 1];
+    REQUIRE_EQ (laneStepGroups (a, 5, g), 1);
+    REQUIRE (g[0].laneMask == ((1u << kOrphanLaneBit) | (1u << 2)));
+    REQUIRE_EQ (laneStepGroups (a, 5, g, { 2, 1 }), 1);
+    REQUIRE (g[0].laneMask == 1u);
+    REQUIRE_EQ (laneStepGroups (a, 5, g, { 1, 2 }), 0);   // no lane on it
+
+    // Non-polymetric Acts have nothing on a non-unity clock.
+    auto flat = makeDrumAct ({ 0 });
+    REQUIRE_EQ (laneStepGroups (flat, 0, g, { 2, 1 }), 0);
+
+    REQUIRE (laneRateLabel ({ 2, 1 }) == "x2");
+    REQUIRE (laneRateLabel ({ 3, 4 }) == "x3/4");
+}
+
 static void test_note_in_lane_mask()
 {
     using namespace gridtheory;
@@ -277,6 +317,7 @@ int main()
     test_plock_transpose_accumulates();
     test_lane_length_follow_and_clamp();
     test_lane_step_groups();
+    test_lane_rate_clocks();
     test_note_in_lane_mask();
 
     if (failures > 0)

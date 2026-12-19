@@ -277,9 +277,49 @@ conditioned kick orange). Tests: SeqHelpersTests (groups/masks/clamp),
 SequencerSongTests 10-15 (polymeter firing, clamp, per-lane Ratio, nudge,
 GEN transforms), MidiExportTests 12 (LCM export + cap). pluginval 5 passes
 on Linux VST3.
-**Next:** check both in Logic. Not yet done: lane length by dragging the
-end bar, per-lane RATE (true polyrhythm, not just polymeter), and a FILL
-condition.
+**Next:** check both in Logic.
+Polyrhythm + fills + variations batch (2026-12-19, v0.5.0): **LANE END
+DRAG**: grab a drum lane's end boundary (within ~5px, `laneEndHandleAt`)
+and drag to set `DrumLane::length` (Act length stores 0 = follow). Lazy
+undo snapshot per gesture, `laneDragIdx` joins `gestureInFlight`, hover
+bar + live length tag; follow-Act lanes have a handle at the grid's right
+edge on their last page. It wins over the note-resize hover where they
+overlap. **MORE CONDITIONS**: `TrigConditionType` gained Fill, NotFill,
+First, NotFirst (appended: serialised as ints). FILL reads
+`Sequencer::setFillActive`, fed each block from the new host param
+`fill` (AudioParameterBool) driven by the top-bar FillButton (tap =
+latch, hold > 250 ms = momentary). In polymeter, Fill/NotFill are group
+rolls and 1ST/!1ST use the per-lane counters. Ratio menu: any N:M up to 8.
+Step, Block-cell and Song-cell menus all share `addTrigConditionItems`.
+MIDI export renders as heard with Fill OFF. **PER-LANE RATE**:
+`DrumLane::rateNum/rateDen` (1..4, reduced by `laneRate()`, serialised as
+`rateNum`/`rateDen` on `<Lane>` only when not 1/1). A rate makes the Act
+polymetric. The boundary walk runs ONE WALK PER DISTINCT LANE CLOCK
+(`actLaneClocks`, unity first), each on its own step grid
+(Act step * den/num) from the same `actAnchorPpq`, with swing/nudge in
+clock steps; `Boundary::clock` carries it and `laneStepGroups(...,
+clock)` filters lanes by clock (orphans ride unity only). Only the unity
+clock publishes `currentActStep/Raw`. `fireStep`/`fireLaneGroup` take a
+`stepScale` (gate + ratchet spacing). UI lane playheads for rate lanes
+come from the new `Sequencer::getActStepPos()` (continuous Act steps).
+Export: `renderRateLanes` walks non-unity clocks per window
+(`FlattenState::actAnchorPpq/windowFrom`); `polymeterCycleSteps` is the
+rational LCM of lane periods (L*den/num) in units of 1/lcm(nums).
+**KEEP / REVERT (GEN variations)**: Mutate/Evolve, Humanize and
+Randomise go through `applyVariation`, which records before/after
+`StepsBank`s (copies made OUTSIDE the lock) into `VariationRun` (cap 12
+incl. original). `VariationBar` (UI/VariationBar.h) floats over the grid:
+prev/next (one undo snapshot per move), Again (re-runs the stored fn from
+the version showing; branching drops later versions), Keep, Revert. The
+run ends when the live steps' FNV signature (`stepsSignature`) stops
+matching what we last put there (any other edit, undo, Act/mode change),
+checked at ~6 Hz in the timer and on project swap. All GEN items share
+`transformAct` (the old withAct body). Tests: SeqHelpersTests
+(lane clocks), SequencerSongTests 16-19 (conditions, x2 / x1/2 / x3/4,
+mid-play rate change), MidiExportTests 13 (rate export + rational LCM).
+**Next:** check in Logic: drag a lane end, try a x3/4 hat against a
+straight kick, play a FILL with the Fill button, run Mutate a few times
+and Revert.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

@@ -321,20 +321,7 @@ void BlockComponent::paint (juce::Graphics& g)
         // Trig condition glyph
         if (cell.trig.type != TrigConditionType::None)
         {
-            juce::String label;
-            switch (cell.trig.type)
-            {
-                case TrigConditionType::Ratio:
-                    label = juce::String (cell.trig.ratioN) + ":" + juce::String (cell.trig.ratioM);
-                    break;
-                case TrigConditionType::Percent:
-                    label = juce::String ((int) cell.trig.percent) + "%";
-                    break;
-                case TrigConditionType::Prev:    label = "P";  break;
-                case TrigConditionType::NotPrev: label = "!P"; break;
-                case TrigConditionType::Once:    label = "1x"; break;
-                default: break;
-            }
+            const juce::String label = gridtheory::trigConditionLabel (cell.trig, true);
             g.setColour (trigColour);
             g.setFont (juce::FontOptions (9.0f));
             g.drawText (label, r.withTrimmedTop (r.getHeight() - 14),

@@ -116,6 +116,7 @@ void Sequencer::enterSongCell (int rawCounter, double anchorPpq, bool alignToGri
         st.playCount     = project.blocks[sc.blockIndex].playCount + 1;
         st.prevFired     = songCellPrevFired[(size_t) currentSongCell.load()];
         st.onceFiredEver = songCellOnceFired[(size_t) currentSongCell.load()];
+        st.fillActive    = fillActive;
 
         bool onceUpdated = st.onceFiredEver;
         bool fires = evaluateTrig (sc.trig, st, random, onceUpdated);
@@ -477,37 +478,50 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
             const double eff = blockAnchorPpq + (double) raw * blockCellPpq;
             if (eff >= windowEnd) break;
             if (eff >= windowStart)
-                boundaries.push_back ({ eff, eff, 1, kAllLanesMask });
+                boundaries.push_back ({ eff, eff, 1, kAllLanesMask, {} });
         }
     }
 
     // Act step boundaries — swing + per-step timing nudge shift the audible
     // fire time by up to +/- half a step, so scan a widened base range and
     // keep only the boundaries whose EFFECTIVE time lands in this window.
+    //
+    // Per-lane rate: each distinct lane clock gets its own walk on its own
+    // step grid (lane step = Act step * den / num), anchored at the same
+    // actAnchorPpq so a retrigger restarts every clock together. Swing and
+    // nudge are measured in the clock's own step. An Act with no lane rates
+    // has only the unity clock, i.e. the original walk.
     {
-        const int rawLo = juce::jmax (0, (int) std::ceil (
-            (windowStart - actAnchorPpq - actStepPpq) / actStepPpq - 1.0e-9));
-        const int rawHi = (int) std::floor (
-            (windowEnd - actAnchorPpq + 0.5 * actStepPpq) / actStepPpq + 1.0e-9);
+        LaneClock clocks[kMaxDrumLanes + 1];
+        const int nClocks = actLaneClocks (currentAct, clocks);
         // Polymeter: lanes on different steps at the same raw counter get one
         // boundary each, because each step carries its own timing nudge. A
         // non-polymetric Act always yields a single all-lanes group, so this
         // is the original one-boundary-per-step walk.
         LaneStepGroup groups[kMaxDrumLanes + 1];
-        for (int raw = rawLo; raw <= rawHi; ++raw)
+        for (int ci = 0; ci < nClocks; ++ci)
         {
-            const double base = actAnchorPpq + (double) raw * actStepPpq;
-            const double swing = swingOffsetPpq (raw, actStepPpq, currentAct.microTiming);
-            const int nGroups = laneStepGroups (currentAct, raw, groups);
-            for (int gi = 0; gi < nGroups; ++gi)
+            const LaneClock clk = clocks[ci];
+            const double stepPpq = actStepPpq * clk.actStepsPerLaneStep();
+            const int rawLo = juce::jmax (0, (int) std::ceil (
+                (windowStart - actAnchorPpq - stepPpq) / stepPpq - 1.0e-9));
+            const int rawHi = (int) std::floor (
+                (windowEnd - actAnchorPpq + 0.5 * stepPpq) / stepPpq + 1.0e-9);
+            for (int raw = rawLo; raw <= rawHi; ++raw)
             {
-                const int stepIdx = groups[gi].stepIdx;
-                const double eff = base + swing
-                           + (double) juce::jlimit (-0.5f, 0.5f,
-                                 currentAct.steps[(size_t) juce::jlimit (0, 63, stepIdx)]
-                                     .timingNudge) * actStepPpq;
-                if (eff >= windowStart && eff < windowEnd)
-                    boundaries.push_back ({ eff, base, 2, groups[gi].laneMask });
+                const double base = actAnchorPpq + (double) raw * stepPpq;
+                const double swing = swingOffsetPpq (raw, stepPpq, currentAct.microTiming);
+                const int nGroups = laneStepGroups (currentAct, raw, groups, clk);
+                for (int gi = 0; gi < nGroups; ++gi)
+                {
+                    const int stepIdx = groups[gi].stepIdx;
+                    const double eff = base + swing
+                               + (double) juce::jlimit (-0.5f, 0.5f,
+                                     currentAct.steps[(size_t) juce::jlimit (0, 63, stepIdx)]
+                                         .timingNudge) * stepPpq;
+                    if (eff >= windowStart && eff < windowEnd)
+                        boundaries.push_back ({ eff, base, 2, groups[gi].laneMask, clk });
+                }
             }
         }
     }
@@ -578,12 +592,13 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
             // Block advance earlier in this walk may have re-anchored the
             // layer (retrigger) or switched the Act entirely.
             auto& actNow = project.acts[(size_t) activeActIndex.load()];
-            const double stepPpqNow = 4.0 / (double) juce::jmax (1, actNow.seqRateDivision);
+            const double stepPpqNow = 4.0 / (double) juce::jmax (1, actNow.seqRateDivision)
+                                    * b2.clock.actStepsPerLaneStep();
             const double rel = b2.base - actAnchorPpq;
             if (rel < -1.0e-6)
                 continue;   // boundary predates the section start — never fire
             const int rawNow = (int) std::llround (rel / stepPpqNow);
-            onActStepAdvance (rawNow, b2.laneMask, sampleOffset, outputMidi);
+            onActStepAdvance (rawNow, b2.laneMask, b2.clock, sampleOffset, outputMidi);
         }
     }
 
@@ -597,6 +612,7 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
         const double stepPos = (windowEnd - actAnchorPpq) / juce::jmax (1.0e-9, actStepPpq);
         actStepPhase.store ((float) (stepPos - std::floor (stepPos)),
                             std::memory_order_relaxed);
+        actStepPos.store (juce::jmax (0.0, stepPos), std::memory_order_relaxed);
     }
 
     // External-only MIDI: emit MIDI Clock (0xF8) at every ppq/24 boundary
@@ -697,6 +713,7 @@ void Sequencer::onBlockCellAdvance (double basePpq, int sampleOffset, juce::Midi
         st.playCount     = project.acts[cell.actIndex].playCount + 1;
         st.prevFired     = blockCellPrevFired[cellIdx];
         st.onceFiredEver = blockCellOnceFired[cellIdx];
+        st.fillActive    = fillActive;
 
         bool onceUpdated = st.onceFiredEver;
         bool fires = evaluateTrig (cell.trig, st, random, onceUpdated);
@@ -773,32 +790,44 @@ void Sequencer::clearStepPlayCounts()
     for (auto& row : lanePlayCount) row.fill (0);
 }
 
-void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask,
+void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock clock,
                                   int sampleOffset, juce::MidiBuffer& midi)
 {
     // Suppress all firing while a blank cell is active.
     if (silentCell) { juce::ignoreUnused (sampleOffset, midi); return; }
 
     auto& act = project.acts[activeActIndex.load()];
-    currentActStep = juce::jlimit (0, 63, applyTransportMode (rawStep, actLength (act),
-                                                              act.transportMode));
-    currentActRaw  = juce::jmax (0, rawStep);
+    // Only the Act's own (unity) clock drives the published playhead; a lane
+    // running at its own rate counts a different raw.
+    if (clock.isUnity())
+    {
+        currentActStep = juce::jlimit (0, 63, applyTransportMode (rawStep, actLength (act),
+                                                                  act.transportMode));
+        currentActRaw  = juce::jmax (0, rawStep);
+    }
 
     if (actIsPolymetric (act))
     {
-        // Re-group at execution time (lane lengths can change between the
-        // scan and now) and fire only the lanes this boundary was made for.
+        // Re-group at execution time (lane lengths and rates can change
+        // between the scan and now) and fire only the lanes this boundary
+        // was made for. A lane whose rate changed is simply not in the
+        // regrouped mask; its new clock picks it up from the next scan.
         LaneStepGroup groups[kMaxDrumLanes + 1];
-        const int nGroups = laneStepGroups (act, rawStep, groups);
+        const int nGroups = laneStepGroups (act, rawStep, groups, clock);
         for (int gi = 0; gi < nGroups; ++gi)
         {
             const juce::uint32 m = groups[gi].laneMask & laneMask;
             if (m != 0)
                 fireLaneGroup (act, juce::jlimit (0, 63, groups[gi].stepIdx),
-                               m, sampleOffset, midi);
+                               m, clock.actStepsPerLaneStep(), sampleOffset, midi);
         }
         return;
     }
+
+    // Non-polymetric now, but scanned on another clock while a lane had a
+    // rate: nothing on this clock any more.
+    if (! clock.isUnity())
+        return;
 
     // Non-polymetric. A partial mask means this boundary was scanned while
     // the Act WAS polymetric (a lane length changed mid-buffer); only the
@@ -861,6 +890,7 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask,
     st.playCount     = stepPlayCount[sIdx];
     st.prevFired     = stepPrevFired[sIdx];
     st.onceFiredEver = onceFiredSession[activeActIndex.load()][sIdx];
+    st.fillActive    = fillActive;
 
     bool onceUpdated = st.onceFiredEver;
     bool fires = evaluateTrig (evalStep.trig, st, random, onceUpdated);
@@ -873,7 +903,7 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask,
 }
 
 void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
-                               int sampleOffset, juce::MidiBuffer& midi)
+                               double stepScale, int sampleOffset, juce::MidiBuffer& midi)
 {
     const auto& step = act.steps[(size_t) sIdx];
 
@@ -892,7 +922,8 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
     // The trig is the column's, but its HISTORY is per lane: Ratio and PREV
     // count this lane's own visits to the step. Percent rolls once for the
     // whole group (so a 50% column still fires its lanes together, as it
-    // does without polymeter), and ONCE stays per column per session.
+    // does without polymeter), ONCE stays per column per session, FILL reads
+    // the live switch, and 1ST counts the lane's own first visit.
     const auto& tc = step.trig;
     const int actIdx = activeActIndex.load();
     bool groupRoll = true;
@@ -903,6 +934,10 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
         groupRoll = ! onceFiredSession[(size_t) actIdx][(size_t) sIdx];
         onceFiredSession[(size_t) actIdx][(size_t) sIdx] = true;
     }
+    else if (tc.type == TrigConditionType::Fill)
+        groupRoll = fillActive;
+    else if (tc.type == TrigConditionType::NotFill)
+        groupRoll = ! fillActive;
 
     juce::uint32 firedMask = 0;
     for (int bit = 0; bit <= kOrphanLaneBit; ++bit)
@@ -915,7 +950,9 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
         bool fires = groupRoll;
         if (tc.type == TrigConditionType::Ratio
             || tc.type == TrigConditionType::Prev
-            || tc.type == TrigConditionType::NotPrev)
+            || tc.type == TrigConditionType::NotPrev
+            || tc.type == TrigConditionType::First
+            || tc.type == TrigConditionType::NotFirst)
         {
             TrigEvalState st;
             st.playCount = count;
@@ -932,7 +969,7 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
     stepPrevFired[(size_t) sIdx] = firedMask != 0;
 
     if (firedMask != 0)
-        fireStep (step, act, sIdx, firedMask, sampleOffset, midi);
+        fireStep (step, act, sIdx, firedMask, sampleOffset, midi, stepScale);
 }
 
 void Sequencer::emitNote (int channel, int pitch, float vel, float gate,
@@ -1000,7 +1037,8 @@ void Sequencer::emitNote (int channel, int pitch, float vel, float gate,
 }
 
 void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
-                          juce::uint32 laneMask, int sampleOffset, juce::MidiBuffer& midi)
+                          juce::uint32 laneMask, int sampleOffset, juce::MidiBuffer& midi,
+                          double stepScale)
 {
     // Resolve P-locks (step-level + Block-cell-level + Song-cell-level).
     // Precedence: later layer wins on conflicting overrides. Transpose/
@@ -1052,7 +1090,8 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     // pick an arp rate ≥ step rate which is what musically makes sense.
     int arpRateMul = (act.mode == Mode::Arp) ? arpRateMultiplier (act) : 1;
     int totalFires = ratchet * arpRateMul;
-    double stepPpq     = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
+    double stepPpq     = 4.0 / (double) juce::jmax (1, act.seqRateDivision)
+                       * juce::jlimit (0.25, 4.0, stepScale);
     double stepSamples = stepPpq * samplesPerQuarter;
     double ratchetSpacing = stepSamples / (double) juce::jmax (1, totalFires);
     int channel = juce::jlimit (1, 16, act.midiChannel);

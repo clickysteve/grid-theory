@@ -101,15 +101,25 @@ Interaction patterns are consistent across Act, Block, and Song panels:
 The strip under the grid (labelled COND) shows each step's trig condition:
 `1:4` fires on the first pass of every four, `50%` is a coin flip, `PRE`
 fires only if that step fired last time, `!PRE` only if it did not, and
-`ONCE` fires on the first pass only. Click a column in the strip to set or
-clear its condition. A condition on an empty step is drawn faint. Notes
-with their own chance below 100% show the percentage in their corner.
+`ONCE` fires once per transport run, `1ST` fires on the step's first pass
+and `!1ST` on every pass after it. `FILL` plays only while the **Fill**
+button in the top bar is on and `!FILL` drops out while it is, so you can
+build a fill into the pattern and perform it. Tap Fill to latch it, hold it
+for a fill that lasts as long as you hold. Fill is also a host parameter, so
+it can be automated or mapped to a controller. Ratios go up to 8: pick
+**Every M passes** to fire on any N of every M (1 to 8). Click a column in
+the strip to set or clear its condition. A condition on an empty step is
+drawn faint. Notes with their own chance below 100% show the percentage in
+their corner.
 
 ### Polymeter (Drum mode)
 
 Right-click a lane name and pick **Loop length** to make that lane loop
 over fewer steps than the Act, for example a 12-step hat or a 5-step perc
-against a 16-step kick. The lanes drift against each other and only line
+against a 16-step kick. You can also grab the end of a lane (the boundary
+after its last step) and drag it left or right; a tag shows the length as
+you drag, and dragging back to the Act length makes the lane follow the
+Act again. The lanes drift against each other and only line
 up again after the least common multiple of their lengths. A polymetric
 lane shows its length next to its name, steps past its end are shaded,
 and it gets its own playhead outline. The Act length is always the
@@ -118,6 +128,13 @@ Trig conditions count each lane's own visits, per-lane Euclidean fills a
 lane across its own length, Reverse and Rotate keep each lane inside its
 loop, and dragging the Act out as MIDI exports the full cycle (up to 64
 bars).
+
+**Rate** (in the same lane menu) runs a lane at its own speed for true
+polyrhythm: x1/2, x2/3, x3/4, x4/3, x3/2 or x2. At x3/4 a lane plays three
+of its steps in the time of four Act steps, so a 16-step hat at x3/4
+against a straight kick is a 3-over-4 feel. Gates and ratchets stretch with
+the lane step. Rate and loop length combine, the lane label shows both
+(`5 x2`), and the lane gets its own playhead.
 
 ### Chord Assist (Poly mode)
 
@@ -138,6 +155,15 @@ Available from the Act editor's toolbar:
 - **Invert** — flip grid content vertically (pitch mirror).
 - **Reverse** — flip grid content horizontally (step mirror).
 - **Transpose** — shift all notes ±N semitones or ±N scale degrees.
+
+### Keep or revert a variation
+
+Mutate, Evolve, Humanize and Randomise (in the rail's GEN menu) open a small
+bar over the grid. **Again** rolls another variation from the one showing,
+the arrows step back and forth through the versions made so far, **Keep**
+closes the bar on the current one and **Revert** goes back to the pattern
+as it was before the first variation. Any other edit to the Act ends the
+run, and every step is undoable with Cmd+Z.
 
 ### Preview / audition
 

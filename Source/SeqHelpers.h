@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <numeric>
+
 #include "GridTheoryTypes.h"
 #include <juce_core/juce_core.h>
 #include <cmath>
@@ -154,17 +156,70 @@ inline int laneLength (const Act& act, const DrumLane& lane)
     return lane.length > 0 ? juce::jlimit (1, al, lane.length) : al;
 }
 
+// A lane step clock: the lane advances `num` steps per `den` Act steps.
+// Always stored reduced, each side 1..4, so clocks compare with ==.
+struct LaneClock
+{
+    int num = 1;
+    int den = 1;
+    bool operator== (const LaneClock& o) const { return num == o.num && den == o.den; }
+    bool operator!= (const LaneClock& o) const { return ! (*this == o); }
+    bool isUnity() const { return num == den; }
+    // Length of one lane step, in Act steps.
+    double actStepsPerLaneStep() const { return (double) den / (double) num; }
+};
+
+inline LaneClock laneRate (const DrumLane& lane)
+{
+    int n = juce::jlimit (1, 4, lane.rateNum);
+    int d = juce::jlimit (1, 4, lane.rateDen);
+    const int g = std::gcd (n, d);
+    return { n / g, d / g };
+}
+
+// Short label for a lane rate: "x2", "x1/2", "x3/4".
+inline juce::String laneRateLabel (LaneClock c)
+{
+    if (c.den == 1) return "x" + juce::String (c.num);
+    return "x" + juce::String (c.num) + "/" + juce::String (c.den);
+}
+
 // True when a Drum Act has at least one lane whose effective length differs
-// from the Act's. Everything else takes the original single-step path.
+// from the Act's, or that runs at its own rate. Everything else takes the
+// original single-step path.
 inline bool actIsPolymetric (const Act& act)
 {
     if (act.mode != Mode::Drum) return false;
     const int al = actLength (act);
     const int n  = juce::jmin (kMaxDrumLanes, (int) act.drum.lanes.size());
     for (int i = 0; i < n; ++i)
-        if (laneLength (act, act.drum.lanes[(size_t) i]) != al)
+    {
+        const auto& lane = act.drum.lanes[(size_t) i];
+        if (laneLength (act, lane) != al || ! laneRate (lane).isUnity())
             return true;
+    }
     return false;
+}
+
+// Distinct lane clocks in `act`. out[0] is ALWAYS the unity clock (the Act's
+// own step grid, which also carries orphan notes and publishes the playhead),
+// followed by every other rate in use. Returns the count (1..17).
+// Allocation-free: safe on the audio thread.
+inline int actLaneClocks (const Act& act, LaneClock (&out)[kMaxDrumLanes + 1])
+{
+    out[0] = {};
+    int count = 1;
+    if (act.mode != Mode::Drum) return count;
+    const int n = juce::jmin (kMaxDrumLanes, (int) act.drum.lanes.size());
+    for (int i = 0; i < n; ++i)
+    {
+        const auto c = laneRate (act.drum.lanes[(size_t) i]);
+        bool seen = false;
+        for (int k = 0; k < count; ++k)
+            if (out[k] == c) { seen = true; break; }
+        if (! seen) out[count++] = c;
+    }
+    return count;
 }
 
 // Lane index for a drum pitch (first match, like the engine's lookup), or -1.
@@ -192,17 +247,21 @@ struct LaneStepGroup
     juce::uint32 laneMask = 0;
 };
 
-// Groups the lanes of `act` by the step each one plays at raw counter `raw`.
-// Fills `out` and returns the group count (1..17). A non-polymetric Act
-// always yields exactly one group, { mapped Act step, kAllLanesMask }.
+// Groups the lanes of `act` that run on `clock` by the step each one plays
+// at that clock's raw counter `raw`. Fills `out` and returns the group count
+// (0..17). A non-polymetric Act always yields exactly one group on the unity
+// clock, { mapped Act step, kAllLanesMask }, and none on any other clock.
+// Orphan notes (no lane) only ever ride the unity clock.
 // Allocation-free: safe on the audio thread.
 inline int laneStepGroups (const Act& act, int raw,
-                           LaneStepGroup (&out)[kMaxDrumLanes + 1])
+                           LaneStepGroup (&out)[kMaxDrumLanes + 1],
+                           LaneClock clock = {})
 {
     const int al       = actLength (act);
     const int mainStep = applyTransportMode (raw, al, act.transportMode);
     if (! actIsPolymetric (act))
     {
+        if (! clock.isUnity()) return 0;
         out[0] = { mainStep, kAllLanesMask };
         return 1;
     }
@@ -215,12 +274,16 @@ inline int laneStepGroups (const Act& act, int raw,
         out[count++] = { step, 1u << bit };
     };
 
-    // Orphan notes first, so group 0 is always the Act-length (primary) step.
-    addToGroup (mainStep, kOrphanLaneBit);
+    // Orphan notes first, so group 0 of the unity clock is always the
+    // Act-length (primary) step.
+    if (clock.isUnity())
+        addToGroup (mainStep, kOrphanLaneBit);
     const int n = juce::jmin (kMaxDrumLanes, (int) act.drum.lanes.size());
     for (int i = 0; i < n; ++i)
     {
-        const int len  = laneLength (act, act.drum.lanes[(size_t) i]);
+        const auto& lane = act.drum.lanes[(size_t) i];
+        if (laneRate (lane) != clock) continue;
+        const int len  = laneLength (act, lane);
         const int step = (len == al) ? mainStep
                                      : applyTransportMode (raw, len, act.transportMode);
         addToGroup (step, i);

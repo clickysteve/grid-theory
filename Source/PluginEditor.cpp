@@ -216,11 +216,25 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     }
     for (auto* b : { &toolsButton, &songButton, &blockButton, &seqOnButton,
                      &transposeUpBtn, &transposeDnBtn,
-                     static_cast<juce::TextButton*> (&midiButton) })
+                     static_cast<juce::TextButton*> (&midiButton),
+                     static_cast<juce::TextButton*> (&fillButton) })
     {
         stylise (*b, false);
         addAndMakeVisible (b);
     }
+
+    fillParam = processor.parameters.getParameter ("fill");
+    fillButton.isFillOn = [this] { return fillParam != nullptr && fillParam->getValue() > 0.5f; };
+    fillButton.setFill  = [this] (bool on)
+    {
+        if (fillParam == nullptr) return;
+        fillParam->beginChangeGesture();
+        fillParam->setValueNotifyingHost (on ? 1.0f : 0.0f);
+        fillParam->endChangeGesture();
+        fillButton.setToggleState (on, juce::dontSendNotification);
+    };
+    fillButton.setTooltip ("Fill: tap to latch, hold for a momentary fill. "
+                           "Steps set to FILL only play while it is on; !FILL steps drop out.");
 
     // MIDI export: drag the chip into the DAW (drops the current Act as a
     // .mid), or click it for the scope menu incl. Save As.
@@ -733,6 +747,23 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // scales with everything else.
     addChildComponent (lfoPanel);
 
+    // GEN variation bar: hidden until a variation tool runs. Added after the
+    // grid so it sits on top of it.
+    addChildComponent (variationBar);
+    variationBar.onPrev   = [this] { showVariationVersion (variation.index - 1); };
+    variationBar.onNext   = [this] { showVariationVersion (variation.index + 1); };
+    variationBar.onAgain  = [this]
+    {
+        if (variation.active && variation.fn)
+            applyVariation (variation.actIdx, variation.label, variation.fn);
+    };
+    variationBar.onKeep   = [this] { endVariation(); };
+    variationBar.onRevert = [this]
+    {
+        showVariationVersion (0);
+        endVariation();
+    };
+
     // ---- UI scale plumbing ----
     // Every child added above is re-parented into `content`, which the
     // editor scales as one unit. Iterating child 0 repeatedly preserves
@@ -887,6 +918,7 @@ bool GridTheoryEditor::keyPressed (const juce::KeyPress& k, juce::Component*)
 GridTheoryEditor::~GridTheoryEditor()
 {
     for (auto* b : { &panicButton, &muteButton, &freezeButton,
+                     static_cast<juce::TextButton*> (&fillButton),
                      &toolsButton, &songButton, &blockButton, &seqOnButton,
                      &transposeUpBtn, &transposeDnBtn,
                      &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn,
@@ -1230,6 +1262,25 @@ void GridTheoryEditor::refreshNavAndTransportButtons()
 
     // Freeze only means something while the Block sequencer drives playback.
     freezeButton.setEnabled (proj.blockSequencerEnabled);
+
+    // GEN variation run: ends as soon as anything else edits the Act (or
+    // focus/mode moves). ~6 Hz is plenty; the signature walks 64 steps.
+    if (variation.active && ++variationCheckTick >= 10)
+    {
+        variationCheckTick = 0;
+        checkVariationStillValid();
+    }
+    if (variationBar.isVisible() != (variation.active && actGrid.isVisible()))
+        refreshVariationBar();
+
+    // Fill follows its parameter (host automation or a mapped controller can
+    // move it), except while the button itself is held down.
+    if (fillParam != nullptr && ! fillButton.isDown())
+    {
+        const bool on = fillParam->getValue() > 0.5f;
+        if (fillButton.getToggleState() != on)
+            fillButton.setToggleState (on, juce::dontSendNotification);
+    }
 
     // FROZEN badge on the Block strip when the freeze is actually in effect.
     // Read through the pointer cached in the constructor: this runs 60 times a
@@ -1624,6 +1675,10 @@ void GridTheoryEditor::setMode (gridtheory::Mode mode)
 
 void GridTheoryEditor::refreshAfterProjectSwap()
 {
+    // Undo/redo swapped the steps under any variation run: drop it now
+    // rather than on the next timer check.
+    checkVariationStillValid();
+
     // Called whenever the WHOLE Project is replaced under the UI: undo, redo,
     // a preset load, or the host pushing state in via setStateInformation (the
     // last two arrive through the getStateVersion() poll in timerCallback).
@@ -1723,6 +1778,217 @@ void GridTheoryEditor::refreshModeButtons()
 // its own rail button now, next to Erase and MOD, because generating and
 // transforming a pattern is pattern-writing, not a setting.
 // ----------------------------------------------------------------------------
+bool GridTheoryEditor::transformAct (int actIdx, const std::function<void (gridtheory::Act&)>& fn,
+                                     StepsBank* before, StepsBank* after)
+{
+    auto& proc = processor;
+
+    // Every guard runs BEFORE pushUndoSnapshot(), because that call also
+    // clears the redo stack: bailing out after it would silently destroy the
+    // user's redo history for an action that did nothing.
+    //
+    // The focus re-check matches the protocol
+    // ActGridComponent::showSelectionMenu already uses: with "grid follows
+    // active Act" on, the 60Hz timer can move focus while the menu sits open,
+    // and applying to the Act that WAS selected would edit a pattern the user
+    // can no longer see while the repaint below redraws a different one
+    // ("GEN did nothing").
+    auto& acts = proc.getProject().acts;
+    if (actIdx < 0 || actIdx >= (int) acts.size())      return false;
+    if (proc.getCurrentActIndex() != actIdx)            return false;
+
+    proc.pushUndoSnapshot();     // takes the lock itself, must stay outside ours
+
+    // Copy out, transform UNLOCKED, swap back. The audio thread spins on this
+    // same lock in processBlock, so the critical section has to stay bounded:
+    // rotateGrid allocates a 64-element vector and deep-copies it twice, and
+    // the generators clear/push_back per step, none of which belongs under a
+    // spinlock.
+    //
+    // Only the fields the helpers actually touch are copied: copying a whole
+    // Act would drag in modeStash, which is five more full 64-step pattern
+    // banks.
+    gridtheory::Act work;
+    {
+        ScopedStateLock sl (proc.getStateLock());
+        const auto& src = acts[(size_t) actIdx];
+        work.mode   = src.mode;
+        work.scale  = src.scale;
+        work.key    = src.key;
+        work.length = src.length;
+        work.drum   = src.drum;
+        work.steps  = src.steps;
+    }
+
+    fn (work);
+
+    if (after != nullptr)
+        *after = work.steps;     // copied outside the lock
+
+    {
+        ScopedStateLock sl (proc.getStateLock());
+        // swap, not assign: a swap is pointer exchanges with no allocation,
+        // and it defers freeing the old note vectors until `work` dies after
+        // the lock has been released.
+        std::swap (acts[(size_t) actIdx].steps, work.steps);
+        proc.getProject().hasInteracted = true;
+    }
+
+    if (before != nullptr)
+        *before = std::move (work.steps);   // the swapped-out original
+
+    actGrid.repaint();
+    proc.markStateDirty();
+    return true;
+}
+
+juce::uint64 GridTheoryEditor::stepsSignature (const StepsBank& steps)
+{
+    // FNV-1a over everything an edit can change in a step. Only used to tell
+    // "the steps are still the version we put there" from "something else
+    // edited them", so a collision just means a stale bar stays up a little.
+    juce::uint64 h = 1469598103934665603ull;
+    auto mix = [&h] (juce::uint64 v)
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            h ^= (v >> (i * 8)) & 0xFFu;
+            h *= 1099511628211ull;
+        }
+    };
+    auto mixF = [&mix] (float f) { juce::uint32 b; std::memcpy (&b, &f, 4); mix (b); };
+
+    for (const auto& st : steps)
+    {
+        mix ((juce::uint64) st.notes.size());
+        for (const auto& n : st.notes)
+        {
+            mix ((juce::uint64) (juce::int64) n.pitch);
+            mixF (n.velocity); mixF (n.gate); mixF (n.probability);
+            mix ((juce::uint64) (juce::int64) n.lengthSteps);
+            mix ((juce::uint64) (n.slide ? 1 : 0));
+            mix ((juce::uint64) (juce::int64) n.chordVoicingOverride);
+            mix ((juce::uint64) (juce::int64) n.chordOctaveOverride);
+        }
+        mix ((juce::uint64) (juce::int64) st.ratchetCount);
+        mix ((juce::uint64) st.trig.type);
+        mix ((juce::uint64) (juce::int64) st.trig.ratioN);
+        mix ((juce::uint64) (juce::int64) st.trig.ratioM);
+        mixF (st.trig.percent);
+        mix ((juce::uint64) st.pLocks.size());
+        for (const auto& pl : st.pLocks)
+        {
+            mix ((juce::uint64) pl.paramID.hashCode64());
+            mixF (pl.value);
+        }
+        mix ((juce::uint64) ((st.muted ? 1 : 0) | (st.chordStab ? 2 : 0)));
+        mixF (st.timingNudge);
+    }
+    return h;
+}
+
+void GridTheoryEditor::applyVariation (int actIdx, const juce::String& label,
+                                       std::function<void (gridtheory::Act&)> fn)
+{
+    StepsBank before, after;
+    if (! transformAct (actIdx, fn, &before, &after))
+        return;
+
+    const auto mode = processor.getProject().acts[(size_t) actIdx].mode;
+
+    // Continue the current run only if the pattern we just transformed is
+    // exactly the version the run last showed. Anything else (another Act,
+    // another mode, an edit in between) starts a fresh run whose original is
+    // the pattern as it stood before this click.
+    const bool continuing = variation.active
+                         && variation.actIdx == actIdx
+                         && variation.mode == mode
+                         && stepsSignature (before) == variation.signature;
+    if (! continuing)
+    {
+        variation          = {};
+        variation.active   = true;
+        variation.actIdx   = actIdx;
+        variation.mode     = mode;
+        variation.versions.push_back (std::move (before));
+        variation.index    = 0;
+    }
+
+    // Rolling again from an earlier version branches: the later ones go.
+    variation.versions.resize ((size_t) variation.index + 1);
+    variation.versions.push_back (std::move (after));
+    // Cap the history but always keep the original at [0].
+    while ((int) variation.versions.size() > kMaxVariations)
+        variation.versions.erase (variation.versions.begin() + 1);
+    variation.index     = (int) variation.versions.size() - 1;
+    variation.label     = label;
+    variation.fn        = std::move (fn);
+    variation.signature = stepsSignature (variation.versions.back());
+
+    refreshVariationBar();
+}
+
+void GridTheoryEditor::showVariationVersion (int index)
+{
+    checkVariationStillValid();
+    if (! variation.active) return;
+    index = juce::jlimit (0, (int) variation.versions.size() - 1, index);
+    if (index == variation.index) return;
+
+    auto& proc = processor;
+    auto& acts = proc.getProject().acts;
+    if (variation.actIdx < 0 || variation.actIdx >= (int) acts.size()) { endVariation(); return; }
+
+    // Browsing is an edit like any other: one undo step per move, so Cmd+Z
+    // walks back through what was shown.
+    proc.pushUndoSnapshot();
+    StepsBank copy = variation.versions[(size_t) index];   // copied outside the lock
+    {
+        ScopedStateLock sl (proc.getStateLock());
+        std::swap (acts[(size_t) variation.actIdx].steps, copy);
+        proc.getProject().hasInteracted = true;
+    }
+    variation.index     = index;
+    variation.signature = stepsSignature (variation.versions[(size_t) index]);
+
+    actGrid.repaint();
+    proc.markStateDirty();
+    refreshVariationBar();
+}
+
+void GridTheoryEditor::endVariation()
+{
+    variation = {};
+    refreshVariationBar();
+}
+
+void GridTheoryEditor::refreshVariationBar()
+{
+    const bool show = variation.active && actGrid.isVisible();
+    if (show)
+        variationBar.setState (variation.label, variation.index,
+                               (int) variation.versions.size());
+    if (variationBar.isVisible() != show)
+    {
+        variationBar.setVisible (show);
+        if (show) variationBar.toFront (false);
+    }
+}
+
+void GridTheoryEditor::checkVariationStillValid()
+{
+    if (! variation.active) return;
+    const auto& acts = processor.getProject().acts;
+    // Read without the lock: the message thread is the only writer of steps.
+    const bool valid = processor.getCurrentActIndex() == variation.actIdx
+                    && variation.actIdx >= 0 && variation.actIdx < (int) acts.size()
+                    && acts[(size_t) variation.actIdx].mode == variation.mode
+                    && stepsSignature (acts[(size_t) variation.actIdx].steps)
+                           == variation.signature;
+    if (! valid)
+        endVariation();
+}
+
 void GridTheoryEditor::showPatternToolsMenu()
 {
     using namespace gridtheory;
@@ -1754,59 +2020,22 @@ void GridTheoryEditor::showPatternToolsMenu()
         return [safe = juce::Component::SafePointer<GridTheoryEditor> (this),
                 actIdx, fn = std::move (fn)]
         {
-            if (safe == nullptr) return;
-            auto& proc = safe->processor;
+            if (safe != nullptr)
+                safe->transformAct (actIdx, fn, nullptr, nullptr);
+        };
+    };
 
-            // Every guard runs BEFORE pushUndoSnapshot(), because that call
-            // also clears the redo stack — bailing out after it would silently
-            // destroy the user's redo history for an action that did nothing.
-            //
-            // The focus re-check matches the protocol
-            // ActGridComponent::showSelectionMenu already uses: with "grid
-            // follows active Act" on, the 60Hz timer can move focus while the
-            // menu sits open, and applying to the Act that WAS selected would
-            // edit a pattern the user can no longer see while the repaint
-            // below redraws a different one ("GEN did nothing").
-            auto& acts = proc.getProject().acts;
-            if (actIdx < 0 || actIdx >= (int) acts.size())      return;
-            if (proc.getCurrentActIndex() != actIdx)            return;
-
-            proc.pushUndoSnapshot();     // takes the lock itself — must stay outside ours
-
-            // Copy out, transform UNLOCKED, swap back. The audio thread spins
-            // on this same lock in processBlock, so the critical section has
-            // to stay bounded: rotateGrid allocates a 64-element vector and
-            // deep-copies it twice, and the generators clear/push_back per
-            // step, none of which belongs under a spinlock.
-            //
-            // Only the fields the helpers actually touch are copied — copying
-            // a whole Act would drag in modeStash, which is five more full
-            // 64-step pattern banks.
-            Act work;
-            {
-                ScopedStateLock sl (proc.getStateLock());
-                const auto& src = acts[(size_t) actIdx];
-                work.mode   = src.mode;
-                work.scale  = src.scale;
-                work.key    = src.key;
-                work.length = src.length;
-                work.drum   = src.drum;
-                work.steps  = src.steps;
-            }
-
-            fn (work);
-
-            {
-                ScopedStateLock sl (proc.getStateLock());
-                // swap, not assign: a swap is pointer exchanges with no
-                // allocation, and it defers freeing the old note vectors
-                // until `work` dies after the lock has been released.
-                std::swap (acts[(size_t) actIdx].steps, work.steps);
-                proc.getProject().hasInteracted = true;
-            }
-
-            safe->actGrid.repaint();
-            proc.markStateDirty();
+    // Variation tools (random, worth rolling more than once) go through the
+    // keep / revert / browse history instead. Same explicit return type as
+    // withAct, for the same MSVC reason.
+    auto withVariation = [this, actIdx] (juce::String label, std::function<void (Act&)> fn)
+                             -> std::function<void()>
+    {
+        return [safe = juce::Component::SafePointer<GridTheoryEditor> (this),
+                actIdx, label, fn = std::move (fn)]
+        {
+            if (safe != nullptr)
+                safe->applyVariation (actIdx, label, fn);
         };
     };
 
@@ -1894,7 +2123,7 @@ void GridTheoryEditor::showPatternToolsMenu()
 
     if (! isDrum)
         menu.addItem ("Randomise (in scale)",
-            withAct ([] (Act& a) { applyRandomiseInScale (a); }));
+            withVariation ("Randomise", [] (Act& a) { applyRandomiseInScale (a); }));
 
     // Presets are drum-aware: in Drum mode they resolve to real lane notes
     // rather than scale roots, so "four on the floor" actually lands on the
@@ -1921,7 +2150,7 @@ void GridTheoryEditor::showPatternToolsMenu()
         { "Mutate (wild)",       0.75f },
     };
     for (const auto& mo : mutOpts)
-        mutate.addItem (mo.label, withAct ([amt = mo.amount] (Act& a) {
+        mutate.addItem (mo.label, withVariation (mo.label, [amt = mo.amount] (Act& a) {
             mutateGrid (a, amt, juce::Random::getSystemRandom());
         }));
     menu.addSubMenu ("Mutate", mutate);
@@ -1937,7 +2166,8 @@ void GridTheoryEditor::showPatternToolsMenu()
         { "Timing + velocity", 0.6f, 0.6f },
     };
     for (const auto& ho : humOpts)
-        humanize.addItem (ho.label, withAct ([t = ho.t, v = ho.v] (Act& a) {
+        humanize.addItem (ho.label, withVariation ("Humanize: " + juce::String (ho.label),
+                                                   [t = ho.t, v = ho.v] (Act& a) {
             humanizeGrid (a, t, v, juce::Random::getSystemRandom());
         }));
     humanize.addSeparator();
@@ -1982,7 +2212,7 @@ void GridTheoryEditor::timerCallback()
     int blockCell = seq.getCurrentBlockCell();
 
     actGrid.setPlayheadStep (actStep);
-    actGrid.setPlayheadRaw  (seq.getCurrentActRaw());
+    actGrid.setPlayheadRaw  (seq.getCurrentActRaw(), seq.getActStepPos());
     actGrid.setPlayheadPhase (seq.getActStepPhase(), seq.isPlaying());
     blockView.setPlayheadCell (blockCell);
     songView.setPlayheadCell (seq.getCurrentSongCell());
@@ -2235,7 +2465,7 @@ void GridTheoryEditor::layoutContent()
     auto bounds = content.getLocalBounds();
 
     // Top bar: title + version + transport LED on the left, then the ARRANGE
-    // cluster (Song / Block / SEQ / Freeze), then Settings / Mute on the
+    // cluster (Song / Block / SEQ / Freeze / Fill), then Settings / Mute on the
     // right. Mode selection moved to the left rail.
     auto topBar = bounds.removeFromTop (48);
     {
@@ -2253,6 +2483,8 @@ void GridTheoryEditor::layoutContent()
         seqOnButton.setBounds (row.removeFromLeft (62));
         row.removeFromLeft (3);
         freezeButton.setBounds (row.removeFromLeft (60));
+        row.removeFromLeft (3);
+        fillButton  .setBounds (row.removeFromLeft (44));
         arrangeClusterR = { arrX0, clusterTop, row.getX() - arrX0, row.getHeight() };
 
         // Right-hand cluster: Settings / Mute. Panic moved into the Settings
@@ -2406,6 +2638,12 @@ void GridTheoryEditor::layoutContent()
     }
 
     actGrid.setBounds (mainArea.reduced (6, 6));
+
+    // GEN variation bar floats over the top-right of the grid.
+    {
+        const int w = juce::jmin (360, actGrid.getWidth() - 16);
+        variationBar.setBounds (actGrid.getRight() - w - 8, actGrid.getY() + 6, w, 26);
+    }
 
     // MOD page occupies exactly the grid's slot (Block/Song strips stay put),
     // so toggling it swaps one pane for the other with no reflow. Bounds are

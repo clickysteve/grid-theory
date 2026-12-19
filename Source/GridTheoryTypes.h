@@ -66,7 +66,12 @@ enum class TrigConditionType
     Percent,  // fires with probability p%
     Prev,     // fires if previous play of this step fired
     NotPrev,  // fires if previous play of this step did not fire
-    Once      // fires exactly once per transport session
+    Once,     // fires exactly once per transport session
+    // Appended (values are serialised as ints, so order is fixed):
+    Fill,     // fires only while Fill is engaged (FILL button / "fill" param)
+    NotFill,  // fires only while Fill is NOT engaged
+    First,    // fires only on the first pass of the current section
+    NotFirst  // fires on every pass except the first
 };
 
 struct TrigCondition
@@ -226,6 +231,14 @@ struct DrumLane
     // the Act being shortened and lengthened again. See laneLength() in
     // SeqHelpers.h, which every reader (engine, export, grid) goes through.
     int          length          = 0;
+
+    // Per-lane rate (polyrhythm): this lane advances rateNum steps for every
+    // rateDen Act steps, so 2/1 runs twice as fast, 3/4 plays three steps in
+    // the time of four. 1/1 is the default and the original behaviour. Each
+    // side is clamped to 1..4 and the ratio reduced on read (laneRate() in
+    // SeqHelpers.h), so 2/2 and 1/1 are the same clock.
+    int          rateNum         = 1;
+    int          rateDen         = 1;
 };
 
 struct DrumSettings

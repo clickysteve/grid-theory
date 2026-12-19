@@ -5,7 +5,8 @@
 //
 //   exportAct   — one pass of a single Act (act.length steps). A polymetric
 //                 Drum Act exports its FULL cycle instead (the LCM of its
-//                 lane lengths, capped at kMaxExportSteps), so the dropped
+//                 lane periods incl. per-lane rates, capped at
+//                 kMaxExportSteps), so the dropped
 //                 region loops exactly like the plugin does.
 //   exportBlock — one full cycle of a Block (length cells; stamped cells
 //                 switch/retrigger Acts, empty cells carry forward, BLANK
@@ -14,7 +15,8 @@
 //                 Block for cycleCount cycles or explicitBars bars).
 //
 // Deterministic by design: trig conditions and per-note probability are NOT
-// rolled (the base pattern exports as-written), LFO modulation is not baked
+// rolled (the base pattern exports as-written, as heard with Fill off, so
+// FILL steps are left out), LFO modulation is not baked
 // in, and Random/RandomWalk arp patterns + velocity jitter use a fixed-seed
 // RNG so the same project always produces the same file. Everything else
 // mirrors live playback: transport modes, swing (microTiming), per-step
@@ -36,7 +38,9 @@ constexpr int kTicksPerQuarter = 960;
 // get anywhere near it: 16 x 15 x 13 lanes would otherwise be 3120 steps.
 constexpr int kMaxExportSteps = 1024;
 
-// Steps exportAct renders: act.length, or the capped polymeter cycle.
+// Steps exportAct renders: act.length, or the capped polymeter cycle (the
+// LCM of every lane's period in Act steps, length * den / num with per-lane
+// rate).
 int polymeterCycleSteps (const Act& act);
 
 juce::MidiFile exportAct   (const Project& p, int actIndex,   double bpm);

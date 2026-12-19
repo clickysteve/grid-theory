@@ -6,8 +6,9 @@
 // it was evaluated within the current section).
 //
 // All semantics per DESIGN.md §9. PREV/!PREV use within-section history;
-// Ratio/Percent use playCount; ONCE uses a session-level "already fired" bit
-// that does not reset on interruption.
+// Ratio/Percent/1ST use playCount; ONCE uses a session-level "already fired"
+// bit that does not reset on interruption; FILL/!FILL read the live Fill
+// switch.
 
 #pragma once
 
@@ -22,6 +23,7 @@ struct TrigEvalState
     int  playCount      = 0;     // current counter (1-based on first eval after reset)
     bool prevFired      = false; // did the same cell fire on its previous evaluation?
     bool onceFiredEver  = false; // session-level flag for ONCE conditions
+    bool fillActive     = false; // FILL engaged (button / host "fill" param)
 };
 
 // Returns true if the trig fires. Updates the onceFiredEver flag as a side
@@ -62,6 +64,15 @@ inline bool evaluateTrig (const TrigCondition& tc,
             if (state.onceFiredEver) return false;
             outOnceFiredEver = true;
             return true;
+
+        case TrigConditionType::Fill:     return state.fillActive;
+        case TrigConditionType::NotFill:  return ! state.fillActive;
+
+        // playCount is 1-based and resets when the containing section
+        // restarts (Act switch, retrigger, transport start), so "first pass"
+        // is simply the first evaluation since then.
+        case TrigConditionType::First:    return state.playCount <= 1;
+        case TrigConditionType::NotFirst: return state.playCount > 1;
     }
     return true;
 }

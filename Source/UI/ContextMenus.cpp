@@ -11,65 +11,14 @@ void addTrigConditionSubmenu (juce::PopupMenu& parent,
                               StateLockType* lock,
                               std::function<void()> onChange)
 {
+    // Same grammar as the grid's condition strip, so every layer (Act step,
+    // Block cell, Song cell) offers identical conditions.
     juce::PopupMenu sub;
-    auto currentType = target->type;
-
-    sub.addItem ("None", true, currentType == TrigConditionType::None,
-                 [target, lock, onChange] {
-                     { ScopedStateLock sl (*lock); target->type = TrigConditionType::None; }
-                     onChange();
-                 });
-
-    juce::PopupMenu ratios;
-    struct RatioPreset { int n, m; const char* label; };
-    static constexpr RatioPreset presets[] = {
-        { 1, 2, "1:2" }, { 2, 2, "2:2" }, { 1, 3, "1:3" }, { 2, 3, "2:3" }, { 3, 3, "3:3" },
-        { 1, 4, "1:4" }, { 3, 4, "3:4" }, { 1, 5, "1:5" }, { 2, 5, "2:5" }, { 4, 5, "4:5" }
-    };
-    for (const auto& r : presets)
+    addTrigConditionItems (sub, *target, [target, lock, onChange] (TrigCondition tc)
     {
-        bool sel = currentType == TrigConditionType::Ratio
-                && target->ratioN == r.n && target->ratioM == r.m;
-        ratios.addItem (r.label, true, sel, [target, r, lock, onChange] {
-            { ScopedStateLock sl (*lock);
-              target->type = TrigConditionType::Ratio;
-              target->ratioN = r.n; target->ratioM = r.m; }
-            onChange();
-        });
-    }
-    sub.addSubMenu ("Ratio", ratios);
-
-    juce::PopupMenu percents;
-    int pctValues[] = { 10, 25, 33, 50, 66, 75, 90 };
-    for (int p : pctValues)
-    {
-        bool sel = currentType == TrigConditionType::Percent
-                && std::abs (target->percent - (float) p) < 0.1f;
-        percents.addItem (juce::String (p) + "%", true, sel, [target, p, lock, onChange] {
-            { ScopedStateLock sl (*lock);
-              target->type = TrigConditionType::Percent;
-              target->percent = (float) p; }
-            onChange();
-        });
-    }
-    sub.addSubMenu ("Probability %", percents);
-
-    sub.addItem ("PREV", true, currentType == TrigConditionType::Prev,
-                 [target, lock, onChange] {
-                     { ScopedStateLock sl (*lock); target->type = TrigConditionType::Prev; }
-                     onChange();
-                 });
-    sub.addItem ("!PREV", true, currentType == TrigConditionType::NotPrev,
-                 [target, lock, onChange] {
-                     { ScopedStateLock sl (*lock); target->type = TrigConditionType::NotPrev; }
-                     onChange();
-                 });
-    sub.addItem ("ONCE", true, currentType == TrigConditionType::Once,
-                 [target, lock, onChange] {
-                     { ScopedStateLock sl (*lock); target->type = TrigConditionType::Once; }
-                     onChange();
-                 });
-
+        { ScopedStateLock sl (*lock); *target = tc; }
+        onChange();
+    });
     parent.addSubMenu ("Trig condition", sub);
 }
 
@@ -89,20 +38,27 @@ void addTrigConditionItems (juce::PopupMenu& menu,
                   [apply, tc = make (TrigConditionType::None)] { apply (tc); });
     menu.addSeparator();
 
+    // Ratio N:M fires on the first N of every M passes. Every N:M up to 8,
+    // one submenu per cycle length, with the common ones up front.
     juce::PopupMenu ratios;
-    struct RatioPreset { int n, m; };
-    static constexpr RatioPreset presets[] = {
-        { 1, 2 }, { 2, 2 }, { 1, 3 }, { 2, 3 }, { 3, 3 },
-        { 1, 4 }, { 2, 4 }, { 3, 4 }, { 4, 4 }, { 1, 5 }, { 2, 5 }, { 4, 5 }
-    };
-    for (const auto& r : presets)
+    for (auto [n, m] : { std::pair { 1, 2 }, { 1, 4 }, { 3, 4 }, { 1, 8 } })
+        ratios.addItem (juce::String (n) + ":" + juce::String (m), true,
+                        type == TrigConditionType::Ratio && current.ratioN == n && current.ratioM == m,
+                        [apply, tc = make (TrigConditionType::Ratio, n, m)] { apply (tc); });
+    ratios.addSeparator();
+    for (int m = 2; m <= 8; ++m)
     {
-        const bool sel = type == TrigConditionType::Ratio
-                      && current.ratioN == r.n && current.ratioM == r.m;
-        ratios.addItem (juce::String (r.n) + ":" + juce::String (r.m)
-                          + "   (pass " + juce::String (r.n) + " of every " + juce::String (r.m) + ")",
-                        true, sel,
-                        [apply, tc = make (TrigConditionType::Ratio, r.n, r.m)] { apply (tc); });
+        juce::PopupMenu ofM;
+        for (int n = 1; n <= m; ++n)
+            ofM.addItem (juce::String (n) + ":" + juce::String (m)
+                           + (n == 1 ? juce::String ("   (pass 1 of every ")
+                                     : "   (passes 1-" + juce::String (n) + " of every ")
+                           + juce::String (m) + ")",
+                         true,
+                         type == TrigConditionType::Ratio && current.ratioN == n && current.ratioM == m,
+                         [apply, tc = make (TrigConditionType::Ratio, n, m)] { apply (tc); });
+        ratios.addSubMenu ("Every " + juce::String (m) + " passes", ofM, true, nullptr,
+                           type == TrigConditionType::Ratio && current.ratioM == m);
     }
     menu.addSubMenu ("Ratio", ratios, true, nullptr, type == TrigConditionType::Ratio);
 
@@ -120,8 +76,18 @@ void addTrigConditionItems (juce::PopupMenu& menu,
                   [apply, tc = make (TrigConditionType::Prev)] { apply (tc); });
     menu.addItem ("!PRE  (only if it did not fire last time)", true, type == TrigConditionType::NotPrev,
                   [apply, tc = make (TrigConditionType::NotPrev)] { apply (tc); });
-    menu.addItem ("ONCE  (first pass only)", true, type == TrigConditionType::Once,
+    menu.addItem ("ONCE  (once per transport run)", true, type == TrigConditionType::Once,
                   [apply, tc = make (TrigConditionType::Once)] { apply (tc); });
+    menu.addSeparator();
+    menu.addItem ("1ST   (first pass after the Act starts)", true, type == TrigConditionType::First,
+                  [apply, tc = make (TrigConditionType::First)] { apply (tc); });
+    menu.addItem ("!1ST  (every pass except the first)", true, type == TrigConditionType::NotFirst,
+                  [apply, tc = make (TrigConditionType::NotFirst)] { apply (tc); });
+    menu.addSeparator();
+    menu.addItem ("FILL  (only while Fill is on)", true, type == TrigConditionType::Fill,
+                  [apply, tc = make (TrigConditionType::Fill)] { apply (tc); });
+    menu.addItem ("!FILL (only while Fill is off)", true, type == TrigConditionType::NotFill,
+                  [apply, tc = make (TrigConditionType::NotFill)] { apply (tc); });
 }
 
 juce::String trigConditionLabel (const TrigCondition& tc, bool compact)
@@ -137,7 +103,11 @@ juce::String trigConditionLabel (const TrigCondition& tc, bool compact)
         }
         case TrigConditionType::Prev:    return compact ? "P"  : "PRE";
         case TrigConditionType::NotPrev: return compact ? "!P" : "!PRE";
-        case TrigConditionType::Once:    return compact ? "1st" : "ONCE";
+        case TrigConditionType::Once:     return compact ? "x1"  : "ONCE";
+        case TrigConditionType::First:    return compact ? "1st" : "1ST";
+        case TrigConditionType::NotFirst: return compact ? "!1"  : "!1ST";
+        case TrigConditionType::Fill:     return compact ? "F"   : "FILL";
+        case TrigConditionType::NotFill:  return compact ? "!F"  : "!FILL";
     }
     return {};
 }

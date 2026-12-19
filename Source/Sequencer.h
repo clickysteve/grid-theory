@@ -14,6 +14,7 @@
 
 #include "GridTheoryTypes.h"
 #include "TrigEval.h"
+#include "SeqHelpers.h"
 #include "HeldChord.h"
 #include "LFOEngine.h"
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -57,6 +58,9 @@ public:
     // the end of every audio block. The editor uses it to draw a smooth
     // sweeping playhead instead of a per-step jump. Freezes on stop.
     float getActStepPhase()    const { return actStepPhase.load (std::memory_order_relaxed); }
+    // Continuous position in Act steps since the Act's anchor (UI only):
+    // per-lane-rate playheads derive their own lane step from it.
+    double getActStepPos()     const { return actStepPos.load (std::memory_order_relaxed); }
 
     void setCurrentBlockIndex (int idx)
     {
@@ -83,6 +87,11 @@ public:
     // Song mode enable/disable
     void setSongModeEnabled (bool e) { songModeEnabled = e; }
 
+    // FILL switch (FILL / !FILL trig conditions). The processor pushes the
+    // host "fill" parameter in every block, under the state lock.
+    void setFillActive (bool f) { fillActive = f; }
+    bool isFillActive() const   { return fillActive; }
+
     // Access held chord for UI display (Arp mode)
     std::vector<int> getHeldChordSnapshot() const { return heldChord.snapshot(); }
     void setArpLatch (bool l) { heldChord.setLatch (l); }
@@ -107,6 +116,7 @@ private:
     double lastBlockStartPpq  = -1.0;
     bool   wasPlayingLastBlock = false;
     bool   songModeEnabled    = false;
+    bool   fillActive         = false;
 
     // Layer positions
     int currentBlockIndex = 0;                      // user-selected Block (drives Act chain in non-Song mode)
@@ -118,6 +128,7 @@ private:
     std::atomic<int> currentActStep   { 0 };
     std::atomic<int> currentActRaw    { 0 };
     std::atomic<float> actStepPhase   { 0.0f };      // 0..1 within the current step (UI only)
+    std::atomic<double> actStepPos    { 0.0 };       // Act steps since anchor (UI only)
 
     // Song-level counter tracking — same rule as Block→Act counter
     std::array<bool, 64> songCellPrevFired { {} };
@@ -229,7 +240,10 @@ private:
     // vector on every single audio callback.
     // laneMask: for act boundaries of a polymetric Drum Act, which lanes this
     // boundary fires (see laneStepGroups in SeqHelpers.h). All bits otherwise.
-    struct Boundary { double eff; double base; int type; juce::uint32 laneMask; }; // 1 = block, 2 = act
+    // clock: the lane step clock an act boundary belongs to (unity = the Act's
+    // own grid; per-lane rate adds one walk per distinct clock).
+    struct Boundary { double eff; double base; int type; juce::uint32 laneMask;
+                      LaneClock clock; }; // type 1 = block, 2 = act
     std::vector<Boundary> boundaries;
 
     // Scratch for fireStep's per-note pitch resolution. It used to return a
@@ -258,11 +272,14 @@ private:
     // rawStep is the pre-transport-mode counter; each lane group maps it
     // through its own length. laneMask limits which lanes may fire (one
     // boundary per lane group when the Act is polymetric).
-    void onActStepAdvance   (int rawStep, juce::uint32 laneMask,
+    // clock: which lane clock rawStep counts (per-lane rate). Only the unity
+    // clock publishes the Act playhead; other clocks only fire their lanes.
+    void onActStepAdvance   (int rawStep, juce::uint32 laneMask, LaneClock clock,
                              int sampleOffset, juce::MidiBuffer& midi);
     // Polymeter path of onActStepAdvance: one trig evaluation per lane group.
+    // stepScale = lane step length in Act steps (gates and ratchets scale).
     void fireLaneGroup      (const Act& act, int stepIdx, juce::uint32 laneMask,
-                             int sampleOffset, juce::MidiBuffer& midi);
+                             double stepScale, int sampleOffset, juce::MidiBuffer& midi);
     void clearStepPrevFired();
     void clearStepPlayCounts();
 
@@ -276,8 +293,11 @@ private:
 
     // stepIdx drives the velocity-curve accents; laneMask filters Drum notes
     // by lane (kAllLanesMask outside polymeter).
+    // stepScale stretches the step duration (gate, ratchet spacing) for a
+    // lane running at its own rate; 1 everywhere else.
     void fireStep (const GridStep& step, const Act& act, int stepIdx,
-                   juce::uint32 laneMask, int sampleOffset, juce::MidiBuffer& midi);
+                   juce::uint32 laneMask, int sampleOffset, juce::MidiBuffer& midi,
+                   double stepScale = 1.0);
     void emitNote (int channel, int pitch, float vel, float gate,
                    double stepSamples, int sampleOffset, juce::MidiBuffer& midi,
                    bool slide = false);

@@ -49,29 +49,57 @@ namespace
     // the drum lanes in `laneMask` (all lanes outside polymeter). Mirrors
     // Sequencer::onActStepAdvance + fireStep minus trig conditions,
     // probability rolls and LFO modulation (see header).
+    // stepScale: lane step length in Act steps (per-lane rate), 1 otherwise.
     void renderStepGroup (const Act& act, int raw, int stepIdx, juce::uint32 laneMask,
-                          double atPpq, const PLockResolved& outerLocks, RenderState& rs);
+                          double atPpq, const PLockResolved& outerLocks, RenderState& rs,
+                          double stepScale);
 
-    // Render ONE act step (raw counter `raw`) firing at absolute ppq `atPpq`.
-    // A polymetric Drum Act fans out into one group per distinct lane step,
-    // exactly like the live engine's boundary walk.
+    // Render ONE step of lane clock `clock` (raw counter `raw` on that clock)
+    // firing at absolute ppq `atPpq`. A polymetric Drum Act fans out into one
+    // group per distinct lane step, exactly like the live engine's boundary
+    // walk; the unity clock is the Act's own step grid.
     void renderOneStep (const Act& act, int raw, double atPpq,
-                        const PLockResolved& outerLocks, RenderState& rs)
+                        const PLockResolved& outerLocks, RenderState& rs,
+                        LaneClock clock = {})
     {
         LaneStepGroup groups[kMaxDrumLanes + 1];
-        const int nGroups = laneStepGroups (act, raw, groups);
+        const int nGroups = laneStepGroups (act, raw, groups, clock);
         for (int gi = 0; gi < nGroups; ++gi)
             renderStepGroup (act, raw, groups[gi].stepIdx, groups[gi].laneMask,
-                             atPpq, outerLocks, rs);
+                             atPpq, outerLocks, rs, clock.actStepsPerLaneStep());
+    }
+
+    // Render every step of the Act's NON-unity lane clocks whose base time
+    // lies in [from, to), counted from the section anchor `anchorPpq`.
+    void renderRateLanes (const Act& act, double anchorPpq, double from, double to,
+                          const PLockResolved& outerLocks, RenderState& rs)
+    {
+        LaneClock clocks[kMaxDrumLanes + 1];
+        const int nClocks = actLaneClocks (act, clocks);
+        if (nClocks <= 1) return;
+        const double actStepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
+        for (int ci = 1; ci < nClocks; ++ci)
+        {
+            const double clkPpq = actStepPpq * clocks[ci].actStepsPerLaneStep();
+            int raw = juce::jmax (0, (int) std::ceil ((from - anchorPpq) / clkPpq - 1.0e-9));
+            for (;; ++raw)
+            {
+                const double base = anchorPpq + (double) raw * clkPpq;
+                if (base >= to - 1.0e-9) break;
+                renderOneStep (act, raw, base, outerLocks, rs, clocks[ci]);
+            }
+        }
     }
 
     void renderStepGroup (const Act& act, int raw, int stepIdx, juce::uint32 laneMask,
-                          double atPpq, const PLockResolved& outerLocks, RenderState& rs)
+                          double atPpq, const PLockResolved& outerLocks, RenderState& rs,
+                          double stepScale)
     {
         stepIdx = juce::jlimit (0, 63, stepIdx);
         const auto& step  = act.steps[(size_t) stepIdx];
 
-        const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
+        const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision)
+                             * juce::jlimit (0.25, 4.0, stepScale);
 
         // Arp fill-in: a column with no own notes that is covered by an
         // earlier long note still triggers the arp (one walk per column).
@@ -100,6 +128,9 @@ namespace
         }
 
         if (evalStep->muted || evalStep->notes.empty()) return;
+        // The export is the pattern as it plays with Fill OFF: FILL steps are
+        // the variation you perform, so they stay out (and !FILL steps stay in).
+        if (evalStep->trig.type == TrigConditionType::Fill) return;
 
         // Swing + per-step humanise nudge shift the audible fire time.
         const double firePpq = atPpq
@@ -244,6 +275,8 @@ namespace
         int    activeAct   = -1;      // -1 = nothing playing yet
         int    actRaw      = 0;       // continuing act step counter
         double nextStepPpq = 0.0;     // absolute ppq of the next act step
+        double actAnchorPpq = 0.0;    // where the current act section started (raw 0)
+        double windowFrom  = 0.0;     // end of the last rendered window
         bool   silent      = false;   // inside a BLANK cell window
         PLockResolved cellLocks;      // Block-cell locks for the current cell
         PLockResolved songLocks;      // Song-cell locks for the current cell
@@ -253,16 +286,21 @@ namespace
     void renderActWindow (const Project& proj, FlattenState& fs,
                           double to, RenderState& rs)
     {
+        const double from = fs.windowFrom;
+        fs.windowFrom = juce::jmax (fs.windowFrom, to);
         if (fs.activeAct < 0 || fs.silent) return;
         const auto& act = proj.acts[(size_t) juce::jlimit (0, 15, fs.activeAct)];
         const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
+        const auto locks = mergeLocks (fs.cellLocks, fs.songLocks);
         while (fs.nextStepPpq < to - 1.0e-9)
         {
-            renderOneStep (act, fs.actRaw, fs.nextStepPpq,
-                           mergeLocks (fs.cellLocks, fs.songLocks), rs);
+            renderOneStep (act, fs.actRaw, fs.nextStepPpq, locks, rs);
             ++fs.actRaw;
             fs.nextStepPpq += stepPpq;
         }
+        // Lanes at their own rate walk their own clocks from the section
+        // anchor, like the live engine.
+        renderRateLanes (act, fs.actAnchorPpq, from, to, locks, rs);
     }
 
     // Process one Block cell arriving at absolute ppq `cellStart`.
@@ -286,8 +324,9 @@ namespace
                 fs.activeAct   = cell.actIndex;
                 if (retrigger)
                 {
-                    fs.actRaw      = 0;
-                    fs.nextStepPpq = cellStart;
+                    fs.actRaw       = 0;
+                    fs.nextStepPpq  = cellStart;
+                    fs.actAnchorPpq = cellStart;
                 }
             }
         }
@@ -320,18 +359,32 @@ int polymeterCycleSteps (const Act& act)
     const int al = actLength (act);
     if (! actIsPolymetric (act)) return al;
 
-    // Least common multiple of every lane's length (the Act's own length is
-    // always one of them, via orphan notes).
-    juce::int64 cycle = al;
+    // Least common multiple of every lane's period in Act steps (the Act's
+    // own length is always one of them, via orphan notes). A lane of length L
+    // at rate num/den repeats every L * den / num Act steps, so work in units
+    // of 1/N Act step, N = lcm of every rate numerator (at most 12), where
+    // every period is an integer; the result is a multiple of al * N and so
+    // divides back down to whole Act steps.
+    auto gcd64 = [] (juce::int64 a, juce::int64 b)
+    { while (b != 0) { const auto t = a % b; a = b; b = t; } return a; };
+
+    juce::int64 N = 1;
     for (const auto& lane : act.drum.lanes)
     {
-        const juce::int64 l = laneLength (act, lane);
-        juce::int64 a = cycle, b = l;
-        while (b != 0) { const auto t = a % b; a = b; b = t; }
-        cycle = cycle / a * l;
-        if (cycle > kMaxExportSteps) break;
+        const juce::int64 n = laneRate (lane).num;
+        N = N / gcd64 (N, n) * n;
     }
-    if (cycle <= kMaxExportSteps) return (int) cycle;
+
+    const juce::int64 cap = (juce::int64) kMaxExportSteps * N;
+    juce::int64 cycle = (juce::int64) al * N;
+    for (const auto& lane : act.drum.lanes)
+    {
+        const auto r = laneRate (lane);
+        const juce::int64 l = (juce::int64) laneLength (act, lane) * r.den * (N / r.num);
+        cycle = cycle / gcd64 (cycle, l) * l;
+        if (cycle > cap) break;
+    }
+    if (cycle <= cap) return (int) (cycle / N);
     // Too long to export whole: as many complete Act passes as fit.
     return juce::jmax (al, (kMaxExportSteps / al) * al);
 }
@@ -344,6 +397,7 @@ juce::MidiFile exportAct (const Project& p, int actIndex, double bpm)
     const int len = polymeterCycleSteps (act);
     for (int raw = 0; raw < len; ++raw)
         renderOneStep (act, raw, (double) raw * stepPpq, {}, rs);
+    renderRateLanes (act, 0.0, 0.0, (double) len * stepPpq, {}, rs);
     return finalise (rs, bpm, act.name);
 }
 

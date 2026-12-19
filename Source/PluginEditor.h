@@ -11,6 +11,7 @@
 #include "UI/SettingsPanel.h"
 #include "UI/LfoPanel.h"
 #include "UI/GlyphButton.h"
+#include "UI/VariationBar.h"
 
 class GridTheoryEditor : public juce::AudioProcessorEditor,
                          private juce::Timer,
@@ -99,6 +100,36 @@ private:
     juce::TextButton muteButton   { "Mute" };
     juce::TextButton freezeButton { "Freeze" };
 
+    // FILL: tap to latch, hold for a momentary fill (released = off). Drives
+    // the host "fill" parameter, which FILL / !FILL trig conditions read.
+    // Not a ButtonAttachment because a plain toggle cannot do hold-to-fill;
+    // the toggle state is synced from the parameter in the 60Hz timer.
+    struct FillButton : public juce::TextButton
+    {
+        FillButton() : juce::TextButton ("Fill") {}
+        std::function<void (bool)> setFill;
+        std::function<bool()>      isFillOn;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            downMs       = juce::Time::getMillisecondCounter();
+            wasOnAtDown  = isFillOn && isFillOn();
+            if (setFill) setFill (true);
+            juce::TextButton::mouseDown (e);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            const bool held = juce::Time::getMillisecondCounter() - downMs > 250;
+            // Hold = momentary (off on release). Tap = toggle the latch.
+            if (setFill) setFill (held ? false : ! wasOnAtDown);
+            juce::TextButton::mouseUp (e);
+        }
+    private:
+        juce::uint32 downMs = 0;
+        bool wasOnAtDown = false;
+    };
+    FillButton fillButton;
+    juce::RangedAudioParameter* fillParam = nullptr;
+
     juce::TextButton toolsButton  { "Settings" };
 
     // MIDI export chip — CLICK for a scope menu (Act / Block / Song, Save
@@ -151,6 +182,43 @@ private:
     // modal (2026-07-30). Hidden by default; the rail's MOD button swaps it in
     // over the Act grid, leaving the Block and Song strips visible below.
     LfoPanel         lfoPanel { processor };
+
+    // ---- GEN variations: keep / revert / browse -------------------------
+    // Mutate, Evolve, Humanize and Randomise record every version they make
+    // in this run, so the user can step back and forth, roll again, keep one
+    // or revert to the original. versions[0] is the pattern before the first
+    // variation. The run ends (bar hides) on Keep, Revert, an Act or mode
+    // change, or ANY other edit to the Act's steps, detected by comparing a
+    // signature of the live steps with the one we last put in place.
+    using StepsBank = std::array<gridtheory::GridStep, 64>;
+    struct VariationRun
+    {
+        bool                              active = false;
+        int                               actIdx = -1;
+        gridtheory::Mode                  mode   = gridtheory::Mode::Poly;
+        juce::String                      label;
+        std::function<void (gridtheory::Act&)> fn;   // what "Again" re-runs
+        std::vector<StepsBank>            versions;
+        int                               index  = 0;
+        juce::uint64                      signature = 0;
+    };
+    static constexpr int kMaxVariations = 12;      // versions kept, incl. original
+    VariationRun          variation;
+    gridtheory::VariationBar variationBar;
+    int                   variationCheckTick = 0;
+
+    // Shared body of every GEN item: guards, undo snapshot, copy-out /
+    // transform-unlocked / swap-in. Fills before/after when asked. Returns
+    // false (and changes nothing) if a guard bailed.
+    bool transformAct (int actIdx, const std::function<void (gridtheory::Act&)>& fn,
+                       StepsBank* before, StepsBank* after);
+    void applyVariation (int actIdx, const juce::String& label,
+                         std::function<void (gridtheory::Act&)> fn);
+    void showVariationVersion (int index);
+    void endVariation();
+    void refreshVariationBar();
+    void checkVariationStillValid();
+    static juce::uint64 stepsSignature (const StepsBank& steps);
 
     // Pitched-mode controls:
     //   scroll*  — change the visible octave range (display only)

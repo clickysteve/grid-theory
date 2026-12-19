@@ -31,8 +31,8 @@ void showBlockCellMenu (juce::Component* parent,
                         std::function<void()> onChange,
                         juce::Rectangle<int> anchorScreenArea = {});
 
-// Adds the shared "Trig condition" submenu (None / Ratio / Probability % /
-// PREV / !PREV / ONCE) to any cell menu. Used by Act steps, Block cells,
+// Adds the shared "Trig condition" submenu (None / Ratio / Chance / PRE /
+// !PRE / ONCE / 1ST / !1ST / FILL / !FILL) to any cell menu. Used by Act steps, Block cells,
 // and Song cells so all three layers offer identical trig grammar.
 void addTrigConditionSubmenu (juce::PopupMenu& parent,
                               TrigCondition* target,
@@ -49,8 +49,8 @@ void addTrigConditionItems (juce::PopupMenu& menu,
                             std::function<void (TrigCondition)> apply);
 
 // Short label for a trig condition as drawn on the grid ("1:4", "50%",
-// "PRE", "!PRE", "ONCE"). `compact` gives a narrower form for thin columns
-// ("50", "P", "!P", "1st").
+// "PRE", "!PRE", "ONCE", "1ST", "!1ST", "FILL", "!FILL"). `compact` gives a
+// narrower form for thin columns ("50", "P", "!P", "x1", "1st", "!1", "F").
 // Empty for TrigConditionType::None.
 juce::String trigConditionLabel (const TrigCondition& tc, bool compact);
 

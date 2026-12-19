@@ -315,6 +315,55 @@ int main()
                "polymeter: 16x15x13 cycle capped to whole Act passes");
     }
 
+    // --- 13. Per-lane rate: export walks each lane on its own clock ---------
+    // 16-step Act. Hat at x1/2 with gate 0.5: its lane step is two 1/16s, so
+    // the note is one 1/16 long and its 16 lane steps take two Act passes.
+    // Cycle = LCM(16, 16 * 2) = 32 Act steps: 2 kicks, 1 hat.
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Drum;
+        act.length = 16;
+        act.seqRateDivision = 16;
+        act.drum.lanes.clear();
+        DrumLane kick; kick.midiNote = 36;
+        DrumLane hat;  hat.midiNote  = 42; hat.rateNum = 1; hat.rateDen = 2;
+        act.drum.lanes.push_back (kick);
+        act.drum.lanes.push_back (hat);
+        act.steps[0].notes.push_back (note (36));
+        act.steps[0].notes.push_back (note (42));
+        act.steps[4].notes.push_back (note (42));
+
+        CHECK (polymeterCycleSteps (act) == 32, "rate x1/2: cycle 32 (got "
+               + juce::String (polymeterCycleSteps (act)) + ")");
+        auto evs = events (exportAct (p, 0, 120.0));
+        auto on  = ons (evs);
+        int kicks = 0;
+        std::vector<double> hatOn, hatOff;
+        for (const auto& e : evs)
+        {
+            if (e.on && e.pitch == 36) ++kicks;
+            if (e.pitch == 42) (e.on ? hatOn : hatOff).push_back (e.tick);
+        }
+        CHECK (kicks == 2, "rate x1/2: 2 kicks (got " + juce::String (kicks) + ")");
+        CHECK (hatOn.size() == 2 && near (hatOn[0], 0.0) && near (hatOn[1], 8 * S16),
+               "rate x1/2: hat lane step 4 lands on Act step 8");
+        CHECK (! hatOff.empty() && near (hatOff[0], S16),
+               "rate x1/2: gate 0.5 of a double-length step = one 1/16");
+
+        // x3/4 with length 5: period 5 * 4/3 = 20/3 Act steps; LCM with 16 = 80.
+        act.drum.lanes[1].rateNum = 3;
+        act.drum.lanes[1].rateDen = 4;
+        act.drum.lanes[1].length  = 5;
+        CHECK (polymeterCycleSteps (act) == 80, "rate x3/4 len 5: cycle 80 (got "
+               + juce::String (polymeterCycleSteps (act)) + ")");
+        int hats = 0;
+        for (const auto& e : ons (events (exportAct (p, 0, 120.0))))
+            if (e.pitch == 42) ++hats;
+        // 80 Act steps = 60 lane steps = 12 loops of 5; hits on lane steps 0 and 4.
+        CHECK (hats == 24, "rate x3/4 len 5: 24 hats (got " + juce::String (hats) + ")");
+    }
+
     if (failures == 0) { std::cout << "all midi export tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

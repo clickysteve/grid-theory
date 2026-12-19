@@ -284,6 +284,11 @@ namespace
             le->setAttribute ("soloed",     L.soloed);
             if (L.length > 0)   // polymeter; absent = follow the Act
                 le->setAttribute ("length", L.length);
+            if (L.rateNum != L.rateDen)   // per-lane rate; absent = 1/1
+            {
+                le->setAttribute ("rateNum", L.rateNum);
+                le->setAttribute ("rateDen", L.rateDen);
+            }
             drumXml->addChildElement (le);
         }
         xml->addChildElement (drumXml);
@@ -384,6 +389,8 @@ namespace
                 L.muted           = le->getBoolAttribute   ("muted",      false);
                 L.soloed          = le->getBoolAttribute   ("soloed",     false);
                 L.length          = juce::jlimit (0, 64, le->getIntAttribute ("length", 0));
+                L.rateNum         = juce::jlimit (1, 4, le->getIntAttribute ("rateNum", 1));
+                L.rateDen         = juce::jlimit (1, 4, le->getIntAttribute ("rateDen", 1));
                 act.drum.lanes.push_back (L);
             }
         }
@@ -727,6 +734,7 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     bool globalMute = parameters.getRawParameterValue ("globalMute")->load() > 0.5f;
     bool freeze = parameters.getRawParameterValue ("blockFreeze")->load() > 0.5f;
+    bool fill   = parameters.getRawParameterValue ("fill")->load() > 0.5f;
     {
         ScopedStateLock sl (stateLock);
         // Freeze the block that's PLAYING. In Song mode that's the
@@ -775,6 +783,7 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     {
         ScopedStateLock sl (stateLock);
         sequencer.setSongModeEnabled (project.songModeEnabled);
+        sequencer.setFillActive (fill);
         sequencer.setCurrentBlockIndex (currentBlockIndex);
         sequencer.processBlock (midiMessages,
                                 buffer.getNumSamples(),
@@ -1366,6 +1375,11 @@ GridTheoryProcessor::createParameterLayout()
         juce::ParameterID { "globalMute",  1 }, "Global Mute",  false));
     params.push_back (std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { "blockFreeze", 1 }, "Block Freeze", false));
+    // FILL: engages FILL trig conditions (and silences !FILL ones). Tap the
+    // FILL button to latch, hold it for a momentary fill; automatable, and
+    // any controller the host maps to it works too.
+    params.push_back (std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "fill",        1 }, "Fill",         false));
 
     return { params.begin(), params.end() };
 }

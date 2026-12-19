@@ -56,7 +56,9 @@ public:
     // Raw (pre-transport-mode) Act step counter from the sequencer. Drum Acts
     // with polymetric lanes map it through each lane's own length to draw a
     // playhead per lane; repaints only the lane cells that moved.
-    void setPlayheadRaw (int raw);
+    // actStepPos is the continuous Act position (Sequencer::getActStepPos):
+    // lanes at their own rate derive their lane step from it.
+    void setPlayheadRaw (int raw, double actStepPos = -1.0);
     // Fractional progress (0..1) through the current step + transport state.
     // Drives the smooth sweep line inside the playhead column.
     void setPlayheadPhase (float phase01, bool transportPlaying)
@@ -153,6 +155,18 @@ private:
     // actually removed something. Takes the undo snapshot on first success.
     bool eraseAt (int col, int row);
 
+    // ---- Drum lane end-bar drag (polymeter loop length) ----
+    // Grab the end of a drum lane (the boundary after its last step) and drag
+    // it left/right to set DrumLane::length. Dragging back to the Act length
+    // stores 0 (follow the Act). One undo snapshot per gesture, taken lazily.
+    int  laneDragIdx         = -1;     // lane being resized, -1 when idle
+    bool laneDragDidSnapshot = false;
+    int  laneHandleHover     = -1;     // lane whose end handle is under the pointer
+    // Lane index whose end handle sits under p (within a few px), or -1.
+    int  laneEndHandleAt (juce::Point<int> p) const;
+    // Lane length (1..Act length) a handle dropped at x would set.
+    int  laneLengthForX (int x) const;
+
     // Drag state
     int dragStep  = -1;
     int dragNoteIdx = -1;
@@ -195,6 +209,7 @@ private:
     juce::Rectangle<int> conditionStripArea() const;
     void showConditionMenu (int absStep, juce::Point<int> screenPos);
     void showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx);
+    void showLaneRateMenu   (juce::PopupMenu& parent, int laneIdx);
     juce::Rectangle<int> cellBounds (int col, int row) const;
     // Rect the playhead column + sweep glow occupy right now (for repaints).
     juce::Rectangle<int> playheadRegion() const;
