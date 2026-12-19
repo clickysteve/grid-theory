@@ -115,6 +115,9 @@ private:
     // on MIDI-slave clock-quantised ppq and on downward tempo ramps).
     double lastBlockStartPpq  = -1.0;
     bool   wasPlayingLastBlock = false;
+    // The previous buffer straddled the host cycle end and was wrapped
+    // internally; lastPpqPosition is then the post-wrap position.
+    bool   lastBlockWrappedLoop = false;
     bool   songModeEnabled    = false;
     bool   fillActive         = false;
 
@@ -269,6 +272,13 @@ private:
     // derived inside from (basePpq - blockAnchorPpq) so song-driven switches
     // restart the new Block at its first cell.
     void onBlockCellAdvance (double basePpq, int sampleOffset, juce::MidiBuffer& midi);
+    // One contiguous stretch of processBlock's timeline (see Sequencer.cpp).
+    void renderWindow (double windowStart, double windowEnd, double ppqPosition,
+                       double bpm, int numSamples, bool globalMute,
+                       juce::MidiBuffer& outputMidi, juce::MidiBuffer* externalOnlyMidi);
+    // reset() minus the sample clock and scheduled note-offs: used when a
+    // host cycle wraps, so sounding notes end naturally.
+    void resetPlayState();
     // rawStep is the pre-transport-mode counter; each lane group maps it
     // through its own length. laneMask limits which lanes may fire (one
     // boundary per lane group when the Act is polymetric).

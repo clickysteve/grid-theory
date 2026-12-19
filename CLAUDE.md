@@ -320,6 +320,20 @@ mid-play rate change), MidiExportTests 13 (rate export + rational LCM).
 **Next:** check in Logic: drag a lane end, try a x3/4 hat against a
 straight kick, play a FILL with the Fill button, run Mutate a few times
 and Revert.
+Cycle-wrap fix (2026-12-19, v0.5.1): Logic does NOT split buffers at the
+cycle end, so a buffer straddles it and the next one reports the wrapped
+ppq. That was detected as a REWIND: all-notes-off (CC123 on 16 channels),
+`pendingNoteOffs` dropped, full reset, chopping the downbeat note started at
+the loop point to ~1 buffer on every pass (Steve: "it jumps at the end of
+the loop"). Now the host loop points are read (`getIsLooping` /
+`getLoopPoints`); a buffer crossing the cycle end is rendered in two
+`renderWindow` stretches (the old walk body, now a member) with
+`resetPlayState()` between them (reset() minus the sample clock and the
+scheduled note-offs) and a shifted sample origin for the second stretch;
+`lastBlockWrappedLoop` makes the next buffer a continuation. A host that
+DOES split at the cycle end gets the same soft restart (`loopWrapAtEdge`).
+Real rewinds/relocates keep the hard flush. Test 20 in SequencerSongTests
+(both host shapes; fails on the old engine).
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

@@ -132,6 +132,67 @@ namespace
         }
     }
 
+    // A host that cycles [loopStart, loopEnd) like Logic's yellow bar.
+    // splitAtLoopEnd = the host cuts its buffer exactly at the cycle end;
+    // otherwise a buffer straddles it and the NEXT buffer reports the
+    // wrapped position (what Logic actually does).
+    struct LoopPlayHead : public juce::AudioPlayHead
+    {
+        double ppq = 0.0, loopStart = 0.0, loopEnd = 4.0;
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo p;
+            p.setIsPlaying (true);
+            p.setPpqPosition (ppq);
+            p.setBpm (120.0);
+            p.setIsLooping (true);
+            p.setLoopPoints (LoopPoints { loopStart, loopEnd });
+            return p;
+        }
+    };
+
+    struct TimedNote { juce::int64 on, off; };
+
+    // Runs the sequencer under a cycling host for `totalSamples` and returns,
+    // per pitch, every note with its absolute on/off sample (off = -1 while
+    // still sounding at the end).
+    std::map<int, std::vector<TimedNote>> runCycling (Project& project, double loopStart,
+                                                      double loopEnd, bool splitAtLoopEnd,
+                                                      juce::int64 totalSamples)
+    {
+        Sequencer seq { project };
+        seq.prepareToPlay (44100.0);
+        LoopPlayHead ph;
+        ph.ppq = loopStart; ph.loopStart = loopStart; ph.loopEnd = loopEnd;
+        const double spq = 44100.0 * 60.0 / 120.0;
+        std::map<int, std::vector<TimedNote>> notes;
+        juce::MidiBuffer out, in;
+        juce::int64 t = 0;
+        while (t < totalSamples)
+        {
+            int n = 512;
+            if (splitAtLoopEnd && ph.ppq + n / spq > loopEnd)
+                n = juce::jmax (1, (int) std::llround ((loopEnd - ph.ppq) * spq));
+            out.clear();
+            seq.processBlock (out, n, &ph, 0.0, false, in, nullptr);
+            for (const auto meta : out)
+            {
+                const auto& m = meta.getMessage();
+                const juce::int64 at = t + meta.samplePosition;
+                if (m.isNoteOn())
+                    notes[m.getNoteNumber()].push_back ({ at, -1 });
+                else if (m.isNoteOff())
+                    for (auto& tn : notes[m.getNoteNumber()])
+                        if (tn.off < 0) { tn.off = at; break; }
+            }
+            t += n;
+            ph.ppq += n / spq;
+            if (ph.ppq >= loopEnd - 1.0e-9)
+                ph.ppq = loopStart + (ph.ppq - loopEnd);
+        }
+        return notes;
+    }
+
     // A block whose cells advance once per quarter note, N cells long.
     void setupQuarterBlock (Block& b, int length, int stampAct)
     {
@@ -556,6 +617,50 @@ int main()
         auto c2 = h.noteOnsByPitchTo (7.9);
         CHECK (c1[42] == 1 && c2[42] == 2, "rate: switching to x2 mid-play doubles the hat");
         CHECK (c1[36] == 1 && c2[36] == 1, "rate: kick unaffected by the hat's rate");
+    }
+
+    // --- 20. Host cycle wrap is seamless ------------------------------------
+    // Logic cycling bar 2 (ppq 4..8) over a 16-step Poly Act. Step 0 holds a
+    // 4-step note (11025 samples at gate 0.5), step 15 a 2-step note that
+    // rings across the loop point (11025 samples at gate 1.0). Regression:
+    // a cycle wrap was treated as a rewind, which sent all-notes-off and
+    // dropped scheduled note-offs, chopping the downbeat note to about one
+    // buffer and cutting the step-15 note at the loop point, every pass.
+    for (bool split : { false, true })
+    {
+        Project project;
+        project.songModeEnabled = false;
+        project.blockSequencerEnabled = false;
+        auto& a = project.acts[0];
+        a.mode = Mode::Poly;
+        a.length = 16;
+        a.seqRateDivision = 16;
+        Note down; down.pitch = 60; down.lengthSteps = 4; down.gate = 0.5f;
+        Note tail; tail.pitch = 64; tail.lengthSteps = 2; tail.gate = 1.0f;
+        a.steps[0].notes.push_back (down);
+        a.steps[15].notes.push_back (tail);
+
+        const juce::int64 pass = 4 * 22050;      // one cycle = 4 quarters
+        auto notes = runCycling (project, 4.0, 8.0, split, 3 * pass - 2000);
+        const std::string tag = split ? " (host splits at loop end)" : " (wrap mid-buffer)";
+
+        const auto& d = notes[60];
+        CHECK (d.size() == 3, "cycle: downbeat plays every pass" + tag
+                              + " (got " + std::to_string (d.size()) + ")");
+        bool downOk = true, spacingOk = true;
+        for (size_t i = 0; i < d.size(); ++i)
+        {
+            if (d[i].off < 0 || std::abs ((d[i].off - d[i].on) - 11025) > 2) downOk = false;
+            if (i > 0 && std::abs ((d[i].on - d[i - 1].on) - pass) > 2) spacingOk = false;
+        }
+        CHECK (downOk,    "cycle: downbeat note keeps its full length" + tag);
+        CHECK (spacingOk, "cycle: downbeats exactly one cycle apart" + tag);
+
+        const auto& t2 = notes[64];
+        bool tailOk = t2.size() >= 2;
+        for (const auto& tn : t2)
+            if (tn.off >= 0 && std::abs ((tn.off - tn.on) - 11025) > 2) tailOk = false;
+        CHECK (tailOk, "cycle: a note ringing across the loop point ends naturally" + tag);
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

@@ -37,7 +37,26 @@ void Sequencer::reset()
     lastPpqPosition = -1.0;
     lastBlockStartPpq = -1.0;
     wasPlayingLastBlock = false;
+    lastBlockWrappedLoop = false;
 
+    resetPlayState();
+
+    currentSamplePosition = 0;
+    internalPpq = 0.0;
+    midiSlaveClocks = 0;
+    midiSlavePlaying = false;
+    midiSlaveLastClockMs = 0.0;
+    midiSlaveLastPpq = 0.0;
+    wasPlayingAnySource = false;
+    pendingNoteOffs.clear();
+}
+
+// The musical half of reset(): positions, anchors, trig history, LFO phase,
+// Song entry. It deliberately leaves the sample clock and the scheduled
+// note-offs alone, which is what lets a host cycle wrap restart the pattern
+// without cutting notes that are already sounding (see processBlock).
+void Sequencer::resetPlayState()
+{
     // When SEQ is OFF the user expects the currently-focused Act to keep
     // playing across host loop rewinds — without this, Logic looping back
     // to bar 1 calls reset() and we'd snap activeActIndex back to 0 (Act
@@ -55,7 +74,6 @@ void Sequencer::reset()
     songRawAdvance       = 0;
     songCellCellsElapsed = 0;
     songCellBarsElapsed  = 0.0;
-    currentSamplePosition = 0;
     blockAnchorPpq = 0.0;
     actAnchorPpq   = 0.0;
 
@@ -65,12 +83,6 @@ void Sequencer::reset()
     lastArpIdx = 0;
     silentCell = false;
     lastMonoPitch.fill (-1);
-    internalPpq = 0.0;
-    midiSlaveClocks = 0;
-    midiSlavePlaying = false;
-    midiSlaveLastClockMs = 0.0;
-    midiSlaveLastPpq = 0.0;
-    wasPlayingAnySource = false;
     for (auto& row : onceFiredSession) row.fill (false);
     blockCellPrevFired.fill (false);
     blockCellOnceFired.fill (false);
@@ -90,8 +102,6 @@ void Sequencer::reset()
     if (project.songModeEnabled)
         enterSongCell (0, 0.0, false);
     songModeWasOn = project.songModeEnabled;
-
-    pendingNoteOffs.clear();
 }
 
 void Sequencer::enterSongCell (int rawCounter, double anchorPpq, bool alignToGrid)
@@ -296,6 +306,8 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
     double ppqPosition = 0.0;
     double bpm         = 120.0;
     bool   isPlaying   = false;
+    bool   hostLooping = false;          // host cycle (Logic's yellow bar) on
+    double hostLoopStart = 0.0, hostLoopEnd = 0.0;
     auto   clockSrc    = project.clockSource;
 
     if (clockSrc == Project::ClockSource::HostSync)
@@ -308,6 +320,14 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
         const auto& pos = *posOpt;
         isPlaying   = pos.getIsPlaying();
         ppqPosition = pos.getPpqPosition().orFallback (0.0);
+        if (pos.getIsLooping())
+            if (auto lp = pos.getLoopPoints())
+                if (lp->ppqEnd - lp->ppqStart > 1.0e-3)
+                {
+                    hostLooping   = true;
+                    hostLoopStart = lp->ppqStart;
+                    hostLoopEnd   = lp->ppqEnd;
+                }
         bpm         = pos.getBpm().orFallback (hostBPMFallback > 0 ? hostBPMFallback : 120.0);
     }
     else if (clockSrc == Project::ClockSource::Internal)
@@ -374,8 +394,32 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
     // comparing against the previous window END misfires when ppq is coarser
     // than the buffer (MIDI-slave clock-quantised positions freeze between
     // 0xF8s) or when the host tempo ramps down sharply.
+    //
+    // A host CYCLE wrap is not a rewind. Two shapes, both seamless:
+    //  - the previous buffer straddled the cycle end and we already wrapped
+    //    inside it (lastBlockWrappedLoop), so this buffer simply continues
+    //    from where that one left off;
+    //  - the host split its buffers exactly at the cycle end, so this buffer
+    //    starts at the cycle start: restart the pattern now, but softly.
+    // Either way nothing is flushed: the old path sent all-notes-off and
+    // dropped every scheduled note-off, which chopped the downbeat note that
+    // had just started at the loop point (and anything else sounding) on
+    // every single pass of the cycle.
+    constexpr double kWrapTol = 0.1;   // ppq slack between our estimate and the host
+    const bool loopWrapContinuing = hostLooping && wasPlayingLastBlock
+                                 && lastBlockWrappedLoop && lastPpqPosition >= 0.0
+                                 && std::abs (ppqPosition - lastPpqPosition) < kWrapTol;
+    const bool loopWrapAtEdge = hostLooping && wasPlayingLastBlock && ! loopWrapContinuing
+                             && lastPpqPosition >= 0.0
+                             && std::abs (lastPpqPosition - hostLoopEnd) < kWrapTol
+                             && std::abs (ppqPosition - hostLoopStart) < kWrapTol;
+    lastBlockWrappedLoop = false;
+
     bool rewoundOrRestarted = (! wasPlayingLastBlock)
-                           || (ppqPosition < lastBlockStartPpq - 0.01);
+                           || (! loopWrapContinuing && ! loopWrapAtEdge
+                               && ppqPosition < lastBlockStartPpq - 0.01);
+    if (loopWrapAtEdge)
+        resetPlayState();
     if (rewoundOrRestarted)
     {
         // Flush anything still sounding BEFORE reset() throws its scheduled
@@ -427,13 +471,56 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
     // advanced less than the previous estimate.
     double windowStart = ppqPosition;
     double windowEnd   = ppqPosition + ((double) numSamples / samplesPerQuarter);
-    if (! rewoundOrRestarted && lastPpqPosition >= 0.0
+    if (! rewoundOrRestarted && ! loopWrapAtEdge && lastPpqPosition >= 0.0
         && std::abs (ppqPosition - lastPpqPosition) < 1.0)
     {
         windowStart = lastPpqPosition;
         windowEnd   = juce::jmax (windowStart, windowEnd);
     }
 
+    // Host cycle wrapping INSIDE this buffer (Logic does not split buffers
+    // at the cycle end): render up to the cycle end, restart the pattern
+    // softly, then render the remainder from the cycle start, with sample
+    // offsets continuing where the first part stopped.
+    if (hostLooping && windowStart < hostLoopEnd - 1.0e-9 && windowEnd > hostLoopEnd + 1.0e-9)
+    {
+        const double overflow = juce::jmin (windowEnd - hostLoopEnd,
+                                            hostLoopEnd - hostLoopStart);
+        renderWindow (windowStart, hostLoopEnd, ppqPosition, bpm,
+                      numSamples, globalMute, outputMidi, externalOnlyMidi);
+        resetPlayState();
+        const double origin2 = hostLoopStart - (hostLoopEnd - ppqPosition);
+        windowEnd = hostLoopStart + overflow;
+        renderWindow (hostLoopStart, windowEnd, origin2, bpm,
+                      numSamples, globalMute, outputMidi, externalOnlyMidi);
+        lastBlockWrappedLoop = true;
+    }
+    else
+    {
+        renderWindow (windowStart, windowEnd, ppqPosition, bpm,
+                      numSamples, globalMute, outputMidi, externalOnlyMidi);
+    }
+
+    // Transport edge: emit MIDI Start when we first report "playing".
+    if (externalOnlyMidi != nullptr && ! wasPlayingLastBlock)
+        externalOnlyMidi->addEvent (juce::MidiMessage::midiStart(), 0);
+
+    emitScheduledNoteOffs (numSamples, outputMidi);
+
+    wasPlayingLastBlock = true;
+    lastPpqPosition = windowEnd;
+    currentSamplePosition += numSamples;
+}
+
+// Boundary walk + execution + LFO advance + UI publish + MIDI clock for ONE
+// contiguous stretch of the timeline [windowStart, windowEnd). Sample offsets
+// are (ppq - ppqPosition) * samplesPerQuarter, so a stretch rendered after a
+// host cycle wrap passes a shifted origin to keep its events in order after
+// the first stretch's.
+void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPosition,
+                              double bpm, int numSamples, bool globalMute,
+                              juce::MidiBuffer& outputMidi, juce::MidiBuffer* externalOnlyMidi)
+{
     // Which Block is active? In Song mode, the Song layer owns it. Otherwise use user-selected.
     int blockIdxNow = songModeEnabled ? activeBlockIndex.load() : currentBlockIndex;
     auto& block = project.blocks[blockIdxNow];
@@ -635,16 +722,7 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
             externalOnlyMidi->addEvent (juce::MidiMessage::midiClock(), off);
             next += kClockPpq;
         }
-        // Transport edge: emit Start when we first report "playing".
-        if (! wasPlayingLastBlock)
-            externalOnlyMidi->addEvent (juce::MidiMessage::midiStart(), 0);
     }
-
-    emitScheduledNoteOffs (numSamples, outputMidi);
-
-    wasPlayingLastBlock = true;
-    lastPpqPosition = windowEnd;
-    currentSamplePosition += numSamples;
 }
 
 void Sequencer::onBlockCellAdvance (double basePpq, int sampleOffset, juce::MidiBuffer& midi)
