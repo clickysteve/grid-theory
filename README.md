@@ -87,7 +87,8 @@ Mode is set per plugin instance and determines what the grid represents:
 Interaction patterns are consistent across Act, Block, and Song panels:
 
 - **Click** to place or toggle a step.
-- **Shift-click** to enter p-lock edit mode on a step.
+- **Shift-click** a note to show it in the Inspector (see below) without
+  changing anything.
 - **Right-click** for context menu (trig conditions, ratchet count, etc).
 - **Drag-select** (Cmd+drag) across step columns for range operations —
   right-click inside the selection for copy / cut / paste / nudge / reverse
@@ -95,6 +96,58 @@ Interaction patterns are consistent across Act, Block, and Song panels:
 - **Click-and-drag on a placed note**: vertical drag adjusts velocity,
   horizontal drag adjusts gate length. Grabbing the right edge of a note and
   dragging extends its length across multiple steps.
+
+### Start from...
+
+An empty Act shows a card over the grid: **Beat**, **Bassline**, **Chords**
+or **Melody**. Each one picks the mode, writes a first pattern with the
+generator and opens the GEN panel so you can steer it. A bassline or melody
+follows the song's chord track (or the first Poly Act with chords) and takes
+its length, so the two loop together. Starting from Chords also makes that
+Act the chord track if there is none yet. Clicking the grid anywhere else
+still draws notes as usual.
+
+### Inspector
+
+**Inspect** on the left rail docks a column beside the grid showing one note
+and its step, every setting editable: pitch up or down (Shift for an
+octave), velocity, length, gate, chance, slide (Mono), delete, and for the
+step its ratchet, nudge, condition and mute. Placing a note, grabbing its
+edge or right-clicking it shows it there; **Shift-click** shows a note
+without changing it (a plain click on a note removes it). Each slider drag
+is one undo step.
+
+### CC lanes
+
+The **CC** chip opens a strip under the grid where you draw a controller
+value per step: drag to paint (a fast stroke ramps between points),
+right-click or Alt-drag to clear. Click the lane label for the menu: four
+lanes per Act, the controller for each (common ones by name, or any CC
+number) and clear. A lane you draw in before choosing takes cutoff,
+resonance, mod wheel or expression. Values go out on the Act's channel when
+the step plays, only when they change, and are included in the MIDI
+drag-export. Lanes belong to the Act, so they survive a mode switch.
+
+### Recording
+
+**Rec** in the top bar records from your MIDI keyboard (the Arp input
+channel setting filters it). While the transport runs, each note lands on
+the nearest step of the Act that is playing, overdubbed, with the length you
+held it for. While stopped it is step input: each note or chord fills the
+red cursor column and the cursor moves on when you let go (it starts at the
+note you last inspected). Mono replaces the step, Drum keeps notes that
+match a lane. One undo step per take. While armed, what you play is passed
+through so you can hear it.
+
+### Chord track
+
+Pick one Poly Act as the song's chord track with the **Follow** chip (or let
+the start card do it). Mono, Poly and Arp Acts can then follow it as they
+play: **Transpose in key** moves a riff by each chord's root, counted in the
+Act's scale, so it stays in key; **Snap to chord tones** pulls each note to
+the nearest note of the chord. The notes you wrote stay as they are. The
+progression runs against the song's timeline, so it carries on across Act
+and Block switches, and a gap in the track holds the last chord.
 
 ### Step conditions
 
@@ -178,6 +231,12 @@ sits, and **Smooth** keeps it moving by step instead of leaping. Pick a Poly
 Act under **Chords** and the melody lands chord tones on the beats, or, in
 **Bass**, plays roots, fifths and octaves that follow the chords.
 
+**Chords (Poly)** writes a four-chord progression in the Act's key (one
+chord per quarter of the Act), stacked in thirds, with **Smooth** choosing
+inversions that move as little as possible and **Density** setting the
+rhythm from held chords to stabs and pushes. **Next** picks the next
+progression.
+
 **Beat (Drum)** writes a groove in a style (House, Techno, Electro, Funk,
 Hip-hop, Boom bap, Garage, D&B, Jungle, Half-time, Broken): backbeat first,
 kicks picked for the amount of **Syncopation** you ask for, hats with
@@ -232,12 +291,11 @@ mod wheel or filter cutoff simultaneously.
 
 - **Note out** — each Act has its own MIDI channel, so different Acts can
   drive different synths.
-- **CC out** — from LFOs configured with a CC destination, or from p-locks
-  targeting CC parameters.
-- **Note in** — live recording into the grid (record-armed + transport
-  running, with configurable snap quantisation). In Arp mode, Note In is the
-  held-chord source. Audition pass-through lets incoming notes drive the
-  preview path without being captured.
+- **CC out**: from LFOs configured with a CC destination, from CC lanes,
+  or from p-locks targeting CC parameters.
+- **Note in**: recording into the grid with **Rec** (overdub while
+  playing, step input while stopped; see Recording). In Arp mode, Note In
+  is the held-chord source.
 - **CC in** — MIDI Learn: right-click any knob/parameter → "MIDI Learn" →
   move your hardware controller.
 - **Program Change in** — switches Acts (PC 0–15 → Act A–P).

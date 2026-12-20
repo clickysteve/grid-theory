@@ -388,6 +388,56 @@ starts a run; DICE / NEXT add a version via `applyVariation`, whose
 knobs) and an `again` override (Again = Dice). `scrollToShowNotes` brings
 a generated line into view. Tests: `Tests/GeneratorTests.cpp` (new CI
 target GeneratorTests).
+Start / Inspector / CC / Rec / chord track batch (2026-12-20, v0.8.0):
+**CHORDS role**: `generateChords` (Poly): 4-chord diatonic progression
+(major/minor tables), stacked thirds, voice leading over inversions when
+smooth > 0.3, rhythm from density. `chordMapFromAct(src, targetRate)` maps
+by TIME across Acts of different rates. Chord roots come from
+`chordRootOf` (ChordTrack.h): the pc the most chord tones stack on, so
+inversions do not put the bass on the wrong note (the old code took the
+lowest note: Em/B gave a B bass). **START CARD** (`UI/StartCard.h`): over an
+empty Act (checked at ~6 Hz + refreshModeButtons); Beat/Bassline/Chords/
+Melody = `startFrom` (mode, role, follow the chord track first, match the
+chord Act's length in time, Chords 16 -> 64 steps, first Chords Act becomes
+the chord track, then Dice). The old `hasInteracted` banner is gone.
+**INSPECTOR** (`UI/InspectorPanel.h`, rail **Inspect**, docked right of the
+grid, 190px): grid owns the focus (`ActGridComponent::Focus`, stored as
+step/index/pitch and re-resolved by pitch), set by placing, edge-grab,
+right-click and **Shift-click** (plain click on a note REMOVES it, so it
+cannot select). `applyInspectorEdit` uses `pushUndoSnapshotCoalesced`
+per field+note (one undo per drag) or a plain snapshot for discrete edits.
+White outline on the focused note while open. **CC LANES**: `Act::ccLanes`
+(4 x `CcLane`: cc -1 = unset, int16 values[64], -1 = none), Act-level (NOT
+in modeStash), serialised sparsely as `<CCLanes><CC lane cc values="s:v,..">`.
+Sequencer `emitCcLanes` from the UNITY-clock branch of `onActStepAdvance`,
+once per raw (`ccLastRaw`, polymetric Acts have several unity groups),
+change-only per lane, re-sent on Act switch (`ccLastAct`) and after
+`resetPlayState`. Export: `renderCcLanes` (straight-grid time). UI: a 60px
+strip inside the grid (`ccStripHeight`/`ccStripArea`, carved in
+`gridArea()` between the page tabs and the condition strip), CC chip in the
+Act row, label click = lane/controller menu. **REC**: top-bar Rec arms
+`Sequencer::recordArmed`; processBlock captures note events into
+`recPending` (fixed array), then pushes `RecordEvent`s through a
+`juce::AbstractFifo` (512): live with the Act step position of each event's
+own sample at the publish point, or as step input from the stop branch /
+next block. Armed input is echoed to the output (not in Arp). The EDITOR
+writes notes in `drainRecording` (60 Hz): live = nearest step, overdub,
+note-off sets lengthSteps; stopped = step input at `stepRecCursor` (red
+column, `setRecordCursor`), advancing when all keys are released; one undo
+snapshot per take (take restarts when the playing flag flips). If the editor
+is closed, events are dropped when the FIFO fills. **CHORD TRACK**
+(`Source/ChordTrack.h`, shared by Sequencer + export, allocation-free):
+`Project::chordTrackAct` (Poly Act) + `Act::chordFollow` (0 off, 1
+transpose in key = shift by the root's scale degree, 2 snap to chord
+tones). Read at `fireBoundaryPpq` (host ppq of the boundary, unswung), so
+the progression runs on the host timeline across Act/Block switches; a gap
+holds the last chord. Act drag of a following Act exports the LCM of the
+Act and track durations. UI: Follow chip (hidden in Drum). Tests:
+GeneratorTests (chords, inversion roots, chord track helpers),
+SequencerSongTests 24-26, MidiExportTests 14-15.
+**Next:** check in Logic: start an empty Act from each card button; Rec a
+riff while playing and step-record a few chords while stopped; draw a CC 74
+ramp into a synth; make A the chord track and set a Mono riff to Transpose.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
@@ -501,7 +551,7 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Sequencer layers:** Song > Block > Act
 - **Modes:** Mono / Poly / Drum / Arp / Chord
 - **Settings modal tabs:** Presets / MIDI / Clock / Display
-- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, MOD)
+- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Inspect, MOD)
 - **LFOs:** rail MOD button, not a Settings tab (moved out 2026-07-30)
 - **LFOs:** 4 per Act
 
