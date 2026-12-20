@@ -21,7 +21,30 @@ namespace
         // Arp walk state — mirrors the Sequencer's members.
         int arpFireCounter = 0;
         int lastArpIdx     = 0;
+        // CC lanes: last value per lane and the Act it came from, so the
+        // file holds the same change-only stream the engine sends.
+        const Act* ccAct = nullptr;
+        std::array<int, kNumCcLanes> ccLast {};
     };
+
+    // CC lane values for the Act step `raw` on the Act's own clock, at the
+    // step's straight-grid time (the engine sends them with the step's first
+    // note group, so a swung step's CC can sit a little later live).
+    void renderCcLanes (const Act& act, int raw, double atPpq, RenderState& rs)
+    {
+        if (rs.ccAct != &act) { rs.ccLast.fill (-1); rs.ccAct = &act; }
+        const int stepIdx = juce::jlimit (0, 63, applyTransportMode (raw, actLength (act), act.transportMode));
+        const int ch = juce::jlimit (1, 16, act.midiChannel);
+        for (int li = 0; li < kNumCcLanes; ++li)
+        {
+            const auto& L = act.ccLanes[(size_t) li];
+            const int v = L.values[(size_t) stepIdx];
+            if (L.cc < 0 || L.cc > 127 || v < 0 || v == rs.ccLast[(size_t) li]) continue;
+            rs.seq.addEvent (juce::MidiMessage::controllerEvent (ch, L.cc, juce::jlimit (0, 127, v)),
+                             atPpq * kTicksPerQuarter);
+            rs.ccLast[(size_t) li] = v;
+        }
+    }
 
     void addNote (RenderState& rs, int channel, int pitch, int vel127,
                   double onPpq, double durPpq)
@@ -62,6 +85,8 @@ namespace
                         const PLockResolved& outerLocks, RenderState& rs,
                         LaneClock clock = {})
     {
+        if (clock.isUnity())
+            renderCcLanes (act, raw, atPpq, rs);
         LaneStepGroup groups[kMaxDrumLanes + 1];
         const int nGroups = laneStepGroups (act, raw, groups, clock);
         for (int gi = 0; gi < nGroups; ++gi)

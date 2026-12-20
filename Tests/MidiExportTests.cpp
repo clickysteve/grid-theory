@@ -364,6 +364,35 @@ int main()
         CHECK (hats == 24, "rate x3/4 len 5: 24 hats (got " + juce::String (hats) + ")");
     }
 
+    // --- 14. CC lanes are exported, change-only, at their steps ------------
+    {
+        Project p;
+        auto& act = p.acts[0];
+        act.mode = Mode::Poly;
+        act.length = 16;
+        act.seqRateDivision = 16;
+        act.midiChannel = 2;
+        { Note n; n.pitch = 60; act.steps[0].notes.push_back (n); }
+        act.ccLanes[0].cc = 74;
+        act.ccLanes[0].values[0] = 20;
+        act.ccLanes[0].values[4] = 20;    // unchanged: not repeated
+        act.ccLanes[0].values[8] = 100;
+        const auto mf = exportAct (p, 0, 120.0);
+        std::vector<std::pair<double, int>> ccs;
+        for (int t = 0; t < mf.getNumTracks(); ++t)
+            for (const auto* e : *mf.getTrack (t))
+                if (e->message.isController() && e->message.getControllerNumber() == 74
+                    && e->message.getChannel() == 2)
+                    ccs.push_back ({ e->message.getTimeStamp(), e->message.getControllerValue() });
+        CHECK (ccs.size() == 2, "cc export: two changes (got " + juce::String ((int) ccs.size()) + ")");
+        if (ccs.size() == 2)
+        {
+            CHECK (ccs[0].second == 20 && ccs[0].first == 0.0, "cc export: 20 at the start");
+            CHECK (ccs[1].second == 100 && std::abs (ccs[1].first - 2.0 * kTicksPerQuarter) < 1.0,
+                   "cc export: 100 at step 8 (beat 3)");
+        }
+    }
+
     if (failures == 0) { std::cout << "all midi export tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

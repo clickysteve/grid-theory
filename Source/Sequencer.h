@@ -232,6 +232,16 @@ private:
     // to the new one (assuming the synth's default +/- 2 semitone bend).
     std::array<int, 17> lastMonoPitch { {} };   // index 1..16 used; 0 unused
 
+    // CC lanes: what each lane last sent (value, controller, channel) and for
+    // which Act, so a step only emits on a change and an Act switch or a
+    // transport restart re-sends. ccLastRaw stops a polymetric Act with
+    // several unity groups on one step from sending twice.
+    int ccLastRaw = -1;
+    int ccLastAct = -1;
+    std::array<int, gridtheory::kNumCcLanes> ccLastSent {}, ccLastNum {}, ccLastCh {};
+    void emitCcLanes (const gridtheory::Act& act, int actIndex, int stepIdx,
+                      int sampleOffset, juce::MidiBuffer& midi);
+
     int64_t currentSamplePosition = 0;
 
     // Number of samples in the block currently being rendered. fireStep and

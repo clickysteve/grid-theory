@@ -81,6 +81,8 @@ void Sequencer::resetPlayState (bool keepTrigHistory)
     lastArpIdx = 0;
     silentCell = false;
     lastMonoPitch.fill (-1);
+    ccLastRaw = -1;
+    ccLastAct = -1;          // forces every CC lane to re-send on the first step
 
     if (! keepTrigHistory)
     {
@@ -894,6 +896,32 @@ void Sequencer::clearStepPlayCounts()
     for (auto& row : lanePlayCount) row.fill (0);
 }
 
+void Sequencer::emitCcLanes (const Act& act, int actIndex, int stepIdx,
+                             int sampleOffset, juce::MidiBuffer& midi)
+{
+    if (actIndex != ccLastAct)
+    {
+        ccLastSent.fill (-1);
+        ccLastAct = actIndex;
+    }
+    const int ch  = juce::jlimit (1, 16, act.midiChannel);
+    const int off = juce::jlimit (0, juce::jmax (0, currentBlockNumSamples - 1), sampleOffset);
+    for (int li = 0; li < kNumCcLanes; ++li)
+    {
+        const auto& L = act.ccLanes[(size_t) li];
+        if (L.cc < 0 || L.cc > 127) continue;
+        const int v = L.values[(size_t) juce::jlimit (0, 63, stepIdx)];
+        if (v < 0) continue;
+        if (L.cc != ccLastNum[(size_t) li] || ch != ccLastCh[(size_t) li])
+            ccLastSent[(size_t) li] = -1;   // a new controller still gets the value once
+        if (v == ccLastSent[(size_t) li]) continue;
+        midi.addEvent (juce::MidiMessage::controllerEvent (ch, L.cc, juce::jlimit (0, 127, v)), off);
+        ccLastSent[(size_t) li] = v;
+        ccLastNum [(size_t) li] = L.cc;
+        ccLastCh  [(size_t) li] = ch;
+    }
+}
+
 void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock clock,
                                   int sampleOffset, juce::MidiBuffer& midi)
 {
@@ -908,6 +936,13 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
         currentActStep = juce::jlimit (0, 63, applyTransportMode (rawStep, actLength (act),
                                                                   act.transportMode));
         currentActRaw  = juce::jmax (0, rawStep);
+
+        const int actIdx = activeActIndex.load();
+        if (rawStep != ccLastRaw || actIdx != ccLastAct)
+        {
+            ccLastRaw = rawStep;
+            emitCcLanes (act, actIdx, currentActStep.load(), sampleOffset, midi);
+        }
     }
 
     if (actIsPolymetric (act))

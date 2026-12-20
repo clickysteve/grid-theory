@@ -294,6 +294,7 @@ private:
     // Clear button — wipes all step.notes for the current Act. Lives at the
     // far right of the chip row.
     juce::TextButton clearBtn { "Clear" };
+    juce::TextButton ccBtn { "CC" };
 
     // Inline ARP bar — pattern / rate / octaves / latch, shown only when the
     // current Act is in Arp mode (replaces digging through the Arp... menu).

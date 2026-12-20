@@ -275,6 +275,15 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         stylise (*b, false);
         addAndMakeVisible (b);
     }
+    stylise (ccBtn, true);
+    addAndMakeVisible (ccBtn);
+    ccBtn.setTooltip ("CC lanes: draw a controller value per step under the grid "
+                      "(4 lanes per Act; click the lane label to pick the CC)");
+    ccBtn.onClick = [this] { actGrid.setCcStripVisible (ccBtn.getToggleState()); };
+    actGrid.onCcStripVisibilityChanged = [this]
+    {
+        ccBtn.setToggleState (actGrid.isCcStripVisible(), juce::dontSendNotification);
+    };
 
     songButton.setToggleable (true);
     songButton.setClickingTogglesState (true);
@@ -961,7 +970,7 @@ GridTheoryEditor::~GridTheoryEditor()
                      &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn,
                      &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
-                     &modeConfigBtn, &clearBtn, &arpLatchBtn, &chordAssistBtn,
+                     &modeConfigBtn, &clearBtn, &ccBtn, &arpLatchBtn, &chordAssistBtn,
                      &eraseBtn, &genBtn, &inspectBtn, &lfoBtn,
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
@@ -2997,6 +3006,8 @@ void GridTheoryEditor::layoutContent()
         transposeDnBtn .setBounds (modeRow.removeFromLeft (52));
         modeRow.removeFromLeft (4);
         transposeUpBtn .setBounds (modeRow.removeFromLeft (52));
+        modeRow.removeFromLeft (8);
+        ccBtn          .setBounds (modeRow.removeFromLeft (40));
     }
 
     // Mode strip below the chip row — inline ARP bar in Arp mode, inline

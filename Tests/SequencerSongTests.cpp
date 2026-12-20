@@ -766,6 +766,56 @@ int main()
         }
     }
 
+    // --- 24. CC lanes: values land on their steps, only on change ---------
+    // Step 0 = 10, step 4 = 10 (same value: not re-sent), step 8 = 90 on
+    // CC 74, channel 3. Two bars at 1/16 = two passes: the second pass
+    // starts at 10 again after 90, so it sends 10 and 90 again.
+    {
+        Harness h;
+        h.project.songModeEnabled = false;
+        h.seq.setSongModeEnabled (false);
+        h.project.blockSequencerEnabled = false;
+        auto& a = h.project.acts[0];
+        a.mode = Mode::Poly;
+        a.length = 16;
+        a.seqRateDivision = 16;
+        a.midiChannel = 3;
+        a.ccLanes[0].cc = 74;
+        a.ccLanes[0].values[0] = 10;
+        a.ccLanes[0].values[4] = 10;
+        a.ccLanes[0].values[8] = 90;
+        a.ccLanes[1].values[2] = 50;      // lane with no controller: silent
+        h.start();
+
+        const double spq = h.sampleRate * 60.0 / h.ph.bpm;
+        std::vector<std::pair<double, int>> ccs;   // (ppq, value)
+        while (h.ph.ppq < 8.0 - 1.0e-9)
+        {
+            h.out.clear();
+            h.seq.setSongModeEnabled (false);
+            h.seq.processBlock (h.out, h.blockSize, &h.ph, 0.0, false, h.in, nullptr);
+            for (const auto meta : h.out)
+            {
+                const auto& m = meta.getMessage();
+                if (m.isController() && m.getControllerNumber() < 120)   // skip the start-up all-notes-off
+                {
+                    CHECK (m.getChannel() == 3 && m.getControllerNumber() == 74, "cc lanes: channel 3, CC 74");
+                    const double at = h.ph.ppq + meta.samplePosition / spq;
+                    if (at < 8.0 - 1.0e-6)   // the last buffer overlaps pass 3's downbeat
+                        ccs.push_back ({ at, m.getControllerValue() });
+                }
+            }
+            h.ph.ppq += (double) h.blockSize / spq;
+        }
+        CHECK (ccs.size() == 4, "cc lanes: 4 changes over 2 passes (got " + std::to_string (ccs.size()) + ")");
+        if (ccs.size() == 4)
+        {
+            CHECK (ccs[0].second == 10 && std::abs (ccs[0].first - 0.0) < 0.01, "cc lanes: 10 at step 0");
+            CHECK (ccs[1].second == 90 && std::abs (ccs[1].first - 2.0) < 0.01, "cc lanes: 90 at step 8");
+            CHECK (ccs[2].second == 10 && std::abs (ccs[2].first - 4.0) < 0.01, "cc lanes: 10 again on pass 2");
+        }
+    }
+
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

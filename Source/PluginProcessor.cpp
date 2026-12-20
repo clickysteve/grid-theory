@@ -318,6 +318,27 @@ namespace
             xml->addChildElement (genXml);
         }
 
+        // CC lanes (sparse: only lanes in use, only steps with a value).
+        {
+            juce::XmlElement* ccXml = nullptr;
+            for (int li = 0; li < kNumCcLanes; ++li)
+            {
+                const auto& L = act.ccLanes[(size_t) li];
+                if (L.cc < 0 && ! L.hasAny()) continue;
+                if (ccXml == nullptr) ccXml = new juce::XmlElement ("CCLanes");
+                auto* le = new juce::XmlElement ("CC");
+                le->setAttribute ("lane", li);
+                le->setAttribute ("cc", L.cc);
+                juce::String vals;
+                for (int st = 0; st < 64; ++st)
+                    if (L.values[(size_t) st] >= 0)
+                        vals << (vals.isEmpty() ? "" : ",") << st << ":" << (int) L.values[(size_t) st];
+                le->setAttribute ("values", vals);
+                ccXml->addChildElement (le);
+            }
+            if (ccXml != nullptr) xml->addChildElement (ccXml);
+        }
+
         // Active steps (in the current mode).
         xml->addChildElement (stepsToXml (act.steps, "Steps", {}));
 
@@ -445,6 +466,25 @@ namespace
             g.drumGhosts   = f01 ("drumGhosts", 0.4);
             g.drumHats     = f01 ("drumHats", 0.5);
             g.drumFills    = f01 ("drumFills", 0.4);
+        }
+
+        for (auto& L : act.ccLanes) L = CcLane{};
+        if (auto* ccXml = xml.getChildByName ("CCLanes"))
+        {
+            for (auto* le : ccXml->getChildWithTagNameIterator ("CC"))
+            {
+                const int li = le->getIntAttribute ("lane", -1);
+                if (li < 0 || li >= kNumCcLanes) continue;
+                auto& L = act.ccLanes[(size_t) li];
+                L.cc = juce::jlimit (-1, 127, le->getIntAttribute ("cc", -1));
+                for (const auto& tok : juce::StringArray::fromTokens (le->getStringAttribute ("values"), ",", ""))
+                {
+                    const int st = tok.upToFirstOccurrenceOf (":", false, false).getIntValue();
+                    const int v  = tok.fromFirstOccurrenceOf (":", false, false).getIntValue();
+                    if (st >= 0 && st < 64 && tok.containsChar (':'))
+                        L.values[(size_t) st] = (juce::int16) juce::jlimit (0, 127, v);
+                }
+            }
         }
 
         // New format: <Steps>/<ModeStash> blocks. Old format: <Step> children

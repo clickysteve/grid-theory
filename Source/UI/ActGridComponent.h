@@ -97,6 +97,14 @@ public:
     void  setShowFocus (bool shouldShow) { if (showFocus != shouldShow) { showFocus = shouldShow; repaint(); } }
     std::function<void()> onFocusChanged;
 
+    // ---- CC lanes strip ---------------------------------------------------
+    // A strip under the condition strip where one of the Act's CC lanes is
+    // drawn: drag to paint values, right-click or Alt-drag to clear, click
+    // the label for the lane / controller menu.
+    void setCcStripVisible (bool shouldShow);
+    bool isCcStripVisible() const { return ccStripVisible; }
+    std::function<void()> onCcStripVisibilityChanged;
+
     // Opens the step-condition menu (the condition strip and the inspector).
     void showConditionMenu (int absStep, juce::Point<int> screenPos);
 
@@ -191,6 +199,14 @@ private:
     int dragStep  = -1;
     int dragNoteIdx = -1;
     int  focusStep = -1, focusNoteIdx = -1, focusPitch = -1;
+    bool ccStripVisible = false;
+    int  ccLaneShown = 0;
+    bool ccDrawing = false, ccErasing = false;
+    int  ccLastCol = -1, ccLastVal = -1;
+    int  ccStripHeight() const;
+    juce::Rectangle<int> ccStripArea() const;
+    void ccPaintAt (juce::Point<int> p);
+    void showCcLaneMenu (juce::Point<int> screenPos);
     bool showFocus = false;
     void notifyFocus() { repaint(); if (onFocusChanged) onFocusChanged(); }
     float dragStartVelocity = 0.0f;

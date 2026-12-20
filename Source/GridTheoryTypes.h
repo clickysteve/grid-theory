@@ -340,6 +340,32 @@ struct GridStep
 // write the same notes.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// CC lanes: a value per step for one MIDI controller, sent on the Act's
+// channel when the step plays (only when it differs from what the lane last
+// sent; re-sent after an Act switch or a transport restart). Act-level, not
+// part of the per-mode stash: a filter sweep survives a mode switch.
+// ---------------------------------------------------------------------------
+
+constexpr int kNumCcLanes = 4;
+
+struct CcLane
+{
+    int cc = -1;                              // 0..127, -1 = lane not set up
+    std::array<juce::int16, 64> values;       // 0..127, -1 = nothing on this step
+
+    CcLane() { values.fill (-1); }
+    bool hasAny() const { for (auto v : values) if (v >= 0) return true; return false; }
+};
+
+// Default controller for a lane the user starts drawing in before choosing
+// one: cutoff, resonance, mod wheel, expression.
+inline int defaultCcForLane (int lane)
+{
+    static const int d[kNumCcLanes] = { 74, 71, 1, 11 };
+    return d[juce::jlimit (0, kNumCcLanes - 1, lane)];
+}
+
 struct GenSettings
 {
     juce::uint32 seed       = 1;
@@ -409,6 +435,7 @@ struct Act
     ChordSettings chord;
     DrumSettings  drum;
     GenSettings   gen;
+    std::array<CcLane, kNumCcLanes> ccLanes;
 
     // Runtime (not serialised)
     int  playCount      = 0;                      // Block counter for this Act
