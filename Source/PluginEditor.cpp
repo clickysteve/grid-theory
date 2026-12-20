@@ -275,6 +275,15 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         stylise (*b, false);
         addAndMakeVisible (b);
     }
+    stylise (recButton, true);
+    addAndMakeVisible (recButton);
+    recButton.setTooltip ("Record from your MIDI keyboard. Playing: notes land on the "
+                          "steps of the Act that is playing (overdub, quantised). "
+                          "Stopped: step input, each note or chord fills the red "
+                          "column and moves it on.");
+    recButton.onClick = [this] { setRecordArmed (recButton.getToggleState()); };
+    recButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xFFD7372E));
+
     stylise (ccBtn, true);
     addAndMakeVisible (ccBtn);
     ccBtn.setTooltip ("CC lanes: draw a controller value per step under the grid "
@@ -970,7 +979,7 @@ GridTheoryEditor::~GridTheoryEditor()
                      &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn,
                      &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
-                     &modeConfigBtn, &clearBtn, &ccBtn, &arpLatchBtn, &chordAssistBtn,
+                     &modeConfigBtn, &clearBtn, &ccBtn, &recButton, &arpLatchBtn, &chordAssistBtn,
                      &eraseBtn, &genBtn, &inspectBtn, &lfoBtn,
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
@@ -1320,6 +1329,8 @@ void GridTheoryEditor::refreshNavAndTransportButtons()
         refreshVariationBar();
 
     // Start card: appears on an empty Act, goes once a note lands (~6 Hz).
+    drainRecording();
+
     if (++startCardCheckTick >= 10)
     {
         startCardCheckTick = 0;
@@ -2214,6 +2225,126 @@ void GridTheoryEditor::runBeatDensity (bool thin)
     });
 }
 
+void GridTheoryEditor::setRecordArmed (bool armed)
+{
+    recButton.setToggleState (armed, juce::dontSendNotification);
+    processor.getSequencer().setRecordArmed (armed);
+    recSnapshotTaken = false;
+    recOpenAct.fill (-1);
+    stepRecHeld = 0;
+    if (armed)
+    {
+        // Step input starts at the inspected step when there is one.
+        const auto f = actGrid.getFocus();
+        stepRecCursor = f.step >= 0 ? f.step : 0;
+    }
+    actGrid.setRecordCursor (armed && ! processor.getSequencer().isPlaying() ? stepRecCursor : -1);
+}
+
+void GridTheoryEditor::drainRecording()
+{
+    using namespace gridtheory;
+    auto& seq = processor.getSequencer();
+    const bool armed = seq.isRecordArmed();
+    actGrid.setRecordCursor (armed && ! seq.isPlaying() ? stepRecCursor : -1);
+
+    Sequencer::RecordEvent evs[128];
+    const int n = seq.popRecordEvents (evs, 128);
+    if (n == 0) return;
+
+    // One undo step per take: a take restarts when the transport starts or
+    // stops, so a stopped step-input session and a live pass undo apart.
+    bool needSnapshot = false;
+    for (int i = 0; i < n; ++i)
+    {
+        if (evs[i].playing != recLastPlaying) { recSnapshotTaken = false; recLastPlaying = evs[i].playing; }
+        if (evs[i].noteOn && ! recSnapshotTaken) { needSnapshot = true; recSnapshotTaken = true; }
+    }
+    if (needSnapshot) processor.pushUndoSnapshot();   // outside the lock
+
+    auto& acts = processor.getProject().acts;
+    const int focusAct = juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex());
+
+    // Adds (or, in Mono, replaces with) a recorded note. Chord-mode pitches
+    // are scale degrees, not MIDI notes, so nothing is recorded there; a
+    // Drum Act takes only notes that match one of its lanes.
+    auto writeNote = [] (Act& a, int idx, int pitch, float vel) -> bool
+    {
+        if (a.mode == Mode::Chord) return false;
+        if (a.mode == Mode::Drum)
+        {
+            bool lane = false;
+            for (const auto& l : a.drum.lanes) if (l.midiNote == pitch) lane = true;
+            if (! lane) return false;
+        }
+        auto& st = a.steps[(size_t) idx];
+        if (a.mode == Mode::Mono) st.notes.clear();
+        for (auto& nn : st.notes)
+            if (nn.pitch == pitch) { nn.velocity = vel; return true; }
+        Note nn;
+        nn.pitch = pitch;
+        nn.velocity = juce::jlimit (0.05f, 1.0f, vel);
+        nn.gate = 0.95f;
+        nn.lengthSteps = 1;
+        st.notes.push_back (nn);
+        return true;
+    };
+
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        for (int i = 0; i < n; ++i)
+        {
+            const auto& e = evs[i];
+            const int pitch = juce::jlimit (0, 127, e.pitch);
+            if (e.playing)
+            {
+                const int ai = juce::jlimit (0, (int) acts.size() - 1, e.act);
+                auto& a = acts[(size_t) ai];
+                const int len = actLength (a);
+                if (e.noteOn)
+                {
+                    const int raw = (int) std::floor (e.stepPos + 0.5);
+                    const int idx = juce::jlimit (0, len - 1, applyTransportMode (raw, len, a.transportMode));
+                    if (writeNote (a, idx, pitch, e.velocity))
+                    {
+                        recOpenAct[(size_t) pitch]  = ai;
+                        recOpenStep[(size_t) pitch] = idx;
+                        recOpenPos[(size_t) pitch]  = e.stepPos;
+                    }
+                }
+                else if (recOpenAct[(size_t) pitch] == ai)
+                {
+                    // Held length, rounded to whole steps (Drum hits stay one step).
+                    const int steps = juce::jlimit (1, len, (int) std::lround (e.stepPos - recOpenPos[(size_t) pitch]));
+                    if (a.mode != Mode::Drum)
+                        for (auto& nn : a.steps[(size_t) recOpenStep[(size_t) pitch]].notes)
+                            if (nn.pitch == pitch) nn.lengthSteps = steps;
+                    recOpenAct[(size_t) pitch] = -1;
+                }
+            }
+            else
+            {
+                auto& a = acts[(size_t) focusAct];
+                const int len = actLength (a);
+                if (e.noteOn)
+                {
+                    writeNote (a, juce::jlimit (0, len - 1, stepRecCursor % len), pitch, e.velocity);
+                    ++stepRecHeld;
+                }
+                else if (stepRecHeld > 0 && --stepRecHeld == 0)
+                {
+                    stepRecCursor = (stepRecCursor + 1) % len;   // chord released: next step
+                }
+            }
+        }
+    }
+    actGrid.setRecordCursor (armed && ! seq.isPlaying() ? stepRecCursor : -1);
+    actGrid.repaint();
+    processor.markStateDirty();
+    refreshStartCard();
+    refreshInspector();
+}
+
 void GridTheoryEditor::toggleInspector()
 {
     const bool show = ! inspector.isVisible();
@@ -2900,6 +3031,8 @@ void GridTheoryEditor::layoutContent()
         freezeButton.setBounds (row.removeFromLeft (60));
         row.removeFromLeft (3);
         fillButton  .setBounds (row.removeFromLeft (44));
+        row.removeFromLeft (3);
+        recButton   .setBounds (row.removeFromLeft (44));
         arrangeClusterR = { arrX0, clusterTop, row.getX() - arrX0, row.getHeight() };
 
         // Right-hand cluster: Settings / Mute. Panic moved into the Settings

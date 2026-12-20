@@ -816,6 +816,62 @@ int main()
         }
     }
 
+    // --- 25. Recording capture: Act-step positions, step input, thru -----
+    {
+        Harness h;
+        h.project.songModeEnabled = false;
+        h.seq.setSongModeEnabled (false);
+        h.project.blockSequencerEnabled = false;
+        auto& a = h.project.acts[0];
+        a.mode = Mode::Mono;
+        a.length = 16;
+        a.seqRateDivision = 16;
+        h.start();
+        h.seq.setRecordArmed (true);
+
+        const double spq = h.sampleRate * 60.0 / h.ph.bpm;   // samples per quarter
+        // Play to ppq 1.0 (= Act step 4), then send a note-on 100 samples into
+        // the next block and its note-off in the block after.
+        h.runToPpq (1.0);
+        const double startPpq = h.ph.ppq;
+        h.in.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 100);
+        h.out.clear();
+        h.seq.processBlock (h.out, h.blockSize, &h.ph, 0.0, false, h.in, nullptr);
+        bool thru = false;
+        for (const auto meta : h.out)
+            if (meta.getMessage().isNoteOn() && meta.getMessage().getNoteNumber() == 64) thru = true;
+        CHECK (thru, "record: armed input is echoed to the output");
+        h.in.clear();
+        h.ph.ppq += h.blockSize / spq;
+
+        Sequencer::RecordEvent ev[8];
+        int n = h.seq.popRecordEvents (ev, 8);
+        CHECK (n == 1 && ev[0].noteOn && ev[0].playing && ev[0].pitch == 64, "record: live note-on queued");
+        if (n == 1)
+        {
+            const double expect = (startPpq + 100.0 / spq) * 4.0;   // Act steps at 1/16
+            CHECK (std::abs (ev[0].stepPos - expect) < 0.01,
+                   "record: step position of the note's own sample (got " + std::to_string (ev[0].stepPos)
+                   + ", want " + std::to_string (expect) + ")");
+        }
+
+        // Transport stopped: notes arrive as step input.
+        h.ph.playing = false;
+        h.in.addEvent (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 90), 10);
+        h.out.clear();
+        h.seq.processBlock (h.out, h.blockSize, &h.ph, 0.0, false, h.in, nullptr);
+        h.in.clear();
+        n = h.seq.popRecordEvents (ev, 8);
+        CHECK (n == 1 && ! ev[0].playing && ev[0].pitch == 67, "record: stopped = step input");
+
+        // Disarmed: nothing queued.
+        h.seq.setRecordArmed (false);
+        h.in.addEvent (juce::MidiMessage::noteOn (1, 69, (juce::uint8) 90), 10);
+        h.seq.processBlock (h.out, h.blockSize, &h.ph, 0.0, false, h.in, nullptr);
+        h.in.clear();
+        CHECK (h.seq.popRecordEvents (ev, 8) == 0, "record: disarmed queues nothing");
+    }
+
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

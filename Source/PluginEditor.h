@@ -237,6 +237,19 @@ private:
     void runBeatDensity (bool thin);
     void storeGenSettings (int actIdx, const gridtheory::GenSettings& g);
 
+    // Live MIDI recording (Rec in the top bar). The audio thread queues the
+    // notes; drainRecording() writes them on the message thread.
+    juce::TextButton recButton { "Rec" };
+    bool recSnapshotTaken = false;     // one undo step per take
+    bool recLastPlaying   = false;
+    std::array<int, 128>    recOpenAct  {};   // live note-on waiting for its note-off
+    std::array<int, 128>    recOpenStep {};
+    std::array<double, 128> recOpenPos  {};
+    int  stepRecCursor = 0;
+    int  stepRecHeld   = 0;
+    void setRecordArmed (bool armed);
+    void drainRecording();
+
     // Inspector: the focused note + step, docked right of the grid.
     gridtheory::InspectorPanel inspector;
     void toggleInspector();

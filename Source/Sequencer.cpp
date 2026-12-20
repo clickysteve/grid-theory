@@ -301,6 +301,28 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
     absorbInputMidi (inputMidi);
     drainAuditionQueue (outputMidi, numSamples);
 
+    // Recording capture (see RecordEvent). Leftovers from a block that
+    // returned early go out as step input first.
+    recFlushAsStepInput();
+    if (recordArmed.load (std::memory_order_relaxed))
+    {
+        const int filterCh = project.arpInputChannel;   // 0 = omni
+        for (const auto meta : inputMidi)
+        {
+            const auto& m = meta.getMessage();
+            if (! (m.isNoteOn() || m.isNoteOff())) continue;
+            if (filterCh > 0 && m.getChannel() != filterCh) continue;
+            // Thru while armed, so you hear what you play (the plugin
+            // otherwise swallows its input). Arp mode already turns held
+            // keys into the arp, so it gets no extra copy.
+            if (project.acts[(size_t) activeActIndex.load()].mode != Mode::Arp && ! globalMute)
+                outputMidi.addEvent (m, juce::jlimit (0, juce::jmax (0, numSamples - 1), meta.samplePosition));
+            if (recPendingCount >= (int) recPending.size()) continue;
+            recPending[(size_t) recPendingCount++] = { meta.samplePosition, m.getNoteNumber(),
+                                                       m.getFloatVelocity(), m.isNoteOn() };
+        }
+    }
+
     // Force-switch panic: the UI thread asked us to drop any sounding notes
     // because the user just switched Acts via SEQ-OFF / Acts panel. Emit
     // note-offs at sample 0 so the previous Act stops cleanly before the
@@ -389,6 +411,7 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
         }
         wasPlayingLastBlock = false;
         wasPlayingAnySource = false;
+        recFlushAsStepInput();
         emitScheduledNoteOffs (numSamples, outputMidi);
         currentSamplePosition += numSamples;
         return;
@@ -728,6 +751,21 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
         actStepPhase.store ((float) (stepPos - std::floor (stepPos)),
                             std::memory_order_relaxed);
         actStepPos.store (juce::jmax (0.0, stepPos), std::memory_order_relaxed);
+
+        // Live recording: each captured note gets the Act-step position of
+        // its own sample (counted back from the block end).
+        if (recPendingCount > 0)
+        {
+            const double samplesPerStep = juce::jmax (1.0e-9, actStepPpq * samplesPerQuarter);
+            const int act = activeActIndex.load();
+            for (int i = 0; i < recPendingCount; ++i)
+            {
+                const auto& p = recPending[(size_t) i];
+                const double at = stepPos - (double) (numSamples - p.offset) / samplesPerStep;
+                recPush ({ act, juce::jmax (0.0, at), p.pitch, p.velocity, p.noteOn, true });
+            }
+            recPendingCount = 0;
+        }
     }
 
     // External-only MIDI: emit MIDI Clock (0xF8) at every ppq/24 boundary

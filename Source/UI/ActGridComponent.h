@@ -105,6 +105,10 @@ public:
     bool isCcStripVisible() const { return ccStripVisible; }
     std::function<void()> onCcStripVisibilityChanged;
 
+    // Step-record cursor: the column the next recorded note lands on while
+    // the transport is stopped and Rec is armed (-1 = none).
+    void setRecordCursor (int absStep) { if (recCursor != absStep) { recCursor = absStep; repaint(); } }
+
     // Opens the step-condition menu (the condition strip and the inspector).
     void showConditionMenu (int absStep, juce::Point<int> screenPos);
 
@@ -200,6 +204,7 @@ private:
     int dragNoteIdx = -1;
     int  focusStep = -1, focusNoteIdx = -1, focusPitch = -1;
     bool ccStripVisible = false;
+    int  recCursor = -1;
     int  ccLaneShown = 0;
     bool ccDrawing = false, ccErasing = false;
     int  ccLastCol = -1, ccLastVal = -1;

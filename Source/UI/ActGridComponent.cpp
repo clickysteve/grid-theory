@@ -1043,6 +1043,18 @@ void ActGridComponent::paint (juce::Graphics& g)
         }
     }
 
+    // Step-record cursor: a red column where the next recorded note lands.
+    if (recCursor >= pageStep0() && recCursor < pageStep0() + colCount())
+    {
+        const auto top = cellBounds (recCursor - pageStep0(), rc - 1);
+        const auto bot = cellBounds (recCursor - pageStep0(), 0);
+        const auto colR = top.getUnion (bot);
+        g.setColour (juce::Colour (0xFFFF3B30).withAlpha (0.14f));
+        g.fillRect (colR);
+        g.setColour (juce::Colour (0xFFFF3B30).withAlpha (0.8f));
+        g.drawRect (colR, 1);
+    }
+
     // Notes — `step` is the LOCAL column index on the current page. The
     // backing data lives at act.steps[step + pageStep0()].
     //
