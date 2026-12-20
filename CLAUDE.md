@@ -361,6 +361,28 @@ loop counting in both modes and both host shapes).
 **Next:** check in Logic: swing a hat lane against a straight kick, and
 cycle a bar with a 1:2 step under both loop-counting settings.
 
+UI themes batch (2026-12-20, v0.7.0): a real theme layer
+(`Source/UI/Theme.h/.cpp`): ~100 colour tokens + geometry (radii, NoteStyle
+Gloss/Flat/Outline, ButtonStyle Chip/Key/Outline/Tonal) + type roles
+(`ui::font(Role, size)`, cached, rebuilt on theme change). Every paint path
+reads tokens via `ui::ThemeColour` file-scope proxies. Five themes: Classic
+(default, renders identical to the pre-theme UI), Instrument, Paper,
+Phosphor, Studio. Switch live from Settings > Display > Theme; the choice is a
+per-machine pref (`ui-theme.txt` in the AMFAS app-data folder), not session
+state. Fonts (Barlow Condensed, IBM Plex Mono/Sans Condensed, DM Mono, VT323,
+Instrument Serif; all OFL, licences beside them) are embedded via the
+`GridTheoryFonts` binary-data target (~1.3 MB). Gotchas: a Font resolved
+through the default-sans name caches its typeface PER FONT OBJECT, so the
+LookAndFeel font getters return `ui::uiFont(...)` (explicit typeface) on
+non-Classic themes, and `Typeface::clearTypefaceCache()` runs after
+`setDefaultLookAndFeel` and on every theme change. Factory drum lane colours
+map to the theme's lane slots (`ui::laneColour`); user-picked colours are kept.
+`tools/ui-snapshot` (target `UISnapshot`, EXCLUDE_FROM_ALL) renders the real
+editor headlessly to PNG: `UISnapshot out.png poly|drum|mod|arp [theme]
+[scale]`; env `GT_SWITCH_TO=n` exercises a live switch. Use it to diff UI
+changes against a baseline.
+**Next:** try each theme in Logic, pick a default.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC

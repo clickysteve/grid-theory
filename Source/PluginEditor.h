@@ -55,6 +55,20 @@ public:
         return juce::jlimit (1.0f, 1.5f, processor.getProject().uiScale);
     }
 
+    // UI theme (Source/UI/Theme.h). Per machine, saved in the user's app
+    // data folder rather than the project, so a session looks the same on
+    // whichever theme the person opening it prefers.
+    void setThemeIndex (int index);
+
+    // Re-applies the current theme to LookAndFeel colours, explicitly set
+    // label fonts/colours, and repaints everything.
+    void applyTheme();
+
+    // tools/ui-snapshot only: show a static playhead column (no transport)
+    // and select a mode, so offscreen renders look like a session in use.
+    void setSnapshotPlayhead (int step);
+    void setSnapshotMode (gridtheory::Mode m) { setMode (m); }
+
 private:
     GridTheoryProcessor& processor;
 

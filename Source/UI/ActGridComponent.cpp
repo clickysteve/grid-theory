@@ -5,6 +5,7 @@
 #include "../ScaleUtil.h"
 #include "../ChordUtil.h"
 #include "../SeqHelpers.h"
+#include "Theme.h"
 
 using namespace gridtheory;
 
@@ -18,50 +19,30 @@ namespace
     constexpr int    kPageTabsH       = 18;   // page-tab strip height when paged
     constexpr int    kCondStripH      = 14;   // trig-condition strip under the grid
 
-    const juce::Colour bgColour       { 0xFF1A1A1A };
-    const juce::Colour gridBgColour   { 0xFF1E1E1E };
-    const juce::Colour gridAltColour  { 0xFF1C1C1C };
-    const juce::Colour gridLine       { 0xFF3E3E3E };   // step/row divisions — now clearly visible
-    const juce::Colour beatLine       { 0xFF5E5E5E };   // beat boundary — brighter than step lines
-    const juce::Colour octaveDivider  { 0xFF6A6A6A };
-    const juce::Colour playheadColour { 0x1AFF5A3C };
-    const juce::Colour noteColour     { 0xFFF5CB3A };   // default (Poly): yellow
-    const juce::Colour rowLabelColour { 0xFF666666 };
+    namespace ui = gridtheory::ui;
+    const ui::ThemeColour bgColour       { &ui::Theme::windowBg };
+    const ui::ThemeColour gridBgColour   { &ui::Theme::gridBg };
+    const ui::ThemeColour gridAltColour  { &ui::Theme::gridAlt };
+    const ui::ThemeColour gridLine       { &ui::Theme::gridLine };   // step/row divisions
+    const ui::ThemeColour beatLine       { &ui::Theme::beatLine };   // beat boundary — brighter than step lines
+    const ui::ThemeColour octaveDivider  { &ui::Theme::octaveLine };
+    const ui::ThemeColour playheadColour { &ui::Theme::playheadFill };
+    const ui::ThemeColour rowLabelColour { &ui::Theme::rowLabel };
 
     // Mode-specific note colours. Drum uses a per-lane palette (see drumLaneColour).
-    const juce::Colour modeMonoColour  { 0xFF4DD8E6 };   // cyan
-    const juce::Colour modePolyColour  { 0xFFF5CB3A };   // yellow (matches default)
-    const juce::Colour modeArpColour   { 0xFFFF7A3C };   // orange
-    const juce::Colour modeChordColour { 0xFF7DD46A };   // green
+    const ui::ThemeColour modeMonoColour  { &ui::Theme::noteMono };   // Classic: cyan
+    const ui::ThemeColour modePolyColour  { &ui::Theme::notePoly };   // Classic: yellow
+    const ui::ThemeColour modeArpColour   { &ui::Theme::noteArp };    // Classic: orange
+    const ui::ThemeColour modeChordColour { &ui::Theme::noteChord };  // Classic: green
 
-    // Fallback palette when a drum lane has no explicit colour assigned.
-    // Matches the default set written by ensureDrumLanes in the processor.
-    juce::Colour drumPaletteFallback (int laneIdx)
-    {
-        static const uint32_t palette[] = {
-            0xFFE53935,  // kick  — red
-            0xFF43A047,  // snare — green
-            0xFFFB8C00,  // HH-C  — orange
-            0xFFFDD835,  // HH-O  — yellow
-            0xFF1E3A8A,  // tom-L — dark blue
-            0xFF8E24AA,  // tom-R — purple
-            0xFFE91E63,  // FX    — pink
-            0xFFFFFFFF,  // clap  — white
-            0xFF00BCD4,  // crash — cyan
-            0xFF9E9E9E,  // ride  — grey
-        };
-        int n = (int) (sizeof (palette) / sizeof (palette[0]));
-        return juce::Colour (palette[((laneIdx % n) + n) % n]);
-    }
-
+    // Lane colour: a factory default (or 0) follows the theme's lane
+    // palette; a colour the user picked in the lane menu is kept as is.
     juce::Colour drumLaneColourFor (const gridtheory::Act& act, int row)
     {
+        juce::uint32 argb = 0;
         if (row >= 0 && row < (int) act.drum.lanes.size())
-        {
-            auto argb = act.drum.lanes[(size_t) row].colourARGB;
-            if (argb != 0) return juce::Colour (argb);
-        }
-        return drumPaletteFallback (row);
+            argb = act.drum.lanes[(size_t) row].colourARGB;
+        return ui::laneColour (argb, row);
     }
 
     juce::Colour noteColourForMode (const gridtheory::Act& act, int row = 0)
@@ -76,10 +57,9 @@ namespace
         }
         return modePolyColour;
     }
-    const juce::Colour rowLabelStrong { 0xFF999999 };
-    const juce::Colour accentColour   { 0xFFFF5A3C };
-    const juce::Colour trigColour     { 0xFF85B7EB };
-    const juce::Colour ratchetColour  { 0xFFFAC775 };
+    const ui::ThemeColour rowLabelStrong { &ui::Theme::rowLabelStrong };
+    const ui::ThemeColour accentColour   { &ui::Theme::accent };
+    const ui::ThemeColour ratchetColour  { &ui::Theme::ratchet };
 }
 
 ActGridComponent::ActGridComponent (gridtheory::Project& p, StateLockType& l)
@@ -677,14 +657,14 @@ void ActGridComponent::paint (juce::Graphics& g)
 
     if (act.mode == Mode::Arp && paintBanner)
     {
-        g.setColour (juce::Colour (0xFF141414));
+        g.setColour (ui::theme().inset);
         g.fillRect (arpBanner);
         g.setColour (modeArpColour.withAlpha (0.5f));
         g.drawLine ((float) arpBanner.getX(), (float) arpBanner.getBottom(),
                     (float) arpBanner.getRight(), (float) arpBanner.getBottom(), 1.0f);
 
         g.setColour (modeArpColour);
-        g.setFont (juce::FontOptions (10.0f));
+        g.setFont (ui::font (ui::Role::Caption, 10.0f));
         g.drawText ("HELD", arpBanner.removeFromLeft (labelColumnWidth()).reduced (6, 0),
                     juce::Justification::centredLeft);
 
@@ -795,20 +775,20 @@ void ActGridComponent::paint (juce::Graphics& g)
         if (poolSize == 0)
             summary += "  (place notes in the grid)";
 
-        g.setColour (poolSize == 0 ? juce::Colour (0xFF777777) : juce::Colour (0xFFE8B088));
-        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        g.setColour (poolSize == 0 ? ui::theme().cellNumber : ui::theme().bannerText);
+        g.setFont (ui::uiFont (12.0f, true));
         g.drawText (summary, arpBanner.reduced (8, 0), juce::Justification::centredLeft);
     }
     else if (act.mode == Mode::Chord && paintBanner)
     {
-        g.setColour (juce::Colour (0xFF141414));
+        g.setColour (ui::theme().inset);
         g.fillRect (arpBanner);
         g.setColour (modeChordColour.withAlpha (0.5f));
         g.drawLine ((float) arpBanner.getX(), (float) arpBanner.getBottom(),
                     (float) arpBanner.getRight(), (float) arpBanner.getBottom(), 1.0f);
 
         g.setColour (modeChordColour);
-        g.setFont (juce::FontOptions (10.0f));
+        g.setFont (ui::font (ui::Role::Caption, 10.0f));
         g.drawText ("CHORD", arpBanner.removeFromLeft (labelColumnWidth()).reduced (6, 0),
                     juce::Justification::centredLeft);
 
@@ -819,7 +799,7 @@ void ActGridComponent::paint (juce::Graphics& g)
         juce::String hint = "Each row is a chord (degree of the scale). Place across columns to make a progression. Key: ";
         hint += keyNames[juce::jlimit (0, 11, act.key)];
         hint += juce::String::fromUTF8 ("  \xe2\x80\x94  voicing chip changes triad / 7th / 9th / sus.");
-        g.setColour (juce::Colour (0xFFB8D6B1));
+        g.setColour (modeChordColour.get().interpolatedWith (ui::theme().text, 0.6f));
         g.setFont (juce::FontOptions (11.0f, juce::Font::italic));
         g.drawText (juce::String::fromUTF8 (hint.toRawUTF8()),
                     arpBanner.reduced (8, 0), juce::Justification::centredLeft);
@@ -853,8 +833,9 @@ void ActGridComponent::paint (juce::Graphics& g)
                                                    juce::jmax (1, rc * rh));
     if (clip.intersects (labelColumn))
     {
-        static const juce::Font drumLaneFont (juce::FontOptions (11.0f, juce::Font::bold));
-        static const juce::Font rowLabelFont (juce::FontOptions (11.0f));
+        // Theme font cache: built once per theme, a reference is free.
+        const auto& drumLaneFont = ui::uiFont (11.0f, true);
+        const auto& rowLabelFont = ui::font (ui::Role::Mono, 11.0f);
 
         for (int r = 0; r < rc; ++r)
         {
@@ -879,7 +860,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 }
                 else if (lane.muted)
                 {
-                    g.setColour (juce::Colour (0xFF555555));
+                    g.setColour (ui::theme().textFaint);
                     g.fillRect (glyphX, glyphY, 8, 8);
                 }
 
@@ -893,7 +874,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 const bool ownSwing = laneHasOwnSwing (act, lane);
                 if (laneLen != actLength (act) || ! laneClk.isUnity() || ownSwing)
                 {
-                    static const juce::Font laneLenFont (juce::FontOptions (10.0f, juce::Font::bold));
+                    const auto& laneLenFont = ui::font (ui::Role::Mono, 10.0f, true);
                     juce::String tag;
                     if (laneLen != actLength (act)) tag << laneLen;
                     if (! laneClk.isUnity())
@@ -910,7 +891,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 }
 
                 // The lane name itself, dimmer when muted.
-                g.setColour (lane.muted ? juce::Colour (0xFF666666) : juce::Colour (0xFFCCCCCC));
+                g.setColour (lane.muted ? ui::theme().textDim : ui::theme().laneName);
                 g.setFont (drumLaneFont);
                 int nameX = 18;
                 g.drawText (label, nameX, y, nameRight - nameX, rh,
@@ -1007,11 +988,12 @@ void ActGridComponent::paint (juce::Graphics& g)
                 float sx = (float) x + playheadPhase * (float) cw;
                 float y0 = (float) gridTop;
                 float hh = (float) (rc * rh);
-                g.setColour (juce::Colour (0xFFFF5A3C).withAlpha (0.10f));
+                const auto& T = ui::theme();
+                g.setColour (T.playheadGlow.withAlpha (0.10f));
                 g.fillRect (sx - 4.0f, y0, 8.0f, hh);
-                g.setColour (juce::Colour (0xFFFF5A3C).withAlpha (0.30f));
+                g.setColour (T.playheadGlow.withAlpha (0.30f));
                 g.fillRect (sx - 1.5f, y0, 3.0f, hh);
-                g.setColour (juce::Colour (0xFFFFA88C));
+                g.setColour (T.playheadCore);
                 g.fillRect (sx - 0.5f, y0, 1.0f, hh);
             }
         }
@@ -1041,7 +1023,7 @@ void ActGridComponent::paint (juce::Graphics& g)
         {
             // Subtle muted marker
             auto r = juce::Rectangle<int> (labelColumnWidth() + step * cw, gridTop, cw, rc * rh);
-            g.setColour (juce::Colours::black.withAlpha (0.35f));
+            g.setColour (ui::theme().shade.withAlpha (0.35f));
             g.fillRect (r);
         }
 
@@ -1092,49 +1074,82 @@ void ActGridComponent::paint (juce::Graphics& g)
             // been touched. Trig conditions are NOT in this list any more:
             // they have their own labelled strip under the grid, and tinting
             // them too turned every conditioned kick orange instead of red.
+            const auto& T = ui::theme();
             bool customised = (s.ratchetCount > 1)
                            || (! s.pLocks.empty())
                            || s.chordStab
                            || (! s.notes.empty() && s.notes.front().slide);
-            if (customised)
+            if (customised && T.customHueShift)
             {
                 // Shift hue by ~30deg, keep saturation. Reads as "different
                 // but related" — cyan becomes teal, yellow becomes chartreuse, etc.
                 base = base.withRotatedHue (0.08f).withMultipliedSaturation (1.1f);
             }
 
-            auto col = base.withAlpha (juce::jlimit (0.35f, 1.0f, n.velocity));
-            g.setColour (col);
-            g.fillRoundedRectangle (rect.toFloat(), 2.0f);
+            const float vel = juce::jlimit (0.35f, 1.0f, n.velocity);
+            const float nr = T.noteRadius;
 
-            // Subtle top-edge highlight gives cells a touch of depth.
-            {
-                auto hl = rect.toFloat();
-                hl = hl.removeFromTop (juce::jmin (2.0f, hl.getHeight() * 0.25f));
-                g.setColour (juce::Colours::white.withAlpha (0.10f));
-                g.fillRoundedRectangle (hl, 2.0f);
-            }
-
-            // Gate tail (only meaningful on the FINAL step the note covers — a
-            // short gate on a 3-step note shrinks the tail of step 3, not the middle).
+            // Gate: the released part of the FINAL step the note covers (a
+            // short gate on a 3-step note shrinks the tail of step 3, not the
+            // middle).
+            int tailW = 0;
             if (n.gate < 0.95f)
             {
                 float tailCut = 1.0f - juce::jlimit (0.05f, 1.0f, n.gate);  // 0..0.95
-                int tailW = (int) ((float) endRect.getWidth() * tailCut);
+                tailW = (int) ((float) endRect.getWidth() * tailCut);
+            }
+
+            if (T.noteStyle == ui::NoteStyle::Gloss)
+            {
+                g.setColour (base.withAlpha (vel));
+                g.fillRoundedRectangle (rect.toFloat(), nr);
+                // Subtle top-edge highlight gives cells a touch of depth.
+                auto hl = rect.toFloat();
+                hl = hl.removeFromTop (juce::jmin (2.0f, hl.getHeight() * 0.25f));
+                g.setColour (juce::Colours::white.withAlpha (0.10f));
+                g.fillRoundedRectangle (hl, nr);
+
                 if (tailW > 0)
                 {
                     auto tail = juce::Rectangle<int> (endRect.getRight() - tailW,
                                                       endRect.getY(),
                                                       tailW,
                                                       endRect.getHeight());
-                    g.setColour (juce::Colour (0xFF1A1A1A).withAlpha (0.7f));
+                    g.setColour (T.noteTail);
                     g.fillRect (tail);
+                }
+            }
+            else
+            {
+                // Flat / Outline: only the held part is a body; the released
+                // part is a thin stem, so the grid shows through it. Flat is
+                // opaque, velocity mixing the colour toward the grid rather
+                // than letting lines show through the body.
+                auto body = rect.toFloat().withTrimmedRight ((float) tailW);
+                const auto bodyCol = T.gridBg.interpolatedWith (base, 0.25f + 0.75f * vel);
+                if (T.noteStyle == ui::NoteStyle::Flat)
+                {
+                    g.setColour (bodyCol);
+                    g.fillRoundedRectangle (body.reduced (0.5f, 1.0f), nr);
+                }
+                else
+                {
+                    g.setColour (base.withAlpha (0.12f + 0.55f * vel * vel));
+                    g.fillRect (body.reduced (1.0f));
+                    g.setColour (base);
+                    g.drawRect (body.reduced (1.0f), 1.0f);
+                }
+                if (tailW > 1)
+                {
+                    const float y = rect.toFloat().getCentreY();
+                    g.setColour (T.noteStyle == ui::NoteStyle::Flat ? bodyCol.withAlpha (0.75f) : base.withAlpha (0.8f));
+                    g.fillRect (body.getRight(), y - 1.0f, (float) tailW - 1.0f, 2.0f);
                 }
             }
 
             // Visual cue for the right-edge resize handle — a thin brighter stripe
             // in the same hue as the note.
-            if (spanSteps >= 1)
+            if (spanSteps >= 1 && T.noteStyle == ui::NoteStyle::Gloss)
             {
                 g.setColour (base.brighter (0.25f).withAlpha (0.8f));
                 g.fillRect (rect.getRight() - 2, rect.getY() + 2, 2, rect.getHeight() - 4);
@@ -1148,7 +1163,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 float ax = (float) (rect.getRight() - 10);
                 float ay = (float) (rect.getCentreY());
                 arrow.addTriangle (ax, ay - 3, ax, ay + 3, ax + 5, ay);
-                g.setColour (juce::Colour (0xFF1A1A1A).withAlpha (0.9f));
+                g.setColour (ui::theme().noteInk.withAlpha (0.9f));
                 g.fillPath (arrow);
             }
 
@@ -1157,9 +1172,10 @@ void ActGridComponent::paint (juce::Graphics& g)
             // the note's FIRST visible column only.
             if (n.probability < 0.995f && visFrom == juce::jmax (0, step))
             {
-                static const juce::Font probFont (juce::FontOptions (9.0f, juce::Font::bold));
+                const auto& probFont = ui::font (ui::Role::Mono, 9.0f, true);
                 const auto first = startRect.toFloat();
-                g.setColour (juce::Colour (0xFF1A1A1A).withAlpha (0.85f));
+                g.setColour (ui::theme().noteStyle == ui::NoteStyle::Outline
+                                 ? ui::theme().text : ui::theme().noteInk.withAlpha (0.85f));
                 if (first.getWidth() >= 22.0f && first.getHeight() >= 12.0f)
                 {
                     g.setFont (probFont);
@@ -1189,9 +1205,9 @@ void ActGridComponent::paint (juce::Graphics& g)
         {
             int cx = labelColumnWidth() + step * cw + 6;
             int cy = gridTop + rc * rh - 10;
-            g.setColour (juce::Colour (0xFF85B7EB));
+            g.setColour (ui::theme().plock);
             g.fillEllipse ((float) cx, (float) cy, 6.0f, 6.0f);
-            g.setColour (juce::Colour (0xFF0A1A2A));
+            g.setColour (ui::theme().plockRing);
             g.drawEllipse ((float) cx + 0.5f, (float) cy + 0.5f, 5.0f, 5.0f, 1.0f);
         }
 
@@ -1200,7 +1216,7 @@ void ActGridComponent::paint (juce::Graphics& g)
         {
             auto r = juce::Rectangle<int> (labelColumnWidth() + step * cw + 2, gridTop + 2, 14, 12);
             g.setColour (ratchetColour);
-            g.setFont (juce::FontOptions (10.0f));
+            g.setFont (ui::font (ui::Role::Mono, 10.0f));
             g.drawText (juce::String::fromUTF8 ("\xc3\x97") + juce::String (s.ratchetCount),  // × = U+00D7
                         r, juce::Justification::centredLeft);
         }
@@ -1230,7 +1246,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 if (! clip.intersects (cell)) continue;
                 if (absStep >= len)
                 {
-                    g.setColour (juce::Colours::black.withAlpha (0.55f));
+                    g.setColour (ui::theme().shade.withAlpha (0.55f));
                     g.fillRect (cell);
                 }
                 else if (absStep == len - 1 && len != al)
@@ -1244,10 +1260,11 @@ void ActGridComponent::paint (juce::Graphics& g)
             if (lanePlayheadStep[(size_t) li] >= 0 && lp >= 0 && lp < nSteps)
             {
                 const auto r = cellBounds (lp, li).toFloat().expanded (1.0f);
-                g.setColour (juce::Colour (0xFFFF5A3C).withAlpha (0.18f));
-                g.fillRoundedRectangle (r, 2.5f);
-                g.setColour (juce::Colour (0xFFFF8A6C).withAlpha (0.95f));
-                g.drawRoundedRectangle (r.reduced (0.5f), 2.5f, 1.5f);
+                const float pr = juce::jmin (2.5f, ui::theme().noteRadius + 0.5f);
+                g.setColour (ui::theme().playheadGlow.withAlpha (0.18f));
+                g.fillRoundedRectangle (r, pr);
+                g.setColour (ui::theme().lanePlayhead.withAlpha (0.95f));
+                g.drawRoundedRectangle (r.reduced (0.5f), pr, 1.5f);
             }
         }
     }
@@ -1270,14 +1287,14 @@ void ActGridComponent::paint (juce::Graphics& g)
 
             if (laneDragIdx >= 0)
             {
-                static const juce::Font tagFont (juce::FontOptions (10.0f, juce::Font::bold));
+                const auto& tagFont = ui::font (ui::Role::Mono, 10.0f, true);
                 const juce::String txt (len);
                 const int tw = 22, th = juce::jmin (14, rh - 2);
                 const int tx = (local >= nSteps) ? x - tw - 4 : x + 4;
                 const auto tr = juce::Rectangle<int> (tx, y + (rh - th) / 2, tw, th);
-                g.setColour (juce::Colour (0xEE101010));
-                g.fillRoundedRectangle (tr.toFloat(), 3.0f);
-                g.setColour (juce::Colours::white);
+                g.setColour (ui::theme().tagBg);
+                g.fillRoundedRectangle (tr.toFloat(), ui::theme().cellRadius);
+                g.setColour (ui::theme().tagText);
                 g.setFont (tagFont);
                 g.drawText (txt, tr, juce::Justification::centred);
             }
@@ -1289,9 +1306,10 @@ void ActGridComponent::paint (juce::Graphics& g)
     // pattern's hidden variation is readable at a glance. Click to edit.
     if (const auto strip = conditionStripArea(); ! strip.isEmpty() && clip.intersects (strip))
     {
-        static const juce::Font stripFont    (juce::FontOptions (9.0f, juce::Font::bold));
-        static const juce::Font stripCapFont (juce::FontOptions (8.5f));
-        g.setColour (juce::Colour (0xFF141414));
+        const auto& T = ui::theme();
+        const auto& stripFont    = ui::font (ui::Role::Mono, 9.0f, true);
+        const auto& stripCapFont = ui::font (ui::Role::Caption, 8.5f);
+        g.setColour (T.inset);
         g.fillRect (strip);
         g.setColour (gridLine);
         g.drawLine ((float) strip.getX(), (float) strip.getY() + 0.5f,
@@ -1312,15 +1330,15 @@ void ActGridComponent::paint (juce::Graphics& g)
             juce::Colour pill;
             switch (st.trig.type)
             {
-                case TrigConditionType::Ratio:   pill = juce::Colour (0xFFE8A33A); break;
-                case TrigConditionType::Percent: pill = juce::Colour (0xFF5BA8E6); break;
-                case TrigConditionType::Prev:    pill = juce::Colour (0xFF6CC46C); break;
-                case TrigConditionType::NotPrev: pill = juce::Colour (0xFFE0706A); break;
-                case TrigConditionType::Once:    pill = juce::Colour (0xFFB58AE6); break;
+                case TrigConditionType::Ratio:   pill = T.condRatio;   break;
+                case TrigConditionType::Percent: pill = T.condPercent; break;
+                case TrigConditionType::Prev:    pill = T.condPrev;    break;
+                case TrigConditionType::NotPrev: pill = T.condNotPrev; break;
+                case TrigConditionType::Once:    pill = T.condOnce;    break;
                 case TrigConditionType::First:
-                case TrigConditionType::NotFirst: pill = juce::Colour (0xFF4FC1B5); break;
-                case TrigConditionType::Fill:     pill = juce::Colour (0xFFF0D24A); break;
-                case TrigConditionType::NotFill:  pill = juce::Colour (0xFFB0B0B0); break;
+                case TrigConditionType::NotFirst: pill = T.condFirst;  break;
+                case TrigConditionType::Fill:     pill = T.condFill;   break;
+                case TrigConditionType::NotFill:  pill = T.condNotFill; break;
                 case TrigConditionType::None:    break;
             }
 
@@ -1328,11 +1346,23 @@ void ActGridComponent::paint (juce::Graphics& g)
                                            cw, strip.getHeight()).reduced (1, 2).toFloat();
             // A condition on an empty column does nothing: show it, but faint.
             const bool live = ! st.notes.empty() && ! st.muted;
-            g.setColour (pill.withAlpha (live ? 0.9f : 0.3f));
-            g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (juce::Colour (0xFF141414));
-            g.drawText (trigConditionLabel (st.trig, compact), r.toNearestInt(),
-                        juce::Justification::centred, false);
+            if (T.condOutlined)
+            {
+                // Outline + coloured label: the strip reads as annotation,
+                // not as a second row of notes.
+                g.setColour (pill.withAlpha (live ? 0.9f : 0.3f));
+                g.drawRoundedRectangle (r.reduced (0.5f), T.cellRadius, 1.0f);
+                g.drawText (trigConditionLabel (st.trig, compact), r.toNearestInt(),
+                            juce::Justification::centred, false);
+            }
+            else
+            {
+                g.setColour (pill.withAlpha (live ? 0.9f : 0.3f));
+                g.fillRoundedRectangle (r, T.cellRadius);
+                g.setColour (T.condText);
+                g.drawText (trigConditionLabel (st.trig, compact), r.toNearestInt(),
+                            juce::Justification::centred, false);
+            }
         }
     }
 
@@ -1345,16 +1375,16 @@ void ActGridComponent::paint (juce::Graphics& g)
                                               gridTop + (rc * rh / 2) - 36,
                                               bounds.getWidth() - labelColumnWidth() - 40,
                                               72);
-        g.setColour (juce::Colour (0xFF1A1A1A).withAlpha (0.85f));
-        g.fillRoundedRectangle (hintArea.toFloat(), 6.0f);
+        g.setColour (ui::theme().windowBg.withAlpha (0.85f));
+        g.fillRoundedRectangle (hintArea.toFloat(), ui::theme().panelRadius);
         g.setColour (accentColour);
-        g.drawRoundedRectangle (hintArea.toFloat().reduced (0.5f), 6.0f, 1.5f);
-        g.setColour (juce::Colour (0xFFE8E8E8));
+        g.drawRoundedRectangle (hintArea.toFloat().reduced (0.5f), ui::theme().panelRadius, 1.5f);
+        g.setColour (ui::theme().textStrong);
         g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
         g.drawText ("Click the grid to place notes.",
                     hintArea.withTrimmedBottom (36),
                     juce::Justification::centred);
-        g.setColour (juce::Colour (0xFFAAAAAA));
+        g.setColour (ui::theme().textMuted);
         g.setFont (juce::FontOptions (11.0f));
         g.drawText ("Right-click for per-step options. Drag the right edge to extend a note.",
                     hintArea.withTrimmedTop (32),
@@ -1369,7 +1399,7 @@ void ActGridComponent::paint (juce::Graphics& g)
     if (pageCount() > 1 && clip.intersects (pageTabsArea()))
     {
         auto strip = pageTabsArea();
-        g.setColour (juce::Colour (0xFF141414));
+        g.setColour (ui::theme().inset);
         g.fillRect (strip);
 
         int n = pageCount();
@@ -1379,9 +1409,10 @@ void ActGridComponent::paint (juce::Graphics& g)
             auto tab = juce::Rectangle<int> (strip.getX() + p * tabW,
                                              strip.getY(), tabW, strip.getHeight());
             bool active = (p == currentActPage);
-            g.setColour (active ? accentColour : juce::Colour (0xFF2A2A2A));
-            g.fillRoundedRectangle (tab.reduced (3, 3).toFloat(), 3.0f);
-            g.setColour (active ? juce::Colour (0xFF1A1A1A) : juce::Colour (0xFFCCCCCC));
+            const auto& T = ui::theme();
+            g.setColour (active ? T.controlOn : T.control);
+            g.fillRoundedRectangle (tab.reduced (3, 3).toFloat(), T.cellRadius);
+            g.setColour (active ? T.controlOnText : T.controlText);
             g.setFont (juce::FontOptions (11.0f, active ? juce::Font::bold : juce::Font::plain));
             int firstStep = p * kActStepsPerPage + 1;
             int lastStep  = juce::jmin (project.acts[(size_t) currentActIndex].length,
@@ -1419,11 +1450,11 @@ void ActGridComponent::paintChordAssistGhost (juce::Graphics& g)
 
         auto cell = cellBounds (hoverCol, r2).toFloat().reduced (2.0f, 3.0f);
         juce::Path outline;
-        outline.addRoundedRectangle (cell, 2.0f);
+        outline.addRoundedRectangle (cell, ui::theme().noteRadius);
         juce::Path dashed;
         const float dashes[] = { 3.0f, 3.0f };
         juce::PathStrokeType (1.5f).createDashedStroke (dashed, outline, dashes, 2);
-        g.setColour (juce::Colour (0xFFF5CB3A).withAlpha (off == offsets.front() ? 0.9f : 0.55f));
+        g.setColour (modePolyColour.withAlpha (off == offsets.front() ? 0.9f : 0.55f));
         g.fillPath (dashed);
     }
 }
@@ -2358,9 +2389,9 @@ void ActGridComponent::paintSelectionOverlay (juce::Graphics& g)
 
     auto r = cellBounds (colA, 0)
                  .getUnion (cellBounds (colB, rowCount() - 1));
-    g.setColour (juce::Colour (0xFF57C7FF).withAlpha (0.14f));
+    g.setColour (ui::theme().selection.withAlpha (0.14f));
     g.fillRect (r);
-    g.setColour (juce::Colour (0xFF57C7FF).withAlpha (0.75f));
+    g.setColour (ui::theme().selection.withAlpha (0.75f));
     g.drawRect (r, 2);
 }
 

@@ -1,6 +1,7 @@
 // ActsPanelComponent.cpp
 
 #include "ActsPanelComponent.h"
+#include "Theme.h"
 
 using namespace gridtheory;
 
@@ -12,16 +13,17 @@ namespace
     constexpr int kHeaderH  = 22;
     constexpr int kChipRadius = 4;
 
-    const juce::Colour bgColour        { 0xFF1A1A1A };
-    const juce::Colour accentColour    { 0xFFFF5A3C };
-    const juce::Colour accentText      { 0xFF1A1A1A };
-    const juce::Colour chipFill        { 0xFF242424 };
-    const juce::Colour chipFillInUse   { 0xFF2E1F1B };   // subtly warm for Acts referenced by the current Block
-    const juce::Colour outlineInUse    { 0xFFFF5A3C };
-    const juce::Colour outlineUnused   { 0xFF2A2A2A };
-    const juce::Colour labelColour     { 0xFF888888 };
-    const juce::Colour labelMuted      { 0xFF666666 };
-    const juce::Colour labelInUse      { 0xFFE8A58C };
+    namespace ui = gridtheory::ui;
+    const ui::ThemeColour bgColour        { &ui::Theme::actsBg };
+    const ui::ThemeColour accentColour    { &ui::Theme::actCurrent };
+    const ui::ThemeColour accentText      { &ui::Theme::actCurrentText };
+    const ui::ThemeColour chipFill        { &ui::Theme::control };
+    const ui::ThemeColour chipFillInUse   { &ui::Theme::actInUseFill };   // Acts referenced by the current Block
+    const ui::ThemeColour outlineInUse    { &ui::Theme::actInUseLine };
+    const ui::ThemeColour outlineUnused   { &ui::Theme::divider };
+    const ui::ThemeColour labelColour     { &ui::Theme::textMuted };
+    const ui::ThemeColour labelMuted      { &ui::Theme::textDim };
+    const ui::ThemeColour labelInUse      { &ui::Theme::actInUseText };
 }
 
 ActsPanelComponent::ActsPanelComponent (gridtheory::Project& p) : project (p)
@@ -138,7 +140,7 @@ void ActsPanelComponent::paint (juce::Graphics& g)
     auto firstChip = chipBounds (0);
     int labelY = juce::jmax (0, firstChip.getY() - kHeaderH + 2);
     g.setColour (labelColour);
-    g.setFont   (juce::FontOptions (11.0f));
+    g.setFont   (ui::font (ui::Role::Caption, 11.0f));
     g.drawText  ("Acts", 0, labelY, getWidth(), kHeaderH,
                  juce::Justification::centred);
 
@@ -162,27 +164,27 @@ void ActsPanelComponent::paint (juce::Graphics& g)
         if (isCurrent)
         {
             g.setColour (accentColour);
-            g.fillRoundedRectangle (r.toFloat(), (float) kChipRadius);
+            g.fillRoundedRectangle (r.toFloat(), juce::jmin ((float) kChipRadius, ui::theme().cellRadius + 1.0f));
         }
         else
         {
             g.setColour (isInUse ? chipFillInUse : chipFill);
-            g.fillRoundedRectangle (r.toFloat(), (float) kChipRadius);
+            g.fillRoundedRectangle (r.toFloat(), juce::jmin ((float) kChipRadius, ui::theme().cellRadius + 1.0f));
             if (isInUse)
             {
                 g.setColour (outlineInUse);
-                g.drawRoundedRectangle (r.toFloat().reduced (0.5f), (float) kChipRadius, 1.0f);
+                g.drawRoundedRectangle (r.toFloat().reduced (0.5f), juce::jmin ((float) kChipRadius, ui::theme().cellRadius + 1.0f), 1.0f);
             }
             else
             {
                 g.setColour (outlineUnused);
-                g.drawRoundedRectangle (r.toFloat().reduced (0.5f), (float) kChipRadius, 1.0f);
+                g.drawRoundedRectangle (r.toFloat().reduced (0.5f), juce::jmin ((float) kChipRadius, ui::theme().cellRadius + 1.0f), 1.0f);
             }
         }
 
         // Label
-        g.setColour (isCurrent ? accentText : (isInUse ? labelInUse : labelMuted));
-        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        g.setColour (isCurrent ? accentText.get() : (isInUse ? labelInUse.get() : labelMuted.get()));
+        g.setFont (ui::font (ui::Role::Mono, 13.0f, true));
         char c = (char) ('A' + i);
         g.drawText (juce::String (&c, 1), r, juce::Justification::centred);
     }

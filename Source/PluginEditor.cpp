@@ -5,6 +5,7 @@
 #include "UI/ContextMenus.h"
 #include "PatternHelpers.h"
 #include "SeqHelpers.h"
+#include "UI/Theme.h"
 
 namespace
 {
@@ -58,61 +59,107 @@ namespace
 
 namespace
 {
-    const juce::Colour bgColour        { 0xFF1A1A1A };
-    const juce::Colour accentColour    { 0xFFFF5A3C };
-    const juce::Colour textMutedColour { 0xFF888888 };
+    namespace ui = gridtheory::ui;
+    const ui::ThemeColour bgColour        { &ui::Theme::windowBg };
+    const ui::ThemeColour accentColour    { &ui::Theme::accent };
+    const ui::ThemeColour textMutedColour { &ui::Theme::textMuted };
 
     class SimpleButtonLF : public juce::LookAndFeel_V4
     {
     public:
-        SimpleButtonLF()
+        SimpleButtonLF() { applyThemeColours(); }
+
+        // Pushes the current theme into the JUCE colour IDs. Called again by
+        // GridTheoryEditor::applyTheme after a theme switch.
+        void applyThemeColours()
         {
-            setColour (juce::TextButton::buttonColourId,   juce::Colour (0xFF242424));
-            setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xFFFF5A3C));
-            setColour (juce::TextButton::textColourOffId,  juce::Colour (0xFFCCCCCC));
-            setColour (juce::TextButton::textColourOnId,   juce::Colour (0xFF1A1A1A));
+            const auto& t = ui::theme();
+            const bool classic = ui::themeIndex() == 0;
+            setColour (juce::TextButton::buttonColourId,   t.control);
+            setColour (juce::TextButton::buttonOnColourId, t.controlOn);
+            setColour (juce::TextButton::textColourOffId,  t.controlText);
+            setColour (juce::TextButton::textColourOnId,   t.controlOnText);
 
             // PopupMenu palette — matches the plugin chrome. Anything that calls
-            // showMenuAsync while this LF is registered inherits the dark theme.
-            setColour (juce::PopupMenu::backgroundColourId,              juce::Colour (0xFF1E1E1E));
-            setColour (juce::PopupMenu::textColourId,                    juce::Colour (0xFFD0D0D0));
-            setColour (juce::PopupMenu::headerTextColourId,              juce::Colour (0xFFFF5A3C));
-            setColour (juce::PopupMenu::highlightedBackgroundColourId,   juce::Colour (0xFFFF5A3C));
-            setColour (juce::PopupMenu::highlightedTextColourId,         juce::Colour (0xFF1A1A1A));
+            // showMenuAsync while this LF is registered inherits the theme.
+            setColour (juce::PopupMenu::backgroundColourId,              t.menuBg);
+            setColour (juce::PopupMenu::textColourId,                    t.menuText);
+            setColour (juce::PopupMenu::headerTextColourId,              t.accent);
+            setColour (juce::PopupMenu::highlightedBackgroundColourId,   t.controlOn);
+            setColour (juce::PopupMenu::highlightedTextColourId,         t.controlOnText);
 
             // AlertWindow (used for text entry — e.g. "rename drum lane")
-            setColour (juce::AlertWindow::backgroundColourId,            juce::Colour (0xFF1E1E1E));
-            setColour (juce::AlertWindow::textColourId,                  juce::Colour (0xFFD0D0D0));
-            setColour (juce::AlertWindow::outlineColourId,               juce::Colour (0xFF3A3A3A));
+            setColour (juce::AlertWindow::backgroundColourId,            t.menuBg);
+            setColour (juce::AlertWindow::textColourId,                  t.menuText);
+            setColour (juce::AlertWindow::outlineColourId,               t.menuOutline);
 
-            setColour (juce::ComboBox::backgroundColourId,               juce::Colour (0xFF242424));
-            setColour (juce::ComboBox::textColourId,                     juce::Colour (0xFFD0D0D0));
-            setColour (juce::ComboBox::outlineColourId,                  juce::Colour (0xFF383838));
-            setColour (juce::ComboBox::arrowColourId,                    juce::Colour (0xFFFF5A3C));
+            setColour (juce::ComboBox::backgroundColourId,               t.control);
+            setColour (juce::ComboBox::textColourId,                     t.menuText);
+            setColour (juce::ComboBox::outlineColourId,                  t.controlBorder);
+            setColour (juce::ComboBox::arrowColourId,                    classic ? t.accent : t.textMuted);
 
-            setColour (juce::Slider::thumbColourId,                      juce::Colour (0xFFFF5A3C));
-            setColour (juce::Slider::trackColourId,                      juce::Colour (0xFF4A4A4A));
-            setColour (juce::Slider::backgroundColourId,                 juce::Colour (0xFF2A2A2A));
-            setColour (juce::Slider::textBoxTextColourId,                juce::Colour (0xFFD0D0D0));
-            setColour (juce::Slider::textBoxBackgroundColourId,          juce::Colour (0xFF141414));
-            setColour (juce::Slider::textBoxOutlineColourId,             juce::Colour (0xFF383838));
+            setColour (juce::Slider::thumbColourId,                      t.accent);
+            setColour (juce::Slider::trackColourId,                      t.sliderTrack);
+            setColour (juce::Slider::backgroundColourId,                 t.sliderBg);
+            setColour (juce::Slider::textBoxTextColourId,                t.menuText);
+            setColour (juce::Slider::textBoxBackgroundColourId,          t.inset);
+            setColour (juce::Slider::textBoxOutlineColourId,             t.controlBorder);
 
-            setColour (juce::TextEditor::backgroundColourId,             juce::Colour (0xFF141414));
-            setColour (juce::TextEditor::textColourId,                   juce::Colour (0xFFD0D0D0));
-            setColour (juce::TextEditor::highlightColourId,              juce::Colour (0xFFFF5A3C));
-            setColour (juce::TextEditor::outlineColourId,                juce::Colour (0xFF3A3A3A));
-            setColour (juce::TextEditor::focusedOutlineColourId,         juce::Colour (0xFFFF5A3C));
+            setColour (juce::TextEditor::backgroundColourId,             t.inset);
+            setColour (juce::TextEditor::textColourId,                   t.menuText);
+            setColour (juce::TextEditor::highlightColourId,              classic ? t.accent : t.accent.withAlpha (0.4f));
+            setColour (juce::TextEditor::outlineColourId,                t.menuOutline);
+            setColour (juce::TextEditor::focusedOutlineColourId,         t.accent);
+
+            // Colour IDs Classic never set: Classic keeps JUCE's own V4
+            // values for them, the other themes take theme colours.
+            const std::pair<int, juce::Colour> extras[] = {
+                { juce::Label::textColourId, t.text },
+                { juce::ListBox::backgroundColourId, t.inset },
+                { juce::ToggleButton::textColourId, t.text },
+                { juce::ToggleButton::tickColourId, t.accent },
+                { juce::ToggleButton::tickDisabledColourId, t.textFaint },
+                { juce::TooltipWindow::backgroundColourId, t.menuBg },
+                { juce::TooltipWindow::textColourId, t.menuText },
+                { juce::TooltipWindow::outlineColourId, t.menuOutline },
+                { juce::ScrollBar::thumbColourId, t.sliderTrack },
+                { juce::ResizableWindow::backgroundColourId, t.windowBg },
+            };
+            static const juce::LookAndFeel_V4 reference;
+            for (const auto& [id, colour] : extras)
+                setColour (id, classic ? reference.findColour (id) : colour);
+        }
+
+        // Default-sans text anywhere in the plugin picks up the theme face.
+        juce::Typeface::Ptr getTypefaceForFont (const juce::Font& f) override
+        {
+            if (f.getTypefaceName() == juce::Font::getDefaultSansSerifFontName())
+                if (auto tf = ui::typefaceForDefaultSans (f.isBold()))
+                    return tf;
+            return LookAndFeel_V4::getTypefaceForFont (f);
         }
 
         // Tightens the row heights + uses a consistent font for the whole menu.
+        // Non-classic themes hand out fonts that carry the theme typeface
+        // explicitly: a Font resolved through the default-sans name caches its
+        // typeface per Font object, so text could keep the previous theme's
+        // face after a live switch.
+        static juce::Font themed (float size, bool bold = false)
+        {
+            if (ui::themeIndex() == 0)
+                return bold ? juce::Font (juce::FontOptions (size, juce::Font::bold))
+                            : juce::Font (juce::FontOptions (size));
+            return ui::uiFont (size, bold);
+        }
+
         juce::Font getPopupMenuFont() override
         {
-            return juce::Font (juce::FontOptions (14.5f));
+            return themed (14.5f);
         }
 
         juce::Font getComboBoxFont (juce::ComboBox&) override
         {
-            return juce::Font (juce::FontOptions (14.5f));
+            return themed (14.5f);
         }
 
         juce::Font getLabelFont (juce::Label& l) override
@@ -120,35 +167,119 @@ namespace
             // Respect explicitly-set small fonts (grid captions etc.); only
             // lift the default-sized ones.
             auto f = l.getFont();
-            return f.getHeight() < 12.0f ? f : juce::Font (juce::FontOptions (14.0f));
+            if (f.getHeight() < 12.0f)
+                return f;
+            return themed (14.0f);
         }
 
         juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
         {
-            return juce::Font (juce::FontOptions (
-                juce::jmin (15.0f, (float) buttonHeight * 0.62f)));
+            return themed (juce::jmin (15.0f, (float) buttonHeight * 0.62f));
         }
 
         juce::Font getTabButtonFont (juce::TabBarButton&, float) override
         {
-            return juce::Font (juce::FontOptions (15.0f));
+            return themed (15.0f);
         }
 
-        // Rounded chip-style buttons with hover/press feedback.
+        // Button face per theme style (ui::ButtonStyle). Classic = rounded
+        // chip with hover/press feedback.
         void drawButtonBackground (juce::Graphics& g, juce::Button& b,
                                    const juce::Colour& backgroundColour,
                                    bool shouldDrawButtonAsHighlighted,
                                    bool shouldDrawButtonAsDown) override
         {
+            const auto& t = ui::theme();
+            const float rad = t.controlRadius;
             auto r = b.getLocalBounds().toFloat().reduced (0.5f);
             auto base = backgroundColour;
-            if (shouldDrawButtonAsDown)             base = base.brighter (0.18f);
-            else if (shouldDrawButtonAsHighlighted) base = base.brighter (0.08f);
-            g.setColour (base);
-            g.fillRoundedRectangle (r, 5.0f);
-            g.setColour (b.getToggleState() ? base.brighter (0.3f)
-                                            : juce::Colour (0xFF383838));
-            g.drawRoundedRectangle (r, 5.0f, 1.0f);
+            const bool on = b.getToggleState();
+            const bool light = t.windowBg.getPerceivedBrightness() > 0.5f;
+            auto lift = [&] (juce::Colour c, float amt)
+            {
+                return light ? c.darker (amt * 0.5f) : c.brighter (amt);
+            };
+
+            switch (t.buttonStyle)
+            {
+                case ui::ButtonStyle::Chip:
+                {
+                    if (shouldDrawButtonAsDown)             base = base.brighter (0.18f);
+                    else if (shouldDrawButtonAsHighlighted) base = base.brighter (0.08f);
+                    g.setColour (base);
+                    g.fillRoundedRectangle (r, rad);
+                    g.setColour (on ? base.brighter (0.3f) : t.controlBorder);
+                    g.drawRoundedRectangle (r, rad, 1.0f);
+                    break;
+                }
+                case ui::ButtonStyle::Key:
+                {
+                    // Flat key face sitting on a dark lip: pressed keys lose
+                    // the lip (they are "down"), lit keys invert to cream.
+                    if (shouldDrawButtonAsHighlighted && ! shouldDrawButtonAsDown) base = lift (base, 0.06f);
+                    const float lip = shouldDrawButtonAsDown ? 0.0f : 2.0f;
+                    g.setColour (t.controlBorder);
+                    g.fillRoundedRectangle (r, rad);
+                    g.setColour (base);
+                    g.fillRoundedRectangle (r.withTrimmedBottom (lip).withTrimmedTop (shouldDrawButtonAsDown ? 1.0f : 0.0f), rad);
+                    if (! on)
+                    {
+                        g.setColour (juce::Colours::white.withAlpha (0.035f));
+                        g.fillRect (r.reduced (rad, 0.0f).withHeight (1.0f));
+                    }
+                    break;
+                }
+                case ui::ButtonStyle::Outline:
+                {
+                    if (on)
+                    {
+                        g.setColour (shouldDrawButtonAsDown ? lift (base, 0.15f) : base);
+                        g.fillRoundedRectangle (r, rad);
+                    }
+                    else
+                    {
+                        if (shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown)
+                        {
+                            g.setColour (t.controlBorder.withAlpha (shouldDrawButtonAsDown ? 0.35f : 0.18f));
+                            g.fillRoundedRectangle (r, rad);
+                        }
+                        g.setColour (t.controlBorder);
+                        g.drawRoundedRectangle (r, rad, 1.0f);
+                    }
+                    break;
+                }
+                case ui::ButtonStyle::Tonal:
+                {
+                    if (shouldDrawButtonAsDown)             base = lift (base, 0.14f);
+                    else if (shouldDrawButtonAsHighlighted) base = lift (base, 0.06f);
+                    g.setColour (base);
+                    g.fillRoundedRectangle (r, rad);
+                    g.setColour (on ? t.accent.withAlpha (0.55f) : t.controlBorder);
+                    g.drawRoundedRectangle (r, rad, 1.0f);
+                    break;
+                }
+            }
+        }
+
+        void drawButtonText (juce::Graphics& g, juce::TextButton& b,
+                             bool highlighted, bool down) override
+        {
+            if (! ui::theme().upperButtons)
+                return LookAndFeel_V4::drawButtonText (g, b, highlighted, down);
+
+            // Caps with a little tracking, like printed key legends. The
+            // Key style's lip takes 2px off the bottom, so centre above it.
+            auto font = getTextButtonFont (b, b.getHeight())
+                            .withHeight (juce::jmin (13.0f, (float) b.getHeight() * 0.52f))
+                            .withExtraKerningFactor (0.06f);
+            g.setFont (font);
+            g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId
+                                                          : juce::TextButton::textColourOffId)
+                           .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
+            auto r = b.getLocalBounds().reduced (3, 0).withTrimmedBottom (down ? 0 : 2);
+            if (down) r = r.translated (0, 1);
+            g.drawFittedText (b.getButtonText().toUpperCase(), r,
+                              juce::Justification::centred, 1, 0.8f);
         }
 
         void drawPopupMenuBackgroundWithOptions (juce::Graphics& g,
@@ -156,7 +287,7 @@ namespace
                                                  const juce::PopupMenu::Options&) override
         {
             g.fillAll (findColour (juce::PopupMenu::backgroundColourId));
-            g.setColour (juce::Colour (0xFF3A3A3A));
+            g.setColour (ui::theme().menuOutline);
             g.drawRect (0, 0, width, height, 1);
         }
     };
@@ -181,11 +312,18 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
 {
     setSize (1020, 700);
 
+    ui::loadSavedThemeOnce();
+    sharedLF().applyThemeColours();
+
     // Applying the shared LookAndFeel to the editor (and to the global
     // default) ensures every PopupMenu — including submenus and ones opened
     // without an explicit target component — renders with the dark theme.
     setLookAndFeel (&sharedLF());
     juce::LookAndFeel::setDefaultLookAndFeel (&sharedLF());
+    // Member components may already have resolved default-sans fonts
+    // against the previous default LookAndFeel; drop those so text picks up
+    // the theme typeface (sharedLF().getTypefaceForFont).
+    juce::Typeface::clearTypefaceCache();
 
     // Resizable with a corner grip. Permissive bounds; layout smooths the
     // pixel-jitter that used to plague the grid via cellBounds using integer
@@ -377,8 +515,8 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // ---- Inline ARP bar ----------------------------------------------------
     {
         addChildComponent (arpBarLabel);
-        arpBarLabel.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-        arpBarLabel.setColour (juce::Label::textColourId, juce::Colour (0xFFFF5A3C));
+        arpBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));
+        arpBarLabel.setColour (juce::Label::textColourId, ui::theme().arpAccent);
         arpBarLabel.setJustificationType (juce::Justification::centredLeft);
 
         addChildComponent (arpPatternBox);
@@ -467,8 +605,8 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         chordBtn.setVisible (false);   // stays wired for legacy Mode::Chord acts
 
         addChildComponent (chordBarLabel);
-        chordBarLabel.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-        chordBarLabel.setColour (juce::Label::textColourId, juce::Colour (0xFFF5CB3A));
+        chordBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));
+        chordBarLabel.setColour (juce::Label::textColourId, ui::theme().chordAccent);
         chordBarLabel.setJustificationType (juce::Justification::centredLeft);
 
         addChildComponent (chordAssistBtn);
@@ -802,6 +940,12 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // that is only ever compared for INEQUALITY, so it must be sampled here
     // rather than assumed to start at zero.
     lastSeenStateVersion = processor.getStateVersion();
+
+    // Children created before setLookAndFeel (slider text boxes in the LFO
+    // strips, combo boxes) cached the default LookAndFeel's colours; push the
+    // themed ones through the whole tree once everything exists.
+    if (ui::themeIndex() != 0)
+        applyTheme();
 
     startTimerHz (60);
 }
@@ -2318,11 +2462,25 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
 {
     g.fillAll (bgColour);
 
-    g.setColour (accentColour);
-    // Matches Loop Saboteur's heavy display font. Falls back gracefully if
-    // Impact isn't installed (JUCE picks the closest available).
-    g.setFont   (juce::FontOptions ("Impact", 26.0f, juce::Font::plain));
-    g.drawText  ("GRID THEORY", 20, 8, 220, 34, juce::Justification::left);
+    const auto& T = ui::theme();
+
+    // Wordmark. Classic matches Loop Saboteur's heavy display font (Impact,
+    // falling back gracefully if it isn't installed); other themes use their
+    // own display face. Kept inside x < 196 so the version tag and LEDs (and
+    // their hardcoded repaint rects in timerCallback) stay where they are.
+    {
+        int x = 20;
+        if (T.displayMark)
+        {
+            g.setColour (T.accent);
+            g.fillRect (20, 20, 8, 8);
+            x = 34;
+        }
+        g.setColour (T.displayColour);
+        g.setFont   (ui::font (ui::Role::Display, T.displaySize));
+        g.drawFittedText (T.displayUpper ? "GRID THEORY" : "Grid Theory",
+                          x, 8, 196 - x, 34, juce::Justification::centredLeft, 1, 0.8f);
+    }
 
     // Version tag — read straight off the build so it can never drift from
     // CMakeLists (which is the single source of truth; see the VERSION block
@@ -2334,7 +2492,7 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
     const juce::String versionText = "v?";
    #endif
     g.setColour (textMutedColour);
-    g.setFont   (juce::FontOptions (11.0f));
+    g.setFont   (ui::font (ui::Role::Mono, 11.0f));
     g.drawText  (versionText, 200, 20, 44, 20, juce::Justification::left);
 
     // Transport LED (green) and MIDI-output activity LED (orange) — placed
@@ -2343,7 +2501,7 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
     // mode-button row clear of this cluster.
     {
         juce::Rectangle<float> ledTransport (246.0f, 25.0f, 7.0f, 7.0f);
-        g.setColour (transportActive ? juce::Colour (0xFF4ADB6C) : juce::Colour (0xFF2A2A2A));
+        g.setColour (transportActive ? T.ledTransport : T.ledOff);
         g.fillEllipse (ledTransport);
 
         // Paint from midiActivityLedShown, not from the raw counter: the timer
@@ -2351,9 +2509,7 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         // counter here could render a state the timer never asked for (and
         // never scheduled a repaint to correct).
         juce::Rectangle<float> ledMidi (258.0f, 25.0f, 7.0f, 7.0f);
-        g.setColour (midiActivityLedShown
-                     ? juce::Colour (0xFFFF9C3C)
-                     : juce::Colour (0xFF2A2A2A));
+        g.setColour (midiActivityLedShown ? T.ledMidi : T.ledOff);
         g.fillEllipse (ledMidi);
     }
 
@@ -2361,11 +2517,11 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
     // (MODE vs ARRANGE vs global actions) instead of one undifferentiated
     // row of chips.
     {
-        auto caption = [&g] (juce::Rectangle<int> r, const char* text)
+        auto caption = [&g, &T] (juce::Rectangle<int> r, const char* text)
         {
             if (r.isEmpty()) return;
-            g.setColour (juce::Colour (0xFF6A6A6A));
-            g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
+            g.setColour (T.caption);
+            g.setFont (ui::font (ui::Role::Caption, 8.5f, true));
             g.drawText (text, r.getX() + 1, r.getY() - 10, r.getWidth(), 9,
                         juce::Justification::centredLeft);
         };
@@ -2373,9 +2529,9 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         caption (arrangeClusterR, "ARRANGE");
         caption (globalClusterR,  "GLOBAL");
 
-        auto divider = [&g] (int x, int y0, int y1)
+        auto divider = [&g, &T] (int x, int y0, int y1)
         {
-            g.setColour (juce::Colour (0xFF2E2E2E));
+            g.setColour (T.dividerSoft);
             g.drawLine ((float) x, (float) y0, (float) x, (float) y1, 1.0f);
         };
         if (! modeClusterR.isEmpty())
@@ -2385,24 +2541,24 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
             divider (x, chipRowR.getY() + 3, chipRowR.getBottom() - 3);
     }
 
-    g.setColour (juce::Colour (0xFF2A2A2A));
+    g.setColour (T.divider);
     g.drawLine (0.0f, 48.0f, (float) content.getWidth(), 48.0f, 1.0f);
 
     // Left rail chrome — darker column with captioned groups and a divider
     // separating it from the grid area.
     if (! leftRailR.isEmpty())
     {
-        g.setColour (juce::Colour (0xFF131313));
+        g.setColour (T.railBg);
         g.fillRect (leftRailR);
-        g.setColour (juce::Colour (0xFF2A2A2A));
+        g.setColour (T.divider);
         g.drawLine ((float) leftRailR.getRight(), (float) leftRailR.getY(),
                     (float) leftRailR.getRight(), (float) leftRailR.getBottom(), 1.0f);
 
-        auto railCaption = [&g] (juce::Rectangle<int> r, const char* text)
+        auto railCaption = [&g, &T] (juce::Rectangle<int> r, const char* text)
         {
             if (r.isEmpty()) return;
-            g.setColour (juce::Colour (0xFF6A6A6A));
-            g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
+            g.setColour (T.caption);
+            g.setFont (ui::font (ui::Role::Caption, 8.5f, true));
             g.drawText (text, r.withTrimmedLeft (1),
                         juce::Justification::bottomLeft);
         };
@@ -2416,20 +2572,20 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
 
     // Settings row background (below the top bar, right of the rail).
     const int railW = leftRailR.getWidth();
-    g.setColour (juce::Colour (0xFF151515));
+    g.setColour (T.toolbarBg);
     g.fillRect (railW, 48, content.getWidth() - railW, 32);
-    g.setColour (juce::Colour (0xFF2A2A2A));
+    g.setColour (T.divider);
     g.drawLine ((float) railW, 80.0f, (float) content.getWidth(), 80.0f, 1.0f);
 
     // ARP bar backdrop (Arp mode only) — accent-tabbed strip so the inline
     // arp controls read as one labelled unit.
     if (! arpBarBounds.isEmpty())
     {
-        g.setColour (juce::Colour (0xFF181512));
+        g.setColour (T.arpBarBg);
         g.fillRect (arpBarBounds);
-        g.setColour (juce::Colour (0xFFFF5A3C).withAlpha (0.8f));
+        g.setColour (T.arpAccent.withAlpha (0.8f));
         g.fillRect (arpBarBounds.getX(), arpBarBounds.getY(), 3, arpBarBounds.getHeight());
-        g.setColour (juce::Colour (0xFF2A2A2A));
+        g.setColour (T.divider);
         g.drawLine ((float) arpBarBounds.getX(), (float) arpBarBounds.getBottom(),
                     (float) arpBarBounds.getRight(), (float) arpBarBounds.getBottom(), 1.0f);
     }
@@ -2437,11 +2593,11 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
     // CHORD bar backdrop (Poly mode) — same treatment, yellow accent tab.
     if (! chordBarBounds.isEmpty())
     {
-        g.setColour (juce::Colour (0xFF181712));
+        g.setColour (T.chordBarBg);
         g.fillRect (chordBarBounds);
-        g.setColour (juce::Colour (0xFFF5CB3A).withAlpha (0.8f));
+        g.setColour (T.chordAccent.withAlpha (0.8f));
         g.fillRect (chordBarBounds.getX(), chordBarBounds.getY(), 3, chordBarBounds.getHeight());
-        g.setColour (juce::Colour (0xFF2A2A2A));
+        g.setColour (T.divider);
         g.drawLine ((float) chordBarBounds.getX(), (float) chordBarBounds.getBottom(),
                     (float) chordBarBounds.getRight(), (float) chordBarBounds.getBottom(), 1.0f);
     }
@@ -2654,6 +2810,32 @@ void GridTheoryEditor::layoutContent()
     // the editor so it tracks live resizes.
     if (settingsPanel.isVisible())
         settingsPanel.setBounds (content.getLocalBounds());
+}
+
+void GridTheoryEditor::setThemeIndex (int index)
+{
+    ui::setTheme (index);
+    ui::saveThemeChoice (ui::themeIndex());
+    applyTheme();
+}
+
+void GridTheoryEditor::applyTheme()
+{
+    sharedLF().applyThemeColours();
+    arpBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));
+    arpBarLabel.setColour (juce::Label::textColourId, ui::theme().arpAccent);
+    chordBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));
+    chordBarLabel.setColour (juce::Label::textColourId, ui::theme().chordAccent);
+    lfoPanel.applyTheme();
+    sendLookAndFeelChange();
+    content.repaint();
+    repaint();
+}
+
+void GridTheoryEditor::setSnapshotPlayhead (int step)
+{
+    actGrid.setPlayheadStep (step);
+    blockView.repaint();
 }
 
 void GridTheoryEditor::setUiScale (float s)

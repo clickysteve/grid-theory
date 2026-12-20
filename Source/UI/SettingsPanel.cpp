@@ -3,17 +3,19 @@
 #include "SettingsPanel.h"
 #include "../PluginEditor.h"
 #include "../PluginProcessor.h"
+#include "Theme.h"
 
 namespace
 {
     constexpr int kCornerRadius = 8;
 
-    const juce::Colour overlayColour { 0x99000000 };       // dim the editor behind
-    const juce::Colour panelColour   { 0xFF181818 };
-    const juce::Colour panelBorder   { 0xFF2A2A2A };
-    const juce::Colour sectionLabel  { 0xFF8C8C8C };
-    const juce::Colour textPrimary   { 0xFFE0E0E0 };
-    const juce::Colour accentColour  { 0xFFFF5A3C };
+    namespace ui = gridtheory::ui;
+    const ui::ThemeColour overlayColour { &ui::Theme::overlay };   // dim the editor behind
+    const ui::ThemeColour panelColour   { &ui::Theme::panelBg };
+    const ui::ThemeColour panelBorder   { &ui::Theme::divider };
+    const ui::ThemeColour sectionLabel  { &ui::Theme::textMuted };
+    const ui::ThemeColour textPrimary   { &ui::Theme::textStrong };
+    const ui::ThemeColour accentColour  { &ui::Theme::accent };
 
     // -----------------------------------------------------------------------
     // Shared "click row" widget used by every tab. A label sits on the left
@@ -31,14 +33,14 @@ namespace
             auto r = getLocalBounds();
             if (isMouseOver())
             {
-                g.setColour (juce::Colour (0xFF252525));
-                g.fillRoundedRectangle (r.toFloat(), 4.0f);
+                g.setColour (ui::theme().control);
+                g.fillRoundedRectangle (r.toFloat(), juce::jmin (4.0f, ui::theme().controlRadius));
             }
             g.setColour (textPrimary);
             g.setFont (juce::FontOptions (15.0f));
             g.drawText (label, r.reduced (10, 0), juce::Justification::centredLeft);
             g.setColour (accentColour);
-            g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+            g.setFont (ui::font (ui::Role::Mono, 14.0f, true));
             g.drawText (value, r.reduced (10, 0), juce::Justification::centredRight);
         }
         void mouseDown  (const juce::MouseEvent&) override { if (onClick) onClick(); }
@@ -92,7 +94,7 @@ namespace
             };
 
             list.setMultipleSelectionEnabled (false);
-            list.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xFF141414));
+            list.setColour (juce::ListBox::backgroundColourId, ui::theme().inset);
             list.setRowHeight (24);
             list.setModel (&model);
             refreshList();
@@ -134,7 +136,7 @@ namespace
             {
                 if (row < 0 || row >= names.size()) return;
                 if (selected) { g.setColour (accentColour); g.fillRect (0, 0, w, h); }
-                g.setColour (selected ? juce::Colour (0xFF1A1A1A) : textPrimary);
+                g.setColour (selected ? ui::theme().onAccent : textPrimary.get());
                 g.setFont (juce::FontOptions (12.0f));
                 g.drawText (names[row], 8, 0, w - 16, h, juce::Justification::centredLeft);
             }
@@ -351,8 +353,14 @@ namespace
     public:
         explicit DisplayTab (GridTheoryEditor& e) : editor (e)
         {
-            for (auto* r : { &auditionRow, &pageRow, &actRow, &scaleRow })
+            for (auto* r : { &auditionRow, &pageRow, &actRow, &scaleRow, &themeRow })
                 addAndMakeVisible (r);
+            themeRow.onClick = [this]
+            {
+                // Cycle through the themes. Per machine, not per project.
+                editor.setThemeIndex ((ui::themeIndex() + 1) % ui::numThemes());
+                refresh();
+            };
             auditionRow.onClick = [this] { editor.toggleAudition(); refresh(); };
             pageRow    .onClick = [this] { editor.toggleBlockPageFollow(); refresh(); };
             actRow     .onClick = [this] { editor.toggleFollowActiveAct(); refresh(); };
@@ -381,6 +389,8 @@ namespace
             actRow     .setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
             scaleRow   .setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
+            themeRow   .setBounds (r.removeFromTop (36));
         }
         void refresh()
         {
@@ -388,6 +398,7 @@ namespace
             pageRow    .setValue (editor.isBlockPageFollowEnabled()  ? "On" : "Off");
             actRow     .setValue (editor.isFollowActiveActEnabled()  ? "On" : "Off");
             scaleRow   .setValue (juce::String (juce::roundToInt (editor.getUiScale() * 100.0f)) + "%");
+            themeRow   .setValue (ui::themeName (ui::themeIndex()));
         }
 
     private:
@@ -396,6 +407,7 @@ namespace
         ClickRow pageRow     { "Block page follows playhead","Off" };
         ClickRow actRow      { "Grid follows active Act",    "Off" };
         ClickRow scaleRow    { "UI scale (click to cycle)",  "100%" };
+        ClickRow themeRow    { "Theme (click to cycle)",     "Classic" };
     };
 
 }
@@ -410,8 +422,13 @@ SettingsPanel::SettingsPanel (GridTheoryProcessor& p, GridTheoryEditor& e)
     tabs.setIndent (8);
     tabs.setColour (juce::TabbedComponent::backgroundColourId, panelColour);
     tabs.setColour (juce::TabbedButtonBar::tabOutlineColourId, juce::Colour (0x00000000));
+    if (ui::themeIndex() != 0)
+    {
+        tabs.setColour (juce::TabbedButtonBar::tabTextColourId,   ui::theme().textMuted);
+        tabs.setColour (juce::TabbedButtonBar::frontTextColourId, ui::theme().textStrong);
+    }
 
-    auto tabColour = juce::Colour (0xFF1F1F1F);
+    auto tabColour = ui::themeIndex() == 0 ? juce::Colour (0xFF1F1F1F) : ui::theme().inset;
     tabs.addTab ("Presets", tabColour, new PresetsTab (processor),    true);
     tabs.addTab ("MIDI",    tabColour, new MidiTab    (processor),    true);
     tabs.addTab ("Clock",   tabColour, new ClockTab   (processor, editor), true);
@@ -449,16 +466,16 @@ void SettingsPanel::paint (juce::Graphics& g)
 
     // Settings panel container.
     g.setColour (panelColour);
-    g.fillRoundedRectangle (panelBounds.toFloat(), (float) kCornerRadius);
+    const float corner = juce::jmin ((float) kCornerRadius, ui::theme().panelRadius + 2.0f);
+    g.fillRoundedRectangle (panelBounds.toFloat(), corner);
     g.setColour (panelBorder);
-    g.drawRoundedRectangle (panelBounds.toFloat().reduced (0.5f),
-                            (float) kCornerRadius, 1.5f);
+    g.drawRoundedRectangle (panelBounds.toFloat().reduced (0.5f), corner, 1.5f);
 
     // Title — important: don't mutate panelBounds here (resized() owns it).
     auto titleStrip = panelBounds.withHeight (44);
     g.setColour (textPrimary);
-    g.setFont (juce::FontOptions ("Impact", 24.0f, juce::Font::plain));
-    g.drawText ("SETTINGS",
+    g.setFont (ui::font (ui::Role::Display, 24.0f * ui::theme().displaySize / 26.0f));
+    g.drawText (ui::theme().displayUpper ? "SETTINGS" : "Settings",
                 titleStrip.reduced (16, 8),
                 juce::Justification::centredLeft);
 }

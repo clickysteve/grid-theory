@@ -9,6 +9,7 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Theme.h"
 
 namespace gridtheory
 {
@@ -52,19 +53,20 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (juce::Colour (0xF01A1A1A));
-        g.fillRoundedRectangle (r, 6.0f);
-        g.setColour (juce::Colour (0xFFFF8A3C).withAlpha (0.8f));
-        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        const auto& T = gridtheory::ui::theme();
+        g.setColour (T.windowBg.withAlpha (0.94f));
+        g.fillRoundedRectangle (r, T.panelRadius);
+        g.setColour (T.variationLine.withAlpha (0.8f));
+        g.drawRoundedRectangle (r, T.panelRadius, 1.0f);
 
-        static const juce::Font labelFont (juce::FontOptions (11.0f, juce::Font::bold));
-        static const juce::Font countFont (juce::FontOptions (11.0f));
+        const auto& labelFont = gridtheory::ui::uiFont (11.0f, true);
+        const auto& countFont = gridtheory::ui::font (gridtheory::ui::Role::Mono, 11.0f);
         g.setFont (labelFont);
-        g.setColour (juce::Colour (0xFFDDDDDD));
+        g.setColour (T.textStrong);
         g.drawText (label, labelArea, juce::Justification::centredLeft, true);
 
         g.setFont (countFont);
-        g.setColour (juce::Colour (0xFFFFB27A));
+        g.setColour (T.variationText);
         const juce::String pos = curIndex == 0
             ? juce::String ("original")
             : juce::String (curIndex) + " / " + juce::String (curCount - 1);

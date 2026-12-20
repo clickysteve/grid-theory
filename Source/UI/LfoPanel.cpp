@@ -10,14 +10,22 @@
 // two levels down in a modal.
 
 #include "LfoPanel.h"
+#include "Theme.h"
 #include "../PluginProcessor.h"
 
 namespace
 {
-    const juce::Colour accentColour  { 0xFFFF5A3C };
-    const juce::Colour panelBgColour { 0xFF141414 };
-    const juce::Colour titleColour   { 0xFFE0E0E0 };
-    const juce::Colour captionColour { 0xFF6A6A6A };
+    namespace ui = gridtheory::ui;
+    const ui::ThemeColour accentColour  { &ui::Theme::accent };
+    const ui::ThemeColour panelBgColour { &ui::Theme::inset };
+    const ui::ThemeColour titleColour   { &ui::Theme::textStrong };
+    const ui::ThemeColour captionColour { &ui::Theme::caption };
+
+    void styleCaptionLabel (juce::Label& l)
+    {
+        l.setColour (juce::Label::textColourId, ui::theme().textMuted);
+        l.setFont (ui::font (ui::Role::Caption, 11.5f));
+    }
 
     constexpr const char* kLfoShapeNames[] = {
         "Sine", "Triangle", "Saw", "Square", "S&H", "AHD Env", "Vel Follow"
@@ -39,14 +47,15 @@ namespace
         void paint (juce::Graphics& g) override
         {
             auto r = getLocalBounds().toFloat().reduced (2.0f);
-            g.setColour (juce::Colour (0xFF111111));
-            g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (juce::Colour (0xFF2A2A2A));
-            g.drawRoundedRectangle (r, 3.0f, 1.0f);
+            const auto& T = ui::theme();
+            g.setColour (T.arrangeBg);
+            g.fillRoundedRectangle (r, T.cellRadius);
+            g.setColour (T.divider);
+            g.drawRoundedRectangle (r, T.cellRadius, 1.0f);
 
             // Centerline.
             float cy = r.getCentreY();
-            g.setColour (juce::Colour (0xFF333333));
+            g.setColour (T.dividerSoft);
             g.drawLine (r.getX(), cy, r.getRight(), cy, 1.0f);
 
             float ampScale = juce::jlimit (0.05f, 1.0f, std::abs (depth));
@@ -104,7 +113,7 @@ namespace
                 float ph = juce::jlimit (0.0f, 1.0f, livePhase);
                 float x = r.getX() + ph * r.getWidth();
                 float y = cy - shapeValue (ph) * amp;
-                g.setColour (juce::Colours::white);
+                g.setColour (ui::theme().textStrong);
                 g.fillEllipse (x - 2.5f, y - 2.5f, 5.0f, 5.0f);
             }
         }
@@ -158,8 +167,8 @@ namespace
             {
                 addAndMakeVisible (l);
                 l.setText (text, juce::dontSendNotification);
-                l.setColour (juce::Label::textColourId, juce::Colour (0xFF888888));
-                l.setFont (juce::FontOptions (11.5f));
+                l.setComponentID ("lfoCaption");   // restyled by LfoPanel::applyTheme
+                styleCaptionLabel (l);
                 l.setInterceptsMouseClicks (false, false);
             };
             initLabel (shapeLbl,  "Shape");
@@ -355,14 +364,15 @@ namespace
         void paint (juce::Graphics& g) override
         {
             auto r = getLocalBounds().toFloat().reduced (1.0f);
-            g.setColour (juce::Colour (0xFF161616));
-            g.fillRoundedRectangle (r, 5.0f);
-            g.setColour (juce::Colour (0xFF2A2A2A));
-            g.drawRoundedRectangle (r, 5.0f, 1.0f);
+            const auto& T = ui::theme();
+            g.setColour (T.cardBg);
+            g.fillRoundedRectangle (r, juce::jmin (5.0f, T.panelRadius));
+            g.setColour (T.divider);
+            g.drawRoundedRectangle (r, juce::jmin (5.0f, T.panelRadius), 1.0f);
 
             // Slot number in the left gutter.
-            g.setColour (juce::Colour (0xFFE0E0E0));
-            g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            g.setColour (T.textStrong);
+            g.setFont (ui::font (ui::Role::Mono, 13.0f, true));
             g.drawText (juce::String (slot + 1),
                         4, 0, 14, getHeight(), juce::Justification::centred);
 
@@ -371,7 +381,7 @@ namespace
             if (cfg.crossModTarget >= 0 && std::abs (cfg.crossModAmount) >= 0.001f)
             {
                 g.setColour (accentColour);
-                g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+                g.setFont (ui::font (ui::Role::Mono, 8.0f, true));
                 g.drawText ("X" + juce::String (cfg.crossModTarget + 1),
                             2, getHeight() - 14, 18, 10, juce::Justification::centred);
             }
@@ -641,19 +651,20 @@ LfoPanel::~LfoPanel() = default;
 void LfoPanel::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
+    const auto& T = ui::theme();
     g.setColour (panelBgColour);
-    g.fillRoundedRectangle (r, 6.0f);
-    g.setColour (juce::Colour (0xFF2A2A2A));
-    g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
+    g.fillRoundedRectangle (r, T.panelRadius);
+    g.setColour (T.divider);
+    g.drawRoundedRectangle (r.reduced (0.5f), T.panelRadius, 1.0f);
 
     // Title strip — "MOD" in the display face, with a one-line reminder of
     // what the Act tabs below it are for.
     g.setColour (titleColour);
-    g.setFont (juce::FontOptions ("Impact", 20.0f, juce::Font::plain));
+    g.setFont (ui::font (ui::Role::Display, 20.0f * T.displaySize / 26.0f));
     g.drawText ("MOD", 14, 8, 80, 22, juce::Justification::centredLeft);
 
     g.setColour (captionColour);
-    g.setFont (juce::FontOptions (10.5f));
+    g.setFont (ui::font (ui::Role::Caption, 10.5f));
     g.drawText ("4 LFOs per Act - right-click a strip for cross-mod",
                 72, 10, juce::jmax (0, getWidth() - 86), 18,
                 juce::Justification::centredLeft);
@@ -681,4 +692,20 @@ void LfoPanel::visibilityChanged()
         body->startAnim();
     else
         body->stopAnim();
+}
+
+void LfoPanel::applyTheme()
+{
+    std::function<void (juce::Component&)> walk = [&walk] (juce::Component& c)
+    {
+        for (auto* child : c.getChildren())
+        {
+            if (auto* l = dynamic_cast<juce::Label*> (child))
+                if (l->getComponentID() == "lfoCaption")
+                    styleCaptionLabel (*l);
+            walk (*child);
+        }
+    };
+    walk (*this);
+    repaint();
 }
