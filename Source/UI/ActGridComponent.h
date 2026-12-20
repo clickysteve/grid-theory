@@ -210,6 +210,7 @@ private:
     void showConditionMenu (int absStep, juce::Point<int> screenPos);
     void showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx);
     void showLaneRateMenu   (juce::PopupMenu& parent, int laneIdx);
+    void showLaneSwingMenu  (juce::PopupMenu& parent, int laneIdx);
     juce::Rectangle<int> cellBounds (int col, int row) const;
     // Rect the playhead column + sweep glow occupy right now (for repaints).
     juce::Rectangle<int> playheadRegion() const;

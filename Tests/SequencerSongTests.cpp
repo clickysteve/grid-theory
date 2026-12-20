@@ -663,6 +663,109 @@ int main()
         CHECK (tailOk, "cycle: a note ringing across the loop point ends naturally" + tag);
     }
 
+    // --- 21. Per-lane swing ----------------------------------------------------
+    // 16-step Drum Act, kick (36) and hat (42) on every step. One step is
+    // 5512.5 samples; 50% swing pushes odd steps 1378 samples late. First the
+    // hat swings on its own over a straight Act, then the Act swings and the
+    // kick opts out with its own "straight" setting.
+    for (int variant = 0; variant < 2; ++variant)
+    {
+        Project project;
+        project.songModeEnabled = false;
+        project.blockSequencerEnabled = false;
+        auto& a = project.acts[0];
+        a.mode = Mode::Drum;
+        a.length = 16;
+        a.seqRateDivision = 16;
+        DrumLane kick; kick.midiNote = 36;
+        DrumLane hat;  hat.midiNote  = 42;
+        if (variant == 0) { a.microTiming = 0.0f; hat.swing  = 0.5f; }
+        else              { a.microTiming = 0.5f; kick.swing = 0.0f; }
+        a.drum.lanes = { kick, hat };
+        for (int i = 0; i < 16; ++i)
+            for (int p : { 36, 42 })
+            {
+                Note n; n.pitch = p; n.gate = 0.25f;
+                a.steps[(size_t) i].notes.push_back (n);
+            }
+        CHECK (actIsPolymetric (a), "lane swing: a lane's own swing takes the per-lane path");
+
+        auto notes = runCycling (project, 0.0, 64.0, false, 4 * 22050 - 1000);
+        const std::string tag = variant == 0 ? " (hat swings, Act straight)"
+                                             : " (Act swings, kick straight)";
+        const auto& k = notes[36];
+        const auto& hh = notes[42];
+        bool kickOk = k.size() == 16, hatOk = hh.size() == 16;
+        for (size_t i = 0; kickOk && i < k.size(); ++i)
+            if (std::abs ((double) k[i].on - i * 5512.5) > 1.5) kickOk = false;
+        for (size_t i = 0; hatOk && i < hh.size(); ++i)
+        {
+            const double want = i * 5512.5 + ((i & 1) ? 1378.125 : 0.0);
+            if (std::abs ((double) hh[i].on - want) > 1.5) hatOk = false;
+        }
+        CHECK (kickOk, "lane swing: kick plays straight" + tag
+                       + " (" + std::to_string (k.size()) + " hits)");
+        CHECK (hatOk,  "lane swing: hat swings its odd steps" + tag
+                       + " (" + std::to_string (hh.size()) + " hits)");
+    }
+
+    // --- 22. ONCE is per lane when swing splits a column ----------------------
+    // Kick straight, hat swung: step 1 holds both and carries ONCE, so the two
+    // lanes fire as separate groups. Each must play exactly once. (A column
+    // flag let the first group through and silenced the second for good.)
+    {
+        Harness h;
+        setupPolymeterAct (h, 0);
+        auto& a = h.project.acts[0];
+        a.steps[0].notes.clear();
+        for (int p : { 36, 42 })
+        {
+            Note n; n.pitch = p;
+            a.steps[1].notes.push_back (n);
+        }
+        a.drum.lanes[1].swing = 0.5f;
+        a.steps[1].trig.type = TrigConditionType::Once;
+        h.start();
+        auto c = h.noteOnsByPitchTo (11.9);
+        CHECK (c[36] == 1, "once/swing: kick fires once (got " + std::to_string (c[36]) + ")");
+        CHECK (c[42] == 1, "once/swing: hat fires once (got " + std::to_string (c[42]) + ")");
+    }
+
+    // --- 23. Host loop: restart trig counting vs count across passes ----------
+    // One-bar host cycle over a one-bar Act. Step 0 = 1:2 (pitch 60), step 8 =
+    // 1ST (pitch 64). Four passes. Restart: every pass is a first pass, so
+    // both play 4 times. Count across: 1:2 plays every other pass (2) and
+    // 1ST only once.
+    for (bool restart : { true, false })
+    {
+        Project project;
+        project.songModeEnabled = false;
+        project.blockSequencerEnabled = false;
+        project.loopRestartsTrigs = restart;
+        auto& a = project.acts[0];
+        a.mode = Mode::Poly;
+        a.length = 16;
+        a.seqRateDivision = 16;
+        { Note n; n.pitch = 60; a.steps[0].notes.push_back (n); }
+        a.steps[0].trig.type = TrigConditionType::Ratio;
+        a.steps[0].trig.ratioN = 1;
+        a.steps[0].trig.ratioM = 2;
+        { Note n; n.pitch = 64; a.steps[8].notes.push_back (n); }
+        a.steps[8].trig.type = TrigConditionType::First;
+
+        for (bool split : { false, true })
+        {
+            auto notes = runCycling (project, 0.0, 4.0, split, 4 * 4 * 22050 - 2000);
+            const std::string tag = std::string (restart ? " (restart" : " (count across")
+                                  + (split ? ", host splits)" : ", wrap mid-buffer)");
+            const int r = (int) notes[60].size(), f = (int) notes[64].size();
+            CHECK (r == (restart ? 4 : 2), "loop count: 1:2 step" + tag
+                                           + " (got " + std::to_string (r) + ")");
+            CHECK (f == (restart ? 4 : 1), "loop count: 1ST step" + tag
+                                           + " (got " + std::to_string (f) + ")");
+        }
+    }
+
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

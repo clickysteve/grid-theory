@@ -334,6 +334,32 @@ scheduled note-offs) and a shifted sample origin for the second stretch;
 DOES split at the cycle end gets the same soft restart (`loopWrapAtEdge`).
 Real rewinds/relocates keep the hard flush. Test 20 in SequencerSongTests
 (both host shapes; fails on the old engine).
+Lane swing + loop counting batch (2026-12-20, v0.6.0): **PER-LANE SWING**:
+`DrumLane::swing` (< 0 = follow `Act::microTiming`, 0..1 = own; serialised
+as `swing` on `<Lane>` only when >= 0). Read through `laneSwing()` /
+`laneHasOwnSwing()`; an own swing makes the Act take the per-lane path
+(`actIsPolymetric`). `LaneStepGroup` carries `swing` and lanes merge only
+when step AND swing match, so the walk applies each group's own swing.
+Consequences: Percent rolls once per group, and ONCE moved from a column
+flag to per-lane `laneOnceFired[act][laneBit][step]` (the column flag let
+the first swing group through and silenced the second forever). Export uses
+the group swing; `polymeterCycleSteps` doubles odd periods when swung.
+UI: lane menu "Swing" (Follow Act / Straight / 10..80%), label tag `S50`.
+**LOOP COUNTING**: `Project::loopRestartsTrigs` (default true, serialised).
+Soft cycle-wrap resets call `resetPlayState(! loopRestartsTrigs)`;
+`keepTrigHistory` skips clearing play counts, PRE flags, ONCE flags and
+Act/Block playCount. Hard rewinds still clear everything. Settings > Clock
+row "Host loop: step conditions". **FIX found by the new tests**: with a
+host that splits buffers at the cycle end, float drift put the loop-end
+boundary a hair inside the previous buffer and the wrapped window started a
+hair after the loop start, so the downbeat of a restarted pass could be
+skipped (and the next pass's first step fired a sample early with the old
+counters). The at-edge window now starts at the cycle start and a window
+overshooting the cycle end by <= 1e-9 ppq is trimmed back to it. Tests
+21-23 in SequencerSongTests (lane swing timing both ways, per-lane ONCE,
+loop counting in both modes and both host shapes).
+**Next:** check in Logic: swing a hat lane against a straight kick, and
+cycle a bar with a 1:2 step under both loop-counting settings.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

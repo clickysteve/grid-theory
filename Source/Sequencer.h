@@ -191,6 +191,10 @@ private:
 
     // Session-level ONCE flags, per (act, step) — 16 acts x 64 step max.
     std::array<std::array<bool, 64>, 16> onceFiredSession { { {} } };
+    // ONCE on the per-lane path is per (Act, lane, step): lanes on the same
+    // column can fire at different times (own length, rate or swing), and a
+    // column-wide flag let only the first of them ever play.
+    std::array<std::array<std::array<bool, 64>, kMaxDrumLanes + 1>, 16> laneOnceFired {};
 
     // ---- Per-layer ppq anchors --------------------------------------------
     // Playhead positions derive from (ppq - anchor) instead of absolute ppq,
@@ -278,7 +282,9 @@ private:
                        juce::MidiBuffer& outputMidi, juce::MidiBuffer* externalOnlyMidi);
     // reset() minus the sample clock and scheduled note-offs: used when a
     // host cycle wraps, so sounding notes end naturally.
-    void resetPlayState();
+    // keepTrigHistory: leave ratio/PRE/1ST/ONCE counters running (a host
+    // cycle wrap with Project::loopRestartsTrigs off).
+    void resetPlayState (bool keepTrigHistory = false);
     // rawStep is the pre-transport-mode counter; each lane group maps it
     // through its own length. laneMask limits which lanes may fire (one
     // boundary per lane group when the Act is polymetric).

@@ -239,6 +239,11 @@ struct DrumLane
     // SeqHelpers.h), so 2/2 and 1/1 are the same clock.
     int          rateNum         = 1;
     int          rateDen         = 1;
+
+    // Per-lane swing: < 0 follows the Act's swing (Act::microTiming, the
+    // default); 0..1 is this lane's own amount, so the hats can swing while
+    // the kick stays straight. See laneSwing() in SeqHelpers.h.
+    float        swing           = -1.0f;
 };
 
 struct DrumSettings
@@ -463,6 +468,13 @@ struct Project
     // OFF — most users start by writing one Act at a time, and turning
     // SEQ ON is the explicit move when they're ready to chain blocks.
     bool  blockSequencerEnabled = false;
+
+    // What a host cycle (Logic's loop) does to trig history when it wraps.
+    // true (default, the original behaviour): every pass starts fresh, so
+    // ratios, PRE, 1ST and ONCE count from the loop start each time.
+    // false: counting carries on across passes, so a 1:8 step in a 4-bar
+    // loop plays every other pass. Positions restart either way.
+    bool  loopRestartsTrigs     = true;
     // UI-only — collapses the Block region in the editor. Doesn't affect
     // the sequencer; just hides the strip so the Act grid takes its room.
     bool  blockRegionVisible    = true;

@@ -52,7 +52,7 @@ namespace
     // stepScale: lane step length in Act steps (per-lane rate), 1 otherwise.
     void renderStepGroup (const Act& act, int raw, int stepIdx, juce::uint32 laneMask,
                           double atPpq, const PLockResolved& outerLocks, RenderState& rs,
-                          double stepScale);
+                          double stepScale, float swing);
 
     // Render ONE step of lane clock `clock` (raw counter `raw` on that clock)
     // firing at absolute ppq `atPpq`. A polymetric Drum Act fans out into one
@@ -66,7 +66,8 @@ namespace
         const int nGroups = laneStepGroups (act, raw, groups, clock);
         for (int gi = 0; gi < nGroups; ++gi)
             renderStepGroup (act, raw, groups[gi].stepIdx, groups[gi].laneMask,
-                             atPpq, outerLocks, rs, clock.actStepsPerLaneStep());
+                             atPpq, outerLocks, rs, clock.actStepsPerLaneStep(),
+                             groups[gi].swing);
     }
 
     // Render every step of the Act's NON-unity lane clocks whose base time
@@ -93,7 +94,7 @@ namespace
 
     void renderStepGroup (const Act& act, int raw, int stepIdx, juce::uint32 laneMask,
                           double atPpq, const PLockResolved& outerLocks, RenderState& rs,
-                          double stepScale)
+                          double stepScale, float swing)
     {
         stepIdx = juce::jlimit (0, 63, stepIdx);
         const auto& step  = act.steps[(size_t) stepIdx];
@@ -134,7 +135,7 @@ namespace
 
         // Swing + per-step humanise nudge shift the audible fire time.
         const double firePpq = atPpq
-                             + swingOffsetPpq (raw, stepPpq, act.microTiming)
+                             + swingOffsetPpq (raw, stepPpq, swing)
                              + (double) juce::jlimit (-0.5f, 0.5f, step.timingNudge) * stepPpq;
 
         PLockResolved pl = mergeLocks (resolvePLocks (evalStep->pLocks), outerLocks);
@@ -375,12 +376,18 @@ int polymeterCycleSteps (const Act& act)
         N = N / gcd64 (N, n) * n;
     }
 
+    // Swing alternates on the clock's raw parity, so a swung loop of odd
+    // length only repeats exactly after two passes.
+    auto swungPeriod = [] (juce::int64 len, float swing)
+    { return (swing > 0.0f && (len & 1) != 0) ? len * 2 : len; };
+
     const juce::int64 cap = (juce::int64) kMaxExportSteps * N;
-    juce::int64 cycle = (juce::int64) al * N;
+    juce::int64 cycle = swungPeriod (al, juce::jlimit (0.0f, 1.0f, act.microTiming)) * N;
     for (const auto& lane : act.drum.lanes)
     {
         const auto r = laneRate (lane);
-        const juce::int64 l = (juce::int64) laneLength (act, lane) * r.den * (N / r.num);
+        const juce::int64 l = swungPeriod (laneLength (act, lane), laneSwing (act, lane))
+                            * r.den * (N / r.num);
         cycle = cycle / gcd64 (cycle, l) * l;
         if (cycle > cap) break;
     }

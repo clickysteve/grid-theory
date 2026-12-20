@@ -264,10 +264,36 @@ namespace
         explicit ClockTab (GridTheoryProcessor& p, GridTheoryEditor& e)
             : processor (p), editor (e),
               srcRow ("Clock source", "Host sync"),
-              tapRow ("Tap tempo (sets internal BPM)", "120 BPM")
+              tapRow ("Tap tempo (sets internal BPM)", "120 BPM"),
+              loopRow ("Host loop: step conditions", "Restart each pass")
         {
             addAndMakeVisible (srcRow);
             addAndMakeVisible (tapRow);
+            addAndMakeVisible (loopRow);
+            // What a DAW loop does to ratios, PRE, 1ST and ONCE when it
+            // wraps (Project::loopRestartsTrigs). Restart: every pass counts
+            // from the loop start. Count across: counting carries on, so a
+            // 1:8 step in a 4-bar loop plays every other pass.
+            loopRow.onClick = [this]
+            {
+                juce::PopupMenu menu;
+                const bool restart = processor.getProject().loopRestartsTrigs;
+                menu.addItem ("Restart each pass", true, restart, [this]
+                {
+                    { ScopedStateLock sl (processor.getStateLock());
+                      processor.getProject().loopRestartsTrigs = true; }
+                    processor.markStateDirty();
+                    refresh();
+                });
+                menu.addItem ("Count across passes", true, ! restart, [this]
+                {
+                    { ScopedStateLock sl (processor.getStateLock());
+                      processor.getProject().loopRestartsTrigs = false; }
+                    processor.markStateDirty();
+                    refresh();
+                });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&loopRow));
+            };
             srcRow.onClick = [this]
             {
                 using CS = gridtheory::Project::ClockSource;
@@ -295,6 +321,8 @@ namespace
             srcRow.setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
             tapRow.setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
+            loopRow.setBounds (r.removeFromTop (36));
         }
 
         void refresh()
@@ -305,12 +333,14 @@ namespace
                            : cs == CS::Internal  ? "Internal"
                                                  : "MIDI slave");
             tapRow.setValue (juce::String (processor.getProject().internalBPM, 1) + " BPM");
+            loopRow.setValue (processor.getProject().loopRestartsTrigs ? "Restart each pass"
+                                                                      : "Count across passes");
         }
 
     private:
         GridTheoryProcessor& processor;
         GridTheoryEditor&    editor;
-        ClickRow srcRow, tapRow;
+        ClickRow srcRow, tapRow, loopRow;
     };
 
     // -----------------------------------------------------------------------

@@ -55,7 +55,7 @@ void Sequencer::reset()
 // Song entry. It deliberately leaves the sample clock and the scheduled
 // note-offs alone, which is what lets a host cycle wrap restart the pattern
 // without cutting notes that are already sounding (see processBlock).
-void Sequencer::resetPlayState()
+void Sequencer::resetPlayState (bool keepTrigHistory)
 {
     // When SEQ is OFF the user expects the currently-focused Act to keep
     // playing across host loop rewinds — without this, Logic looping back
@@ -77,20 +77,26 @@ void Sequencer::resetPlayState()
     blockAnchorPpq = 0.0;
     actAnchorPpq   = 0.0;
 
-    clearStepPrevFired();
-    clearStepPlayCounts();
     arpFireCounter = 0;
     lastArpIdx = 0;
     silentCell = false;
     lastMonoPitch.fill (-1);
-    for (auto& row : onceFiredSession) row.fill (false);
-    blockCellPrevFired.fill (false);
-    blockCellOnceFired.fill (false);
-    songCellPrevFired.fill (false);
-    songCellOnceFired.fill (false);
 
-    for (auto& a : project.acts)   a.playCount = 0;
-    for (auto& b : project.blocks) b.playCount = 0;
+    if (! keepTrigHistory)
+    {
+        clearStepPrevFired();
+        clearStepPlayCounts();
+        for (auto& row : onceFiredSession) row.fill (false);
+        for (auto& act : laneOnceFired)
+            for (auto& row : act) row.fill (false);
+        blockCellPrevFired.fill (false);
+        blockCellOnceFired.fill (false);
+        songCellPrevFired.fill (false);
+        songCellOnceFired.fill (false);
+
+        for (auto& a : project.acts)   a.playCount = 0;
+        for (auto& b : project.blocks) b.playCount = 0;
+    }
 
     lfoEngine.resetAll();
     lfoActIndexLast = activeActIndex.load();
@@ -419,7 +425,7 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
                            || (! loopWrapContinuing && ! loopWrapAtEdge
                                && ppqPosition < lastBlockStartPpq - 0.01);
     if (loopWrapAtEdge)
-        resetPlayState();
+        resetPlayState (! project.loopRestartsTrigs);
     if (rewoundOrRestarted)
     {
         // Flush anything still sounding BEFORE reset() throws its scheduled
@@ -478,6 +484,24 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
         windowEnd   = juce::jmax (windowStart, windowEnd);
     }
 
+    // A host that splits at the cycle end accumulates its position in
+    // floating point, so the wrapped buffer can report a hair AFTER the cycle
+    // start. The inclusive-left window would then skip the boundary sitting
+    // exactly on it: the downbeat of every restarted pass. Start the window
+    // at the cycle start (offsets clamp to sample 0).
+    if (loopWrapAtEdge && windowStart > hostLoopStart)
+        windowStart = hostLoopStart;
+
+    // The mirror image: the buffer that ends at the cycle end can overshoot
+    // it by rounding error and pull the NEXT pass's first boundary (which
+    // sits exactly on the cycle end) into this pass, a sample early and with
+    // this pass's trig counters. Trim the window back to the cycle end.
+    // Nothing is lost if the host plays on instead: the next window starts
+    // here and is inclusive on the left.
+    if (hostLooping && windowStart < hostLoopEnd && windowEnd > hostLoopEnd
+        && windowEnd <= hostLoopEnd + 1.0e-9)
+        windowEnd = hostLoopEnd;
+
     // Host cycle wrapping INSIDE this buffer (Logic does not split buffers
     // at the cycle end): render up to the cycle end, restart the pattern
     // softly, then render the remainder from the cycle start, with sample
@@ -488,7 +512,7 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
                                             hostLoopEnd - hostLoopStart);
         renderWindow (windowStart, hostLoopEnd, ppqPosition, bpm,
                       numSamples, globalMute, outputMidi, externalOnlyMidi);
-        resetPlayState();
+        resetPlayState (! project.loopRestartsTrigs);
         const double origin2 = hostLoopStart - (hostLoopEnd - ppqPosition);
         windowEnd = hostLoopStart + overflow;
         renderWindow (hostLoopStart, windowEnd, origin2, bpm,
@@ -597,10 +621,12 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             for (int raw = rawLo; raw <= rawHi; ++raw)
             {
                 const double base = actAnchorPpq + (double) raw * stepPpq;
-                const double swing = swingOffsetPpq (raw, stepPpq, currentAct.microTiming);
                 const int nGroups = laneStepGroups (currentAct, raw, groups, clk);
                 for (int gi = 0; gi < nGroups; ++gi)
                 {
+                    // Swing per group: lanes with their own swing are
+                    // grouped apart (see laneStepGroups).
+                    const double swing = swingOffsetPpq (raw, stepPpq, groups[gi].swing);
                     const int stepIdx = groups[gi].stepIdx;
                     const double eff = base + swing
                                + (double) juce::jlimit (-0.5f, 0.5f,
@@ -1000,18 +1026,14 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
     // The trig is the column's, but its HISTORY is per lane: Ratio and PREV
     // count this lane's own visits to the step. Percent rolls once for the
     // whole group (so a 50% column still fires its lanes together, as it
-    // does without polymeter), ONCE stays per column per session, FILL reads
+    // does without polymeter; lanes split into separate groups by their own
+    // swing roll separately), ONCE is per lane (laneOnceFired), FILL reads
     // the live switch, and 1ST counts the lane's own first visit.
     const auto& tc = step.trig;
     const int actIdx = activeActIndex.load();
     bool groupRoll = true;
     if (tc.type == TrigConditionType::Percent)
         groupRoll = random.nextFloat() * 100.0f < tc.percent;
-    else if (tc.type == TrigConditionType::Once)
-    {
-        groupRoll = ! onceFiredSession[(size_t) actIdx][(size_t) sIdx];
-        onceFiredSession[(size_t) actIdx][(size_t) sIdx] = true;
-    }
     else if (tc.type == TrigConditionType::Fill)
         groupRoll = fillActive;
     else if (tc.type == TrigConditionType::NotFill)
@@ -1026,7 +1048,13 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
         ++count;
 
         bool fires = groupRoll;
-        if (tc.type == TrigConditionType::Ratio
+        if (tc.type == TrigConditionType::Once)
+        {
+            auto& once = laneOnceFired[(size_t) actIdx][(size_t) bit][(size_t) sIdx];
+            fires = ! once;
+            once  = true;
+        }
+        else if (tc.type == TrigConditionType::Ratio
             || tc.type == TrigConditionType::Prev
             || tc.type == TrigConditionType::NotPrev
             || tc.type == TrigConditionType::First

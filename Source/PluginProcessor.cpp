@@ -284,6 +284,8 @@ namespace
             le->setAttribute ("soloed",     L.soloed);
             if (L.length > 0)   // polymeter; absent = follow the Act
                 le->setAttribute ("length", L.length);
+            if (L.swing >= 0.0f)          // per-lane swing; absent = follow the Act
+                le->setAttribute ("swing", L.swing);
             if (L.rateNum != L.rateDen)   // per-lane rate; absent = 1/1
             {
                 le->setAttribute ("rateNum", L.rateNum);
@@ -390,6 +392,10 @@ namespace
                 L.soloed          = le->getBoolAttribute   ("soloed",     false);
                 L.length          = juce::jlimit (0, 64, le->getIntAttribute ("length", 0));
                 L.rateNum         = juce::jlimit (1, 4, le->getIntAttribute ("rateNum", 1));
+                {
+                    const double sw = le->getDoubleAttribute ("swing", -1.0);
+                    L.swing = sw < 0.0 ? -1.0f : (float) juce::jlimit (0.0, 1.0, sw);
+                }
                 L.rateDen         = juce::jlimit (1, 4, le->getIntAttribute ("rateDen", 1));
                 act.drum.lanes.push_back (L);
             }
@@ -501,6 +507,7 @@ namespace
         // Block-driven Act switching on it), so a saved arrangement came
         // back looking correct but playing only the focused Act on loop.
         xml->setAttribute ("blockSequencerEnabled", p.blockSequencerEnabled);
+        xml->setAttribute ("loopRestartsTrigs",     p.loopRestartsTrigs);
         xml->setAttribute ("blockRegionVisible",    p.blockRegionVisible);
         xml->setAttribute ("clockSource",   (int) p.clockSource);
         xml->setAttribute ("internalBPM",   p.internalBPM);
@@ -572,6 +579,7 @@ namespace
         // (Defaults kept in sync with GridTheoryTypes.h by hand; a Project{}
         // temporary here would construct half a megabyte just to read a bool.)
         p.blockSequencerEnabled = xml.getBoolAttribute ("blockSequencerEnabled", false);
+        p.loopRestartsTrigs     = xml.getBoolAttribute ("loopRestartsTrigs", true);
         p.blockRegionVisible    = xml.getBoolAttribute ("blockRegionVisible",    true);
         p.clockSource     = (Project::ClockSource) xml.getIntAttribute ("clockSource", 0);
         p.internalBPM     = (float) xml.getDoubleAttribute ("internalBPM", 120.0);

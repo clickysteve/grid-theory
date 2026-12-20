@@ -184,9 +184,24 @@ inline juce::String laneRateLabel (LaneClock c)
     return "x" + juce::String (c.num) + "/" + juce::String (c.den);
 }
 
+// Effective swing of one lane: its own amount when set, else the Act's.
+inline float laneSwing (const Act& act, const DrumLane& lane)
+{
+    return lane.swing >= 0.0f ? juce::jlimit (0.0f, 1.0f, lane.swing)
+                              : juce::jlimit (0.0f, 1.0f, act.microTiming);
+}
+
+// Does this lane swing differently from the Act?
+inline bool laneHasOwnSwing (const Act& act, const DrumLane& lane)
+{
+    return lane.swing >= 0.0f
+        && std::abs (laneSwing (act, lane) - juce::jlimit (0.0f, 1.0f, act.microTiming)) > 1.0e-4f;
+}
+
 // True when a Drum Act has at least one lane whose effective length differs
-// from the Act's, or that runs at its own rate. Everything else takes the
-// original single-step path.
+// from the Act's, that runs at its own rate, or that swings on its own.
+// Everything else takes the original single-step path. (The name predates
+// rate and swing: read it as "needs the per-lane path".)
 inline bool actIsPolymetric (const Act& act)
 {
     if (act.mode != Mode::Drum) return false;
@@ -195,7 +210,8 @@ inline bool actIsPolymetric (const Act& act)
     for (int i = 0; i < n; ++i)
     {
         const auto& lane = act.drum.lanes[(size_t) i];
-        if (laneLength (act, lane) != al || ! laneRate (lane).isUnity())
+        if (laneLength (act, lane) != al || ! laneRate (lane).isUnity()
+            || laneHasOwnSwing (act, lane))
             return true;
     }
     return false;
@@ -245,6 +261,7 @@ struct LaneStepGroup
 {
     int          stepIdx  = 0;
     juce::uint32 laneMask = 0;
+    float        swing    = 0.0f;   // swing amount these lanes play with
 };
 
 // Groups the lanes of `act` that run on `clock` by the step each one plays
@@ -262,22 +279,25 @@ inline int laneStepGroups (const Act& act, int raw,
     if (! actIsPolymetric (act))
     {
         if (! clock.isUnity()) return 0;
-        out[0] = { mainStep, kAllLanesMask };
+        out[0] = { mainStep, kAllLanesMask, juce::jlimit (0.0f, 1.0f, act.microTiming) };
         return 1;
     }
 
     int count = 0;
-    auto addToGroup = [&] (int step, int bit)
+    // Lanes share a group only when they play the same step with the same
+    // swing: each group is one fire time.
+    auto addToGroup = [&] (int step, int bit, float swing)
     {
         for (int g = 0; g < count; ++g)
-            if (out[g].stepIdx == step) { out[g].laneMask |= (1u << bit); return; }
-        out[count++] = { step, 1u << bit };
+            if (out[g].stepIdx == step && std::abs (out[g].swing - swing) < 1.0e-4f)
+            { out[g].laneMask |= (1u << bit); return; }
+        out[count++] = { step, 1u << bit, swing };
     };
 
     // Orphan notes first, so group 0 of the unity clock is always the
     // Act-length (primary) step.
     if (clock.isUnity())
-        addToGroup (mainStep, kOrphanLaneBit);
+        addToGroup (mainStep, kOrphanLaneBit, juce::jlimit (0.0f, 1.0f, act.microTiming));
     const int n = juce::jmin (kMaxDrumLanes, (int) act.drum.lanes.size());
     for (int i = 0; i < n; ++i)
     {
@@ -286,7 +306,7 @@ inline int laneStepGroups (const Act& act, int raw,
         const int len  = laneLength (act, lane);
         const int step = (len == al) ? mainStep
                                      : applyTransportMode (raw, len, act.transportMode);
-        addToGroup (step, i);
+        addToGroup (step, i, laneSwing (act, lane));
     }
     return count;
 }

@@ -885,17 +885,22 @@ void ActGridComponent::paint (juce::Graphics& g)
 
                 // Polymeter: a lane with its own loop length shows it at the
                 // right of the label, in the lane colour.
-                // A lane at its own rate shows that too ("x2", "x3/4").
+                // A lane at its own rate shows that too ("x2", "x3/4"), and
+                // its own swing as "S" + percent.
                 int nameRight = labelColumnWidth() - 4;
                 const int  laneLen = laneLength (act, lane);
                 const auto laneClk = laneRate (lane);
-                if (laneLen != actLength (act) || ! laneClk.isUnity())
+                const bool ownSwing = laneHasOwnSwing (act, lane);
+                if (laneLen != actLength (act) || ! laneClk.isUnity() || ownSwing)
                 {
                     static const juce::Font laneLenFont (juce::FontOptions (10.0f, juce::Font::bold));
                     juce::String tag;
                     if (laneLen != actLength (act)) tag << laneLen;
                     if (! laneClk.isUnity())
                         tag << (tag.isEmpty() ? "" : " ") << laneRateLabel (laneClk);
+                    if (ownSwing)
+                        tag << (tag.isEmpty() ? "" : " ") << "S"
+                            << juce::roundToInt (laneSwing (act, lane) * 100.0f);
                     const int tw = 6 * tag.length() + 4;
                     g.setColour (laneCol.withAlpha (lane.muted ? 0.4f : 0.95f));
                     g.setFont (laneLenFont);
@@ -2674,6 +2679,7 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
 
     showLaneLengthMenu (menu, laneIdx);
     showLaneRateMenu   (menu, laneIdx);
+    showLaneSwingMenu  (menu, laneIdx);
 
     menu.addSeparator();
     menu.addSectionHeader ("MIDI note (currently " + chromaticNoteName (lane.midiNote)
@@ -2800,6 +2806,50 @@ void ActGridComponent::showLaneRateMenu (juce::PopupMenu& parent, int laneIdx)
     parent.addSubMenu ("Rate" + (cur.isUnity() ? juce::String()
                                                : " (" + laneRateLabel (cur) + ")"),
                        rateMenu);
+}
+
+void ActGridComponent::showLaneSwingMenu (juce::PopupMenu& parent, int laneIdx)
+{
+    const int actIdx = currentActIndex;
+    const auto& act  = project.acts[(size_t) actIdx];
+    if (laneIdx < 0 || laneIdx >= (int) act.drum.lanes.size()) return;
+    const float cur    = act.drum.lanes[(size_t) laneIdx].swing;
+    const int   actPct = juce::roundToInt (juce::jlimit (0.0f, 1.0f, act.microTiming) * 100.0f);
+
+    juce::Component::SafePointer<ActGridComponent> safe (this);
+    auto setSwing = [safe, actIdx, laneIdx] (float v)
+    {
+        if (safe == nullptr) return;
+        if (safe->onBeginEdit) safe->onBeginEdit();
+        {
+            ScopedStateLock sl (safe->stateLock);
+            auto& a = safe->project.acts[(size_t) actIdx];
+            if (laneIdx < (int) a.drum.lanes.size())
+                a.drum.lanes[(size_t) laneIdx].swing = v;
+        }
+        safe->repaint();
+        safe->notifyGridChanged();
+    };
+
+    // Same amounts as the Act's Feel > Swing menu, so a lane can match or
+    // break from it.
+    juce::PopupMenu swingMenu;
+    swingMenu.addItem ("Follow Act (" + (actPct == 0 ? juce::String ("straight")
+                                                     : juce::String (actPct) + "%") + ")",
+                       true, cur < 0.0f, [setSwing] { setSwing (-1.0f); });
+    swingMenu.addSeparator();
+    swingMenu.addItem ("Straight", true, cur >= 0.0f && cur < 0.005f,
+                       [setSwing] { setSwing (0.0f); });
+    for (int p : { 10, 25, 50, 66, 80 })
+    {
+        const float v = p / 100.0f;
+        swingMenu.addItem (juce::String (p) + "%", true, cur >= 0.0f && std::abs (cur - v) < 0.005f,
+                           [setSwing, v] { setSwing (v); });
+    }
+
+    parent.addSubMenu ("Swing" + (cur < 0.0f ? juce::String()
+                                             : " (" + juce::String (juce::roundToInt (cur * 100.0f)) + "%)"),
+                       swingMenu);
 }
 
 void ActGridComponent::showConditionMenu (int absStep, juce::Point<int> screenPos)

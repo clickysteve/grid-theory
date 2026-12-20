@@ -112,6 +112,13 @@ the strip to set or clear its condition. A condition on an empty step is
 drawn faint. Notes with their own chance below 100% show the percentage in
 their corner.
 
+When the DAW is cycling, **Settings > Clock > Host loop: step conditions**
+decides what each pass of the cycle means. **Restart each pass** (the
+default) counts every pass from the loop start, so ratios, `PRE`, `1ST` and
+`ONCE` behave the same on every pass. **Count across passes** keeps
+counting, so a `1:2` step in a one-bar cycle plays every other pass and
+`1ST` plays only on the first.
+
 ### Polymeter (Drum mode)
 
 Right-click a lane name and pick **Loop length** to make that lane loop
@@ -135,6 +142,13 @@ of its steps in the time of four Act steps, so a 16-step hat at x3/4
 against a straight kick is a 3-over-4 feel. Gates and ratchets stretch with
 the lane step. Rate and loop length combine, the lane label shows both
 (`5 x2`), and the lane gets its own playhead.
+
+**Swing** (same menu) lets a lane follow the Act's swing or set its own:
+Straight, 10, 25, 50, 66 or 80%. Swing a hat while the kick stays straight,
+or swing the Act and set the kick lane to Straight. A lane with its own
+swing shows it on its label (`S50`). Lanes that share a step but swing
+differently fire as separate hits, so a percentage condition on that step
+rolls once for each of them.
 
 ### Chord Assist (Poly mode)
 
