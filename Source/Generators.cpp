@@ -1,6 +1,7 @@
 // Generators.cpp: see Generators.h for the musical design.
 
 #include "Generators.h"
+#include "ChordTrack.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
 #include <algorithm>
@@ -128,28 +129,6 @@ ChordMap chordMapFromAct (const Act& src, int targetRateDivision)
 
 namespace
 {
-// The root of a pitch-class set: the pc that the most chord tones stack on
-// (a third and a fifth above it, then a seventh). Inversions put another
-// tone at the bottom, so the lowest note alone would give Em/B a B bass.
-// Ties (and anything that is not a tertian chord) go to the lowest note.
-int chordRoot (const std::array<bool, 12>& pcs, int lowestPc)
-{
-    auto has = [&pcs] (int pc) { return pcs[(size_t) (((pc % 12) + 12) % 12)]; };
-    int best = lowestPc, bestScore = 0;
-    for (int k = 0; k < 12; ++k)
-    {
-        const int r = (lowestPc + k) % 12;   // lowest note first wins ties
-        if (! has (r)) continue;
-        int score = 0;
-        if (has (r + 4) || has (r + 3)) score += 4;
-        if (has (r + 7))                score += 4;
-        else if (has (r + 6))           score += 2;   // diminished fifth
-        if (has (r + 10) || has (r + 11)) score += 1;
-        if (score > bestScore) { bestScore = score; best = r; }
-    }
-    return best;
-}
-
 ChordMap chordMapBySourceStep (const Act& src)
 {
     ChordMap m;
@@ -185,7 +164,7 @@ ChordMap chordMapBySourceStep (const Act& src)
         const int s = (firstWith + k) % len;
         if (hasChord (s)) { lastPcs = m.pcs[(size_t) s]; lastLow = lowest[(size_t) s]; }
         else              { m.pcs[(size_t) s] = lastPcs; lowest[(size_t) s] = lastLow; }
-        m.root[(size_t) s] = chordRoot (m.pcs[(size_t) s], ((lowest[(size_t) s] % 12) + 12) % 12);
+        m.root[(size_t) s] = chordRootOf (m.pcs[(size_t) s], ((lowest[(size_t) s] % 12) + 12) % 12);
     }
     for (int s = len; s < 64; ++s) { m.pcs[(size_t) s] = m.pcs[(size_t) (s % len)]; m.root[(size_t) s] = m.root[(size_t) (s % len)]; }
     return m;

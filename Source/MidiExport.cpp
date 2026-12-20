@@ -1,6 +1,7 @@
 // MidiExport.cpp
 
 #include "MidiExport.h"
+#include "ChordTrack.h"
 #include "SeqHelpers.h"
 #include "ScaleUtil.h"
 #include "ChordUtil.h"
@@ -25,6 +26,8 @@ namespace
         // file holds the same change-only stream the engine sends.
         const Act* ccAct = nullptr;
         std::array<int, kNumCcLanes> ccLast {};
+        // The project being exported (for the song-wide chord track).
+        const Project* proj = nullptr;
     };
 
     // CC lane values for the Act step `raw` on the Act's own clock, at the
@@ -186,6 +189,11 @@ namespace
             return nullptr;
         };
 
+        // Song-wide chord track, read at the step's straight-grid time.
+        const Act* chordSrc = rs.proj != nullptr
+                            ? chordTrackFor (*rs.proj, (int) (&act - rs.proj->acts.data())) : nullptr;
+        const ChordAt chordNow = chordSrc != nullptr ? chordTrackAt (*chordSrc, atPpq) : ChordAt{};
+
         struct Resolved { int pitch; float velScale; int channelOverride; };
         auto resolvePitches = [&] (const Note& n) -> std::vector<Resolved>
         {
@@ -263,6 +271,9 @@ namespace
                 if (! noteInLaneMask (act, n, laneMask)) continue;
 
                 auto pitches = resolvePitches (n);
+                if (chordNow.valid)
+                    for (auto& r : pitches)
+                        r.pitch = followPitch (r.pitch, act, chordNow, act.chordFollow);
                 const int effectiveSteps = arpSingleTrigger
                                                ? 1 : juce::jmax (1, n.lengthSteps);
                 const double baseDur = (totalFires == 1)
@@ -424,9 +435,24 @@ int polymeterCycleSteps (const Act& act)
 juce::MidiFile exportAct (const Project& p, int actIndex, double bpm)
 {
     RenderState rs;
+    rs.proj = &p;
     const auto& act = p.acts[(size_t) juce::jlimit (0, 15, actIndex)];
     const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
-    const int len = polymeterCycleSteps (act);
+    int len = polymeterCycleSteps (act);
+    // Following the chord track: export until the Act and the progression
+    // line up again (both start at ppq 0), so the file has every chord.
+    if (const Act* track = chordTrackFor (p, juce::jlimit (0, 15, actIndex)))
+    {
+        const juce::int64 actRate = juce::jlimit (1, 64, act.seqRateDivision);
+        const juce::int64 tRate   = juce::jlimit (1, 64, track->seqRateDivision);
+        const juce::int64 a = (juce::int64) len * tRate;               // both in 1/(actRate*tRate) bars
+        const juce::int64 b = (juce::int64) actLength (*track) * actRate;
+        juce::int64 g = a, h = b;
+        while (h != 0) { const auto t = g % h; g = h; h = t; }
+        const juce::int64 l = a / g * b;
+        if (l % tRate == 0 && l / tRate <= kMaxExportSteps) len = (int) (l / tRate);
+        else len = juce::jmax (len, (kMaxExportSteps / len) * len);
+    }
     for (int raw = 0; raw < len; ++raw)
         renderOneStep (act, raw, (double) raw * stepPpq, {}, rs);
     renderRateLanes (act, 0.0, 0.0, (double) len * stepPpq, {}, rs);
@@ -436,6 +462,7 @@ juce::MidiFile exportAct (const Project& p, int actIndex, double bpm)
 juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm)
 {
     RenderState rs;
+    rs.proj = &p;
     FlattenState fs;
     const auto& block = p.blocks[(size_t) juce::jlimit (0, 15, blockIndex)];
     const double cellPpq = 4.0 / (double) juce::jmax (1, block.seqRateDivision);
@@ -453,6 +480,7 @@ juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm)
 juce::MidiFile exportSong (const Project& p, double bpm)
 {
     RenderState rs;
+    rs.proj = &p;
     FlattenState fs;
     const auto& song = p.song;
     const int len = juce::jlimit (1, 64, song.length);

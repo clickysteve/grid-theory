@@ -393,6 +393,23 @@ int main()
         }
     }
 
+    // --- 15. Chord track: a following Act exports the whole progression ----
+    {
+        Project p;
+        auto& t = p.acts[0];
+        t.mode = Mode::Poly; t.length = 32; t.seqRateDivision = 16;
+        for (int q : { 60, 64, 67 }) { Note n; n.pitch = q; n.lengthSteps = 16; t.steps[0].notes.push_back (n); }
+        for (int q : { 53, 57, 60 }) { Note n; n.pitch = q; n.lengthSteps = 16; t.steps[16].notes.push_back (n); }
+        auto& b = p.acts[1];
+        b.mode = Mode::Mono; b.length = 16; b.seqRateDivision = 16;
+        b.chordFollow = 1;   // transpose in key
+        { Note n; n.pitch = 60; b.steps[0].notes.push_back (n); }
+        p.chordTrackAct = 0;
+        const auto o = ons (events (exportAct (p, 1, 120.0)));
+        CHECK (o.size() == 2 && o[0].pitch == 60 && o[1].pitch == 65,
+               "chord track export: two passes, C4 then F4 (got " + juce::String ((int) o.size()) + " notes)");
+    }
+
     if (failures == 0) { std::cout << "all midi export tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

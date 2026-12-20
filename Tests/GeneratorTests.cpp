@@ -2,6 +2,7 @@
 
 #include <juce_core/juce_core.h>
 #include "Generators.h"
+#include "ChordTrack.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
 #include <iostream>
@@ -388,6 +389,32 @@ int main()
         std::array<bool, 16> off {};  for (int s : { 2, 6, 10, 14 }) off[(size_t) s] = true;
         CHECK (syncopationLHL (four) == 0, "sync: four on the floor is not syncopated");
         CHECK (syncopationLHL (off) > 0, "sync: offbeats are");
+    }
+
+    // --- Chord track (ChordTrack.h) -----------------------------------------
+    // Track: C major for bar 1, A minor (as C/A... voiced A C E) for bar 2,
+    // nothing written in bar 3 (holds Am), 1/16, 48 steps.
+    {
+        Act track = pitchedAct (48);
+        track.mode = Mode::Poly;
+        for (int p : { 60, 64, 67 }) { Note n; n.pitch = p; n.lengthSteps = 16; track.steps[0].notes.push_back (n); }
+        for (int p : { 57, 60, 64 }) { Note n; n.pitch = p; n.lengthSteps = 16; track.steps[16].notes.push_back (n); }
+        CHECK (chordTrackAt (track, 0.0).valid && chordTrackAt (track, 0.0).root == 0, "chord track: C at bar 1");
+        CHECK (chordTrackAt (track, 4.5).root == 9, "chord track: Am at bar 2");
+        CHECK (chordTrackAt (track, 9.0).root == 9, "chord track: a gap holds the last chord");
+        CHECK (chordTrackAt (track, 12.0).root == 0, "chord track: loops on its own length (48 steps)");
+
+        Act riff = pitchedAct (16);   // C major
+        const auto am = chordTrackAt (track, 4.0);
+        CHECK (followPitch (60, riff, am, kFollowTranspose) == 69
+            && followPitch (64, riff, am, kFollowTranspose) == 72
+            && followPitch (67, riff, am, kFollowTranspose) == 76,
+               "chord track: transpose in key moves C E G to A C E");
+        CHECK (followPitch (62, riff, am, kFollowSnap) == 60, "chord track: snap D to C (ties go down)");
+        CHECK (followPitch (65, riff, am, kFollowSnap) == 64, "chord track: snap F to E");
+        CHECK (followPitch (62, riff, am, kFollowOff) == 62, "chord track: off leaves the pitch");
+        Act empty = pitchedAct (16);
+        CHECK (! chordTrackAt (empty, 0.0).valid, "chord track: an empty track has no chord");
     }
 
     if (failures == 0) { std::cout << "all generator tests passed\n"; return 0; }

@@ -322,6 +322,9 @@ private:
     // and a free on the audio thread for every drum hit.
     struct ResolvedNote { int pitch; float velScale; int channelOverride; };
     std::vector<ResolvedNote> resolveScratch;
+    // Host ppq of the Act boundary being executed (unswung): where the
+    // chord track is read for Acts that follow it.
+    double fireBoundaryPpq = 0.0;
 
     juce::Random random;
     HeldChord heldChord;

@@ -1,6 +1,7 @@
 // Sequencer.cpp
 
 #include "Sequencer.h"
+#include "ChordTrack.h"
 #include "ScaleUtil.h"
 #include "ChordUtil.h"
 #include "SeqHelpers.h"
@@ -736,6 +737,7 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             if (rel < -1.0e-6)
                 continue;   // boundary predates the section start — never fire
             const int rawNow = (int) std::llround (rel / stepPpqNow);
+            fireBoundaryPpq = b2.base;
             onActStepAdvance (rawNow, b2.laneMask, b2.clock, sampleOffset, outputMidi);
         }
     }
@@ -1314,6 +1316,10 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     // was a malloc and a free per note per ratchet fire.
     using Resolved = ResolvedNote;
     auto& result = resolveScratch;
+
+    // Song-wide chord track: read once per fire, applied to every pitch.
+    const Act* chordSrc = chordTrackFor (project, activeActIndex.load());
+    const ChordAt chordNow = chordSrc != nullptr ? chordTrackAt (*chordSrc, fireBoundaryPpq) : ChordAt{};
     auto resolvePitches = [&] (const Note& n) -> void
     {
         result.clear();
@@ -1448,6 +1454,9 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             }
 
             resolvePitches (n);
+            if (chordNow.valid)
+                for (auto& r : resolveScratch)
+                    r.pitch = followPitch (r.pitch, act, chordNow, act.chordFollow);
             const auto& pitches = resolveScratch;
             // In Arp mode with a walking pattern, the visual lengthSteps of
             // a placed note describes how many arp TRIGGERS it should produce

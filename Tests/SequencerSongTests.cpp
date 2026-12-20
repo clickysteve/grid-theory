@@ -8,6 +8,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Sequencer.h"
 #include "PatternHelpers.h"
+#include "ChordTrack.h"
 #include <iostream>
 #include <map>
 
@@ -870,6 +871,56 @@ int main()
         h.seq.processBlock (h.out, h.blockSize, &h.ph, 0.0, false, h.in, nullptr);
         h.in.clear();
         CHECK (h.seq.popRecordEvents (ev, 8) == 0, "record: disarmed queues nothing");
+    }
+
+    // --- 26. Chord track: a following Act moves with the progression -------
+    // Act A (the track, not playing): C bar 1, F bar 2 (32 steps). Act B,
+    // Mono, 16 steps, one C4 on step 0, transpose in key. B plays on loop:
+    // pass 1 sounds C4, pass 2 F4, pass 3 C4 again.
+    {
+        Harness h;
+        h.project.songModeEnabled = false;
+        h.seq.setSongModeEnabled (false);
+        h.project.blockSequencerEnabled = false;
+        auto& t = h.project.acts[0];
+        t.mode = Mode::Poly; t.length = 32; t.seqRateDivision = 16;
+        for (int p : { 60, 64, 67 }) { Note n; n.pitch = p; n.lengthSteps = 16; t.steps[0].notes.push_back (n); }
+        for (int p : { 53, 57, 60 }) { Note n; n.pitch = p; n.lengthSteps = 16; t.steps[16].notes.push_back (n); }
+        auto& b = h.project.acts[1];
+        b.mode = Mode::Mono; b.length = 16; b.seqRateDivision = 16;
+        b.chordFollow = kFollowTranspose;
+        { Note n; n.pitch = 60; b.steps[0].notes.push_back (n); }
+        h.project.chordTrackAct = 0;
+        h.seq.setEditorFocusAct (1);
+        h.start();
+
+        const double spq = h.sampleRate * 60.0 / h.ph.bpm;
+        std::vector<int> played;
+        while (h.ph.ppq < 12.0 - 1.0e-9)
+        {
+            h.out.clear();
+            h.seq.setSongModeEnabled (false);
+            h.seq.processBlock (h.out, h.blockSize, &h.ph, 0.0, false, h.in, nullptr);
+            for (const auto meta : h.out)
+                if (meta.getMessage().isNoteOn()) played.push_back (meta.getMessage().getNoteNumber());
+            h.ph.ppq += (double) h.blockSize / spq;
+        }
+        CHECK (played.size() >= 3 && played[0] == 60 && played[1] == 65 && played[2] == 60,
+               "chord track: follower plays C4, F4, C4 over C, F, C");
+
+        b.chordFollow = kFollowOff;
+        h.ph.ppq = 0.0;
+        h.seq.reset();
+        played.clear();
+        while (h.ph.ppq < 8.0 - 1.0e-9)
+        {
+            h.out.clear();
+            h.seq.processBlock (h.out, h.blockSize, &h.ph, 0.0, false, h.in, nullptr);
+            for (const auto meta : h.out)
+                if (meta.getMessage().isNoteOn()) played.push_back (meta.getMessage().getNoteNumber());
+            h.ph.ppq += (double) h.blockSize / spq;
+        }
+        CHECK (played.size() >= 2 && played[0] == 60 && played[1] == 60, "chord track: follow off = as written");
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

@@ -308,6 +308,9 @@ private:
     // far right of the chip row.
     juce::TextButton clearBtn { "Clear" };
     juce::TextButton ccBtn { "CC" };
+    juce::TextButton followBtn { "Follow" };   // song-wide chord track
+    void showFollowMenu();
+    void refreshFollowButton();
 
     // Inline ARP bar — pattern / rate / octaves / latch, shown only when the
     // current Act is in Arp mode (replaces digging through the Arp... menu).

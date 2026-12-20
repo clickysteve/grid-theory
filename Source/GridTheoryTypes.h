@@ -436,6 +436,9 @@ struct Act
     DrumSettings  drum;
     GenSettings   gen;
     std::array<CcLane, kNumCcLanes> ccLanes;
+    // Follow the song-wide chord track (ChordTrack.h): 0 off, 1 transpose
+    // in key, 2 snap to chord tones. Applied at playback, the notes stay put.
+    int           chordFollow = 0;
 
     // Runtime (not serialised)
     int  playCount      = 0;                      // Block counter for this Act
@@ -534,6 +537,9 @@ struct Project
     // false: counting carries on across passes, so a 1:8 step in a 4-bar
     // loop plays every other pass. Positions restart either way.
     bool  loopRestartsTrigs     = true;
+    // Song-wide chord track: the Poly Act whose chords other Acts follow
+    // (Act::chordFollow), -1 = none. Runs against the host timeline.
+    int   chordTrackAct         = -1;
     // UI-only — collapses the Block region in the editor. Doesn't affect
     // the sequencer; just hides the strip so the Act grid takes its room.
     bool  blockRegionVisible    = true;

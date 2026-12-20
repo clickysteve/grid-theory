@@ -226,6 +226,7 @@ namespace
         xml->setAttribute ("velocityJitter",  act.velocityJitter);
         xml->setAttribute ("defaultGate",     act.defaultGate);
         xml->setAttribute ("microTiming",     act.microTiming);
+        if (act.chordFollow != 0) xml->setAttribute ("chordFollow", act.chordFollow);
         xml->setAttribute ("midiChannel",     act.midiChannel);
         xml->setAttribute ("seqRateDivision", act.seqRateDivision);
         xml->setAttribute ("length",          act.length);
@@ -362,6 +363,7 @@ namespace
         act.velocityJitter  = (float) xml.getDoubleAttribute ("velocityJitter", 0.0);
         act.defaultGate     = (float) xml.getDoubleAttribute ("defaultGate", 0.5);
         act.microTiming     = (float) xml.getDoubleAttribute ("microTiming", 0.0);
+        act.chordFollow     = juce::jlimit (0, 2, xml.getIntAttribute ("chordFollow", 0));
         act.midiChannel     = xml.getIntAttribute ("midiChannel", 1);
         // Clamped on READ, unlike before. This value becomes a loop bound in
         // the sequencer's boundary walk (blockCellPpq = 4.0 / division), so a
@@ -594,6 +596,7 @@ namespace
         // back looking correct but playing only the focused Act on loop.
         xml->setAttribute ("blockSequencerEnabled", p.blockSequencerEnabled);
         xml->setAttribute ("loopRestartsTrigs",     p.loopRestartsTrigs);
+        xml->setAttribute ("chordTrackAct",         p.chordTrackAct);
         xml->setAttribute ("blockRegionVisible",    p.blockRegionVisible);
         xml->setAttribute ("clockSource",   (int) p.clockSource);
         xml->setAttribute ("internalBPM",   p.internalBPM);
@@ -666,6 +669,7 @@ namespace
         // temporary here would construct half a megabyte just to read a bool.)
         p.blockSequencerEnabled = xml.getBoolAttribute ("blockSequencerEnabled", false);
         p.loopRestartsTrigs     = xml.getBoolAttribute ("loopRestartsTrigs", true);
+        p.chordTrackAct         = juce::jlimit (-1, 15, xml.getIntAttribute ("chordTrackAct", -1));
         p.blockRegionVisible    = xml.getBoolAttribute ("blockRegionVisible",    true);
         p.clockSource     = (Project::ClockSource) xml.getIntAttribute ("clockSource", 0);
         p.internalBPM     = (float) xml.getDoubleAttribute ("internalBPM", 120.0);

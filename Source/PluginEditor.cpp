@@ -4,6 +4,7 @@
 #include "MidiExport.h"
 #include "UI/ContextMenus.h"
 #include "ScaleUtil.h"
+#include "ChordTrack.h"
 #include "PatternHelpers.h"
 #include "SeqHelpers.h"
 
@@ -283,6 +284,13 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
                           "column and moves it on.");
     recButton.onClick = [this] { setRecordArmed (recButton.getToggleState()); };
     recButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xFFD7372E));
+
+    stylise (followBtn, false);
+    addAndMakeVisible (followBtn);
+    followBtn.setTooltip ("Chord track: pick one Poly Act as the song's progression, then let "
+                          "Mono / Poly / Arp Acts follow it as they play (transpose in key, or "
+                          "snap to chord tones). The notes you wrote stay as they are.");
+    followBtn.onClick = [this] { showFollowMenu(); };
 
     stylise (ccBtn, true);
     addAndMakeVisible (ccBtn);
@@ -979,7 +987,7 @@ GridTheoryEditor::~GridTheoryEditor()
                      &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn,
                      &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
-                     &modeConfigBtn, &clearBtn, &ccBtn, &recButton, &arpLatchBtn, &chordAssistBtn,
+                     &modeConfigBtn, &clearBtn, &ccBtn, &followBtn, &recButton, &arpLatchBtn, &chordAssistBtn,
                      &eraseBtn, &genBtn, &inspectBtn, &lfoBtn,
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
@@ -1834,6 +1842,7 @@ void GridTheoryEditor::refreshModeButtons()
     refreshGenPanel();
     refreshStartCard();
     refreshInspector();
+    refreshFollowButton();
 }
 
 // ----------------------------------------------------------------------------
@@ -2225,6 +2234,74 @@ void GridTheoryEditor::runBeatDensity (bool thin)
     });
 }
 
+void GridTheoryEditor::refreshFollowButton()
+{
+    using namespace gridtheory;
+    const auto& p = processor.getProject();
+    const int ai = juce::jlimit (0, (int) p.acts.size() - 1, processor.getCurrentActIndex());
+    const auto& a = p.acts[(size_t) ai];
+    juce::String t = "Follow";
+    if (ai == p.chordTrackAct)                t = "Chord track";
+    else if (p.chordTrackAct < 0)             t = "Chords...";
+    else if (a.chordFollow == kFollowTranspose) t = "Follow: key";
+    else if (a.chordFollow == kFollowSnap)      t = "Follow: snap";
+    else                                       t = "Follow: off";
+    followBtn.setButtonText (t);
+    followBtn.setVisible (a.mode != Mode::Drum);
+    followBtn.setToggleState (ai == p.chordTrackAct
+                              || (p.chordTrackAct >= 0 && a.chordFollow != kFollowOff),
+                              juce::dontSendNotification);
+}
+
+void GridTheoryEditor::showFollowMenu()
+{
+    using namespace gridtheory;
+    const auto& p = processor.getProject();
+    const int ai = juce::jlimit (0, (int) p.acts.size() - 1, processor.getCurrentActIndex());
+    const auto& a = p.acts[(size_t) ai];
+
+    juce::PopupMenu m;
+    m.addSectionHeader ("Chord track (whole song)");
+    m.addItem (100, "None", true, p.chordTrackAct < 0);
+    for (int i = 0; i < (int) p.acts.size(); ++i)
+    {
+        const auto& c = p.acts[(size_t) i];
+        if (c.mode != Mode::Poly) continue;
+        bool any = false;
+        for (int st = 0; st < actLength (c) && ! any; ++st) any = ! c.steps[(size_t) st].notes.empty();
+        juce::String label = juce::String::charToString ((juce::juce_wchar) ('A' + i));
+        if (c.name.isNotEmpty()) label << "  " << c.name;
+        if (! any) label << "  (empty)";
+        m.addItem (101 + i, "Act " + label, true, p.chordTrackAct == i);
+    }
+    m.addSeparator();
+    const bool canFollow = p.chordTrackAct >= 0 && p.chordTrackAct != ai
+                        && (a.mode == Mode::Mono || a.mode == Mode::Poly || a.mode == Mode::Arp);
+    m.addSectionHeader (ai == p.chordTrackAct ? juce::String ("This Act is the chord track")
+                                              : juce::String ("This Act"));
+    m.addItem (1, "Play as written",          canFollow, a.chordFollow == kFollowOff);
+    m.addItem (2, "Transpose in key",          canFollow, a.chordFollow == kFollowTranspose);
+    m.addItem (3, "Snap to chord tones",       canFollow, a.chordFollow == kFollowSnap);
+
+    juce::Component::SafePointer<GridTheoryEditor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&followBtn),
+        [safe, ai] (int r)
+        {
+            if (safe == nullptr || r == 0) return;
+            auto& proc = safe->processor;
+            proc.pushUndoSnapshot();
+            {
+                ScopedStateLock sl (proc.getStateLock());
+                auto& pr = proc.getProject();
+                if (r == 100)              pr.chordTrackAct = -1;
+                else if (r >= 101 && r < 117) pr.chordTrackAct = r - 101;
+                else if (r >= 1 && r <= 3) pr.acts[(size_t) ai].chordFollow = r - 1;
+            }
+            proc.markStateDirty();
+            safe->refreshFollowButton();
+        });
+}
+
 void GridTheoryEditor::setRecordArmed (bool armed)
 {
     recButton.setToggleState (armed, juce::dontSendNotification);
@@ -2339,6 +2416,7 @@ void GridTheoryEditor::drainRecording()
         }
     }
     actGrid.setRecordCursor (armed && ! seq.isPlaying() ? stepRecCursor : -1);
+    actGrid.scrollToShowNotes();   // no-op while everything is already in view
     actGrid.repaint();
     processor.markStateDirty();
     refreshStartCard();
@@ -2501,6 +2579,11 @@ void GridTheoryEditor::startFrom (gridtheory::StartCard::Start what)
     g.melFollowAct = -1;
     if (what == StartCard::Bassline || what == StartCard::Melody)
     {
+        // The song's chord track first, if it has chords in it.
+        if (const int ct = processor.getProject().chordTrackAct; ct >= 0 && ct != actIdx
+            && acts[(size_t) ct].mode == Mode::Poly)
+            for (int s = 0; s < actLength (acts[(size_t) ct]); ++s)
+                if (! acts[(size_t) ct].steps[(size_t) s].notes.empty()) { g.melFollowAct = ct; break; }
         for (int i = 0; i < (int) acts.size() && g.melFollowAct < 0; ++i)
         {
             const auto& a = acts[(size_t) i];
@@ -2521,12 +2604,17 @@ void GridTheoryEditor::startFrom (gridtheory::StartCard::Start what)
         newLen = 64;   // four bars, a chord per bar
     }
 
-    if (newLen != acts[(size_t) actIdx].length)
+    // The first chords started become the song's chord track.
+    const bool makeTrack = what == StartCard::Chords && processor.getProject().chordTrackAct < 0;
+
+    if (newLen != acts[(size_t) actIdx].length || makeTrack)
     {
         processor.pushUndoSnapshot();
         ScopedStateLock sl (processor.getStateLock());
         acts[(size_t) actIdx].length = newLen;
+        if (makeTrack) processor.getProject().chordTrackAct = actIdx;
     }
+    refreshFollowButton();
 
     storeGenSettings (actIdx, g);
     refreshGenPanel();
@@ -3141,6 +3229,8 @@ void GridTheoryEditor::layoutContent()
         transposeUpBtn .setBounds (modeRow.removeFromLeft (52));
         modeRow.removeFromLeft (8);
         ccBtn          .setBounds (modeRow.removeFromLeft (40));
+        modeRow.removeFromLeft (4);
+        followBtn      .setBounds (modeRow.removeFromLeft (96));
     }
 
     // Mode strip below the chip row — inline ARP bar in Arp mode, inline
