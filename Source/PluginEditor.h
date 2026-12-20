@@ -14,6 +14,7 @@
 #include "UI/VariationBar.h"
 #include "UI/GeneratorPanel.h"
 #include "UI/StartCard.h"
+#include "UI/InspectorPanel.h"
 
 class GridTheoryEditor : public juce::AudioProcessorEditor,
                          private juce::Timer,
@@ -236,6 +237,12 @@ private:
     void runBeatDensity (bool thin);
     void storeGenSettings (int actIdx, const gridtheory::GenSettings& g);
 
+    // Inspector: the focused note + step, docked right of the grid.
+    gridtheory::InspectorPanel inspector;
+    void toggleInspector();
+    void refreshInspector();
+    void applyInspectorEdit (gridtheory::InspectorPanel::Field f, double v);
+
     // Empty-Act start card (Beat / Bassline / Chords / Melody).
     gridtheory::StartCard startCard;
     int startCardCheckTick = 0;
@@ -318,6 +325,7 @@ private:
     // the grid).
     juce::TextButton eraseBtn { "Erase" };
     juce::TextButton genBtn   { "Gen" };
+    juce::TextButton inspectBtn { "Inspect" };
     juce::TextButton lfoBtn   { "MOD" };
 
     juce::AudioProcessorValueTreeState::ButtonAttachment panicAttach;

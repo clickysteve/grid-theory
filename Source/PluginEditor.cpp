@@ -3,6 +3,7 @@
 #include "PluginEditor.h"
 #include "MidiExport.h"
 #include "UI/ContextMenus.h"
+#include "ScaleUtil.h"
 #include "PatternHelpers.h"
 #include "SeqHelpers.h"
 
@@ -643,7 +644,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         processor.markStateDirty();
     };
 
-    actGrid.onGridChanged = [this] { processor.markStateDirty(); };
+    actGrid.onGridChanged = [this] { processor.markStateDirty(); refreshInspector(); };
     blockView.onBlockChanged = [this] { processor.markStateDirty(); };
     actGrid.onBeginEdit      = [this] { processor.pushUndoSnapshot(); };
     blockView.onBeginEdit    = [this] { processor.pushUndoSnapshot(); };
@@ -743,6 +744,12 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         else                                                    toggleGenPanel();
     };
 
+    stylise (inspectBtn, false);
+    addAndMakeVisible (inspectBtn);
+    inspectBtn.setTooltip ("Inspector: every setting of one note and its step. "
+                           "Shift-click a note to pick it.");
+    inspectBtn.onClick = [this] { toggleInspector(); };
+
     stylise (lfoBtn, true);
     addAndMakeVisible (lfoBtn);
     lfoBtn.setTooltip ("MOD: the four LFO slots for this Act (was Settings > LFOs)");
@@ -775,6 +782,16 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     genPanel.onClose  = [this] { toggleGenPanel(); };
 
     // Start card over an empty Act (added after the grid so it sits on top).
+    addChildComponent (inspector);
+    inspector.onEdit      = [this] (gridtheory::InspectorPanel::Field f, double v) { applyInspectorEdit (f, v); };
+    inspector.onCondition = [this] (juce::Point<int> pos)
+    {
+        const auto f = actGrid.getFocus();
+        if (f.step >= 0) actGrid.showConditionMenu (f.step, pos);
+    };
+    inspector.onClose     = [this] { toggleInspector(); };
+    actGrid.onFocusChanged = [this] { refreshInspector(); };
+
     addChildComponent (startCard);
     startCard.onStart = [this] (gridtheory::StartCard::Start what) { startFrom (what); };
     variationBar.onKeep   = [this] { endVariation(); };
@@ -945,7 +962,7 @@ GridTheoryEditor::~GridTheoryEditor()
                      &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
                      &modeConfigBtn, &clearBtn, &arpLatchBtn, &chordAssistBtn,
-                     &eraseBtn, &genBtn, &lfoBtn,
+                     &eraseBtn, &genBtn, &inspectBtn, &lfoBtn,
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
@@ -1298,6 +1315,7 @@ void GridTheoryEditor::refreshNavAndTransportButtons()
     {
         startCardCheckTick = 0;
         refreshStartCard();
+        refreshInspector();   // catches undo, drags and menu edits; setData is change-gated
     }
 
     // Fill follows its parameter (host automation or a mapped controller can
@@ -1795,6 +1813,7 @@ void GridTheoryEditor::refreshModeButtons()
 
     refreshGenPanel();
     refreshStartCard();
+    refreshInspector();
 }
 
 // ----------------------------------------------------------------------------
@@ -2184,6 +2203,128 @@ void GridTheoryEditor::runBeatDensity (bool thin)
         if (thin) thinDrums (a, 0.35f, seed);
         else      fillDrums (a, 0.35f, seed);
     });
+}
+
+void GridTheoryEditor::toggleInspector()
+{
+    const bool show = ! inspector.isVisible();
+    inspector.setVisible (show);
+    inspectBtn.setToggleState (show, juce::dontSendNotification);
+    actGrid.setShowFocus (show);
+    if (show) refreshInspector();
+    layoutContent();
+    content.repaint();
+}
+
+void GridTheoryEditor::refreshInspector()
+{
+    using namespace gridtheory;
+    if (! inspector.isVisible()) return;
+    const auto& acts = processor.getProject().acts;
+    const int actIdx = juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex());
+    const auto& act = acts[(size_t) actIdx];
+    const auto f = actGrid.getFocus();
+
+    InspectorData d;
+    d.pitched = (act.mode == Mode::Mono || act.mode == Mode::Poly || act.mode == Mode::Arp);
+    d.mono    = (act.mode == Mode::Mono);
+    if (f.step >= 0)
+    {
+        const auto& st = act.steps[(size_t) f.step];
+        d.hasStep   = true;
+        d.step      = f.step;
+        d.noteCount = (int) st.notes.size();
+        d.ratchet   = st.ratchetCount;
+        d.nudge     = st.timingNudge;
+        d.muted     = st.muted;
+        d.condition = trigConditionLabel (st.trig, false);
+        if (f.noteIdx >= 0 && f.noteIdx < (int) st.notes.size())
+        {
+            const auto& n = st.notes[(size_t) f.noteIdx];
+            d.hasNote     = true;
+            d.velocity    = n.velocity;
+            d.gate        = n.gate;
+            d.probability = n.probability;
+            d.lengthSteps = juce::jmax (1, n.lengthSteps);
+            d.maxLength   = juce::jlimit (1, 64, act.length);
+            d.slide       = n.slide;
+            if (act.mode == Mode::Drum)
+            {
+                d.noteName = "Note " + juce::String (n.pitch);
+                for (const auto& l : act.drum.lanes)
+                    if (l.midiNote == n.pitch) { d.noteName = l.name; break; }
+            }
+            else if (act.mode == Mode::Chord)
+                d.noteName = "Degree " + juce::String (n.pitch);
+            else
+                d.noteName = juce::MidiMessage::getMidiNoteName (n.pitch, true, true, 4);   // C4 = 60, as the grid labels
+        }
+    }
+    inspector.setData (d);
+}
+
+void GridTheoryEditor::applyInspectorEdit (gridtheory::InspectorPanel::Field field, double v)
+{
+    using namespace gridtheory;
+    using F = InspectorPanel::Field;
+    const auto f = actGrid.getFocus();
+    if (f.step < 0) return;
+    const bool noteField = ! (field == F::Ratchet || field == F::Nudge || field == F::Mute);
+    if (noteField && f.noteIdx < 0) return;
+
+    const int actIdx = juce::jlimit (0, (int) processor.getProject().acts.size() - 1,
+                                     processor.getCurrentActIndex());
+    // One undo step per drag: the tag names the field and the note, and the
+    // coalescer keeps one snapshot while the same tag keeps arriving.
+    const bool discrete = (field == F::Pitch || field == F::Slide || field == F::Mute || field == F::DeleteNote);
+    if (discrete) processor.pushUndoSnapshot();
+    else          processor.pushUndoSnapshotCoalesced ("insp-" + juce::String ((int) field) + "-"
+                                                       + juce::String (actIdx) + "-" + juce::String (f.step)
+                                                       + "-" + juce::String (f.noteIdx));
+    int newPitch = -1;
+    bool deleted = false;
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        auto& act = processor.getProject().acts[(size_t) actIdx];
+        auto& st  = act.steps[(size_t) f.step];
+        Note* n = (f.noteIdx >= 0 && f.noteIdx < (int) st.notes.size()) ? &st.notes[(size_t) f.noteIdx] : nullptr;
+        switch (field)
+        {
+            case F::Velocity: if (n) n->velocity    = (float) juce::jlimit (1.0, 127.0, v) / 127.0f; break;
+            case F::Length:   if (n) n->lengthSteps = juce::jlimit (1, 64, (int) v); break;
+            case F::Gate:     if (n) n->gate        = (float) juce::jlimit (5.0, 100.0, v) / 100.0f; break;
+            case F::Chance:   if (n) n->probability = (float) juce::jlimit (0.0, 100.0, v) / 100.0f; break;
+            case F::Slide:    if (n) n->slide       = v > 0.5; break;
+            case F::Pitch:
+                if (n)
+                {
+                    const int dpo  = scaleDegreesPerOctave (act.scale);
+                    const int rows = std::abs (v) > 1.5 ? (v > 0 ? dpo : -dpo) : (v > 0 ? 1 : -1);
+                    const int row  = rowForPitch (act.scale, act.key, n->pitch, 0) + rows;
+                    const int p    = rawSemitoneForRow (act.scale, act.key, row, 0);
+                    bool clash = false;
+                    for (const auto& o : st.notes) if (&o != n && o.pitch == p) clash = true;
+                    if (p >= 0 && p <= 127 && ! clash) { n->pitch = p; newPitch = p; }
+                }
+                break;
+            case F::DeleteNote:
+                if (n) { st.notes.erase (st.notes.begin() + f.noteIdx); deleted = true; }
+                break;
+            case F::Ratchet:
+            {
+                static const int kR[] = { 1, 2, 3, 4, 6, 8 };
+                st.ratchetCount = kR[juce::jlimit (0, 5, (int) v)];
+                break;
+            }
+            case F::Nudge: st.timingNudge = (float) juce::jlimit (-50.0, 50.0, v) / 100.0f; break;
+            case F::Mute:  st.muted = v > 0.5; break;
+        }
+    }
+    if (newPitch >= 0) actGrid.setFocus (f.step, f.noteIdx);   // re-reads the pitch
+    if (deleted)       actGrid.setFocus (f.step, -1);
+    actGrid.repaint();
+    processor.markStateDirty();
+    refreshInspector();
 }
 
 void GridTheoryEditor::refreshStartCard()
@@ -2789,13 +2930,15 @@ void GridTheoryEditor::layoutContent()
         // 16 caption + 3 x 24 buttons + 2 x 4 gaps = 96, plus 4px of slack so
         // MOD isn't flush against the bottom edge of the content area (that
         // matches the slack VIEW gets above it).
-        auto tools = r.removeFromBottom (100);
+        auto tools = r.removeFromBottom (128);
         {
             auto t = tools;
             railToolsCapR = t.removeFromTop (16);
             eraseBtn.setBounds (t.removeFromTop (24));
             t.removeFromTop (4);
             genBtn  .setBounds (t.removeFromTop (24));
+            t.removeFromTop (4);
+            inspectBtn.setBounds (t.removeFromTop (24));
             t.removeFromTop (4);
             lfoBtn  .setBounds (t.removeFromTop (24));
         }
@@ -2905,6 +3048,10 @@ void GridTheoryEditor::layoutContent()
     // GEN panel docks under the grid when open.
     if (genPanel.isVisible())
         genPanel.setBounds (mainArea.removeFromBottom (78).reduced (6, 2));
+
+    // Inspector docks to the right of the grid when open.
+    if (inspector.isVisible())
+        inspector.setBounds (mainArea.removeFromRight (190).reduced (0, 6).withTrimmedRight (6));
 
     actGrid.setBounds (mainArea.reduced (6, 6));
 

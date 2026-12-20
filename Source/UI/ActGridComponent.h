@@ -83,6 +83,23 @@ public:
     void setEraserArmed (bool shouldBeArmed);
     bool isEraserArmed() const { return eraserArmed; }
 
+    // ---- Inspector focus --------------------------------------------------
+    // The note (or bare step, noteIdx -1) the inspector shows. Set by placing
+    // a note, grabbing its edge, right-clicking it or Shift-clicking it (the
+    // plain click on a note removes it, so it cannot double as select).
+    // Stored as (step, index, pitch) and re-resolved on read: when the index
+    // no longer holds that pitch the note is looked up by pitch in the step,
+    // and when it is gone the focus falls back to the step alone.
+    struct Focus { int step = -1; int noteIdx = -1; };
+    Focus getFocus() const;
+    void  setFocus (int absStep, int noteIdx);
+    void  clearFocus();
+    void  setShowFocus (bool shouldShow) { if (showFocus != shouldShow) { showFocus = shouldShow; repaint(); } }
+    std::function<void()> onFocusChanged;
+
+    // Opens the step-condition menu (the condition strip and the inspector).
+    void showConditionMenu (int absStep, juce::Point<int> screenPos);
+
     std::function<void()> onGridChanged;
     // Fired once, BEFORE a user mutation actually happens. Wired to the
     // processor's undo-snapshot call so Cmd-Z can roll back every edit.
@@ -173,6 +190,9 @@ private:
     // Drag state
     int dragStep  = -1;
     int dragNoteIdx = -1;
+    int  focusStep = -1, focusNoteIdx = -1, focusPitch = -1;
+    bool showFocus = false;
+    void notifyFocus() { repaint(); if (onFocusChanged) onFocusChanged(); }
     float dragStartVelocity = 0.0f;
     float dragStartGate     = 0.0f;
     int   dragStartLengthSteps = 1;
@@ -210,7 +230,6 @@ private:
     // Strip under the grid showing each step's trig condition ("1:4", "50%",
     // "PRE", ...). Click a column to set it. Sits above the page tabs.
     juce::Rectangle<int> conditionStripArea() const;
-    void showConditionMenu (int absStep, juce::Point<int> screenPos);
     void showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx);
     void showLaneRateMenu   (juce::PopupMenu& parent, int laneIdx);
     void showLaneSwingMenu  (juce::PopupMenu& parent, int laneIdx);

@@ -195,6 +195,8 @@ void ActGridComponent::setCurrentActIndex (int idx)
         dragNoteIdx        = -1;
         laneDragIdx        = -1;
         laneHandleHover    = -1;
+        focusStep = focusNoteIdx = focusPitch = -1;
+        if (onFocusChanged) onFocusChanged();
     }
     // Re-clamp the page index when switching Acts — different Acts can have
     // different lengths (1..64), so what was "page 1" on a 64-step Act is
@@ -1152,6 +1154,14 @@ void ActGridComponent::paint (juce::Graphics& g)
                 g.fillPath (arrow);
             }
 
+            // Inspector focus: a white outline round the note being inspected.
+            if (showFocus && step + p0 == focusStep
+                && (int) (&n - s.notes.data()) == getFocus().noteIdx)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.drawRoundedRectangle (rect.toFloat().reduced (0.5f), 2.0f, 1.5f);
+            }
+
             // Per-note chance (< 100%): the percentage in the note's top-left
             // when it fits, otherwise a small notch in that corner. Drawn on
             // the note's FIRST visible column only.
@@ -1729,6 +1739,16 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    // Shift+click: inspect the note under the cursor (or the bare step)
+    // without changing anything.
+    if (e.mods.isShiftDown() && ! e.mods.isRightButtonDown())
+    {
+        const auto c = findCoveringNote (col, row);
+        if (c.isValid()) setFocus (c.originStep + pageStep0(), c.noteIdx);
+        else             setFocus (col + pageStep0(), -1);
+        return;
+    }
+
     // Right-click: context menu — anchored at the click point so it pops under the cursor.
     // If the click is on an existing note, we open a NOTE-level menu (probability,
     // slide, length, clear). Otherwise we fall back to the STEP-level menu.
@@ -1747,6 +1767,8 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
         juce::Rectangle<int> anchor (screenPos.x, screenPos.y, 1, 1);
 
         auto covering = findCoveringNote (col, row);
+        if (covering.isValid()) setFocus (covering.originStep + pageStep0(), covering.noteIdx);
+        else                    setFocus (col + pageStep0(), -1);
         if (covering.isValid())
         {
             // Convert to GLOBAL act-step here so the lambdas below (which
@@ -1953,6 +1975,7 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
             dragMode              = DragMode::Resize;
             dragStartLengthSteps  = span;
             dragStartPos          = e.getPosition();
+            setFocus (covering.originStep + pageStep0(), covering.noteIdx);
             return;
         }
     }
@@ -1972,6 +1995,7 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
     // below the block holds a reference obtained under it; removedCovering is
     // a plain bool copied out before the scope closes.
     bool removedCovering = false;
+    bool placedFocus     = false;
 
     {
         ScopedStateLock sl (stateLock);
@@ -2078,15 +2102,22 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
                     dragStartGate        = placed.gate;
                     dragStartLengthSteps = 1;
                     dragStartPos         = e.getPosition();
+                    focusStep    = col + pageStep0();
+                    focusNoteIdx = dragNoteIdx;
+                    focusPitch   = placed.pitch;
+                    placedFocus  = true;
                 }
             }
         }
     }
 
+    if (placedFocus && onFocusChanged) onFocusChanged();
+
     if (removedCovering)
     {
         repaint();
         notifyGridChanged();
+        if (onFocusChanged) onFocusChanged();
         return;
     }
 
@@ -2848,6 +2879,42 @@ void ActGridComponent::showLaneSwingMenu (juce::PopupMenu& parent, int laneIdx)
     parent.addSubMenu ("Swing" + (cur < 0.0f ? juce::String()
                                              : " (" + juce::String (juce::roundToInt (cur * 100.0f)) + "%)"),
                        swingMenu);
+}
+
+ActGridComponent::Focus ActGridComponent::getFocus() const
+{
+    Focus f;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    if (focusStep < 0 || focusStep >= juce::jlimit (1, kMaxCols, act.length)) return f;
+    f.step = focusStep;
+    if (focusNoteIdx < 0) return f;
+    const auto& notes = act.steps[(size_t) focusStep].notes;
+    if (focusNoteIdx < (int) notes.size() && notes[(size_t) focusNoteIdx].pitch == focusPitch)
+        f.noteIdx = focusNoteIdx;
+    else
+        for (int i = 0; i < (int) notes.size(); ++i)
+            if (notes[(size_t) i].pitch == focusPitch) { f.noteIdx = i; break; }
+    return f;
+}
+
+void ActGridComponent::setFocus (int absStep, int noteIdx)
+{
+    const auto& act = project.acts[(size_t) currentActIndex];
+    focusStep = (absStep >= 0 && absStep < kMaxCols) ? absStep : -1;
+    focusNoteIdx = -1;
+    focusPitch   = -1;
+    if (focusStep >= 0 && noteIdx >= 0 && noteIdx < (int) act.steps[(size_t) focusStep].notes.size())
+    {
+        focusNoteIdx = noteIdx;
+        focusPitch   = act.steps[(size_t) focusStep].notes[(size_t) noteIdx].pitch;
+    }
+    notifyFocus();
+}
+
+void ActGridComponent::clearFocus()
+{
+    focusStep = focusNoteIdx = focusPitch = -1;
+    notifyFocus();
 }
 
 void ActGridComponent::showConditionMenu (int absStep, juce::Point<int> screenPos)
