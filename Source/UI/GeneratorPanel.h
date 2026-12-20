@@ -36,7 +36,8 @@ public:
         diceBtn .setTooltip ("Roll a new seed: a new pattern with the same knobs. "
                              "Use the bar over the grid to step back, keep or revert.");
         nextBtn .setTooltip ("Turn the Turing loop one more pass: with CHANGE above 0 the "
-                             "phrase drifts a little each time, at 0 it stays locked.");
+                             "phrase drifts a little each time, at 0 it stays locked. "
+                             "For CHORDS, the next progression.");
         thinBtn .setTooltip ("Thin out the beat: removes the weakest hits first (ghosts, "
                              "off-beats), never the downbeat.");
         fillBtn .setTooltip ("Thicken the beat: adds hits where each drum suggests "
@@ -44,7 +45,7 @@ public:
         moreBtn .setTooltip ("Euclidean, presets, mutate, humanize, reverse, transpose, rotate");
         closeBtn.setTooltip ("Close the generator");
         roleBox .setTooltip ("MELODY writes a lead line; BASS writes roots, fifths and "
-                             "octaves low down.");
+                             "octaves low down; CHORDS (Poly) writes a progression.");
         followBox.setTooltip ("Follow the chords in another Poly Act: chord tones land on "
                               "the beats, the bass follows the roots.");
 
@@ -58,8 +59,17 @@ public:
         roleBox.onChange = [this]
         {
             if (updating) return;
-            if (kind == Kind::Melody) current.melRole   = roleBox.getSelectedId() - 1;
-            else                      current.drumStyle = roleBox.getSelectedId() - 1;
+            if (kind == Kind::Melody)
+            {
+                current.melRole = roleBox.getSelectedId() - 1;
+                {
+                    const juce::ScopedValueSetter<bool> svs (updating, true);
+                    configureSliders();
+                }
+                followBox.setVisible (current.melRole != 2);
+                resized();
+            }
+            else current.drumStyle = roleBox.getSelectedId() - 1;
             changed();
         };
         followBox.onChange = [this]
@@ -82,13 +92,17 @@ public:
     }
 
     // Point the panel at an Act. Never fires onChange.
+    // allowChords: the CHORDS role needs a Poly Act (Mono plays one note).
     void setTarget (Kind k, const GenSettings& g,
-                    const juce::StringArray& followNames, const std::vector<int>& followActIdx)
+                    const juce::StringArray& followNames, const std::vector<int>& followActIdx,
+                    bool allowChords = false)
     {
         const juce::ScopedValueSetter<bool> svs (updating, true);
-        const bool kindChanged = (k != kind);
+        const bool kindChanged = (k != kind) || (allowChords != chordsAllowed);
         kind = k;
+        chordsAllowed = allowChords;
         current = g;
+        if (! chordsAllowed && current.melRole == 2) current.melRole = 0;
         followActs = followActIdx;
 
         roleBox.clear (juce::dontSendNotification);
@@ -96,7 +110,9 @@ public:
         {
             roleBox.addItem ("Melody", 1);
             roleBox.addItem ("Bass", 2);
-            roleBox.setSelectedId (juce::jlimit (0, 1, g.melRole) + 1, juce::dontSendNotification);
+            if (chordsAllowed) roleBox.addItem ("Chords", 3);
+            roleBox.setSelectedId (juce::jlimit (0, chordsAllowed ? 2 : 1, current.melRole) + 1,
+                                   juce::dontSendNotification);
 
             followBox.clear (juce::dontSendNotification);
             followBox.addItem ("No chords", 1);
@@ -120,7 +136,7 @@ public:
         const bool active = (kind != Kind::Unavailable);
         for (auto* c : std::initializer_list<juce::Component*> { &roleBox, &diceBtn })
             c->setVisible (active);
-        followBox.setVisible (kind == Kind::Melody);
+        followBox.setVisible (kind == Kind::Melody && current.melRole != 2);
         nextBtn  .setVisible (kind == Kind::Melody);
         thinBtn  .setVisible (kind == Kind::Beat);
         fillBtn  .setVisible (kind == Kind::Beat);
@@ -143,7 +159,8 @@ public:
         g.setFont (titleFont);
         g.setColour (juce::Colour (0xFFFFB27A));
         const char* title = kind == Kind::Beat ? "BEAT"
-                          : kind == Kind::Melody ? (current.melRole == 1 ? "BASS" : "MELODY")
+                          : kind == Kind::Melody ? (current.melRole == 1 ? "BASS"
+                                                  : current.melRole == 2 ? "CHORDS" : "MELODY")
                           : "GEN";
         g.drawText (title, titleArea, juce::Justification::centredLeft, false);
 
@@ -172,8 +189,11 @@ public:
         top.removeFromLeft (6);
         if (kind == Kind::Melody)
         {
-            followBox.setBounds (top.removeFromLeft (132));
-            top.removeFromLeft (10);
+            if (followBox.isVisible())
+            {
+                followBox.setBounds (top.removeFromLeft (132));
+                top.removeFromLeft (10);
+            }
             diceBtn.setBounds (top.removeFromLeft (52));
             top.removeFromLeft (4);
             nextBtn.setBounds (top.removeFromLeft (52));
@@ -220,11 +240,14 @@ private:
         };
         const Spec* specs = kind == Kind::Melody ? mel : beat;
 
+        // CHORDS uses only Density (rhythm), Octave and Smooth (voice leading).
+        const bool chordsRole = (kind == Kind::Melody && current.melRole == 2);
         for (int i = 0; i < kNumSliders; ++i)
         {
             auto& s = sliders[(size_t) i];
             const Spec& sp = specs[i];
-            const bool show = kind != Kind::Unavailable && sp.label != nullptr;
+            const bool show = kind != Kind::Unavailable && sp.label != nullptr
+                           && ! (chordsRole && (i == 0 || i == 1 || i == 3));
             s.setVisible (show);
             if (! show) continue;
             s.setRange (sp.lo, sp.hi, sp.step);
@@ -240,6 +263,7 @@ private:
             s.setValue (valueFor (i), juce::dontSendNotification);
             s.updateText();
         }
+        resized();   // the visible set changed with the role: repack the row
     }
 
     double valueFor (int i) const
@@ -307,6 +331,7 @@ private:
     }
 
     Kind kind = Kind::Unavailable;
+    bool chordsAllowed = false;
     GenSettings current;
     std::vector<int> followActs;
     bool updating = false;

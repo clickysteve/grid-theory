@@ -13,6 +13,7 @@
 #include "UI/GlyphButton.h"
 #include "UI/VariationBar.h"
 #include "UI/GeneratorPanel.h"
+#include "UI/StartCard.h"
 
 class GridTheoryEditor : public juce::AudioProcessorEditor,
                          private juce::Timer,
@@ -234,6 +235,12 @@ private:
     void runGenerator (GenAction how);
     void runBeatDensity (bool thin);
     void storeGenSettings (int actIdx, const gridtheory::GenSettings& g);
+
+    // Empty-Act start card (Beat / Bassline / Chords / Melody).
+    gridtheory::StartCard startCard;
+    int startCardCheckTick = 0;
+    void refreshStartCard();
+    void startFrom (gridtheory::StartCard::Start what);
     void showVariationVersion (int index);
     void endVariation();
     void refreshVariationBar();

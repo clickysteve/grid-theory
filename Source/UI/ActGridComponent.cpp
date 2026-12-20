@@ -1336,30 +1336,8 @@ void ActGridComponent::paint (juce::Graphics& g)
         }
     }
 
-    // First-run hint: if the user has never clicked anywhere in the plugin,
-    // render a semi-transparent banner explaining the basics. Disappears on
-    // first mouseDown (see mouseDown() — sets project.hasInteracted = true).
-    if (! project.hasInteracted)
-    {
-        auto hintArea = juce::Rectangle<int> (labelColumnWidth() + 20,
-                                              gridTop + (rc * rh / 2) - 36,
-                                              bounds.getWidth() - labelColumnWidth() - 40,
-                                              72);
-        g.setColour (juce::Colour (0xFF1A1A1A).withAlpha (0.85f));
-        g.fillRoundedRectangle (hintArea.toFloat(), 6.0f);
-        g.setColour (accentColour);
-        g.drawRoundedRectangle (hintArea.toFloat().reduced (0.5f), 6.0f, 1.5f);
-        g.setColour (juce::Colour (0xFFE8E8E8));
-        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-        g.drawText ("Click the grid to place notes.",
-                    hintArea.withTrimmedBottom (36),
-                    juce::Justification::centred);
-        g.setColour (juce::Colour (0xFFAAAAAA));
-        g.setFont (juce::FontOptions (11.0f));
-        g.drawText ("Right-click for per-step options. Drag the right edge to extend a note.",
-                    hintArea.withTrimmedTop (32),
-                    juce::Justification::centred);
-    }
+    // (The old first-run hint banner lived here. The editor's StartCard now
+    // covers empty Acts, with the same "click the grid" advice.)
 
     // Page-tab strip — shown only when the Act spans more than one page
     // (length > 32). Each tab covers an equal share of the strip width and

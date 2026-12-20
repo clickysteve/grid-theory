@@ -346,7 +346,7 @@ struct GenSettings
     int          generation = 0;     // Turing passes since the seed (NEXT)
 
     // Melody / bass (Mono + Poly): a Turing Machine style shift register.
-    int   melRole      = 0;          // 0 = melody, 1 = bass
+    int   melRole      = 0;          // 0 = melody, 1 = bass, 2 = chords (Poly)
     int   melLength    = 8;          // register loop length, 2..16 steps
     float melChange    = 0.2f;       // 0 = locked loop .. 1 = new note every step
     float melDensity   = 0.65f;      // how many steps get a note

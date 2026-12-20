@@ -44,9 +44,20 @@ struct ChordMap
     bool                                 any = false;
 };
 
-ChordMap chordMapFromAct (const Act& src);
+// Steps are mapped by TIME: target step i of an Act running at
+// `targetRateDivision` steps per bar reads the source step sounding at that
+// moment (each Act looping on its own length), so a one-bar 1/16 melody can
+// follow a four-bar progression, or a 1/8 bass a 1/16 chord part.
+ChordMap chordMapFromAct (const Act& src, int targetRateDivision = 16);
 
 void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords);
+
+// CHORDS role (Poly): a diatonic progression picked by the seed (NEXT steps
+// to the next one), stacked thirds in the Act's scale, one chord per quarter
+// of the loop. DENSITY sets the rhythm (held, then stabs on the beat, then
+// off-beat pushes), SMOOTH the voice leading (nearest inversion), OCTAVE the
+// register; DENSITY above two thirds adds sevenths.
+void generateChords (Act& act, const GenSettings& g);
 
 int         numDrumStyles();
 const char* drumStyleName (int index);

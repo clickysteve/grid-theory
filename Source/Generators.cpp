@@ -102,7 +102,55 @@ int syncopationLHL (const std::array<bool, 16>& onsets)
 // Chords
 // ===========================================================================
 
-ChordMap chordMapFromAct (const Act& src)
+namespace
+{
+    ChordMap chordMapBySourceStep (const Act& src);
+}
+
+ChordMap chordMapFromAct (const Act& src, int targetRateDivision)
+{
+    const ChordMap bySrc = chordMapBySourceStep (src);
+    if (! bySrc.any) return bySrc;
+    const int srcRate = juce::jlimit (1, 64, src.seqRateDivision);
+    const int tgtRate = juce::jlimit (1, 64, targetRateDivision);
+    const int srcLen  = activeLength (src);
+    ChordMap m;
+    m.any = true;
+    for (int i = 0; i < 64; ++i)
+    {
+        // Integer maths: step i of the target starts i/tgtRate bars in.
+        const int at = (int) (((juce::int64) i * srcRate / tgtRate) % srcLen);
+        m.pcs[(size_t) i]  = bySrc.pcs[(size_t) at];
+        m.root[(size_t) i] = bySrc.root[(size_t) at];
+    }
+    return m;
+}
+
+namespace
+{
+// The root of a pitch-class set: the pc that the most chord tones stack on
+// (a third and a fifth above it, then a seventh). Inversions put another
+// tone at the bottom, so the lowest note alone would give Em/B a B bass.
+// Ties (and anything that is not a tertian chord) go to the lowest note.
+int chordRoot (const std::array<bool, 12>& pcs, int lowestPc)
+{
+    auto has = [&pcs] (int pc) { return pcs[(size_t) (((pc % 12) + 12) % 12)]; };
+    int best = lowestPc, bestScore = 0;
+    for (int k = 0; k < 12; ++k)
+    {
+        const int r = (lowestPc + k) % 12;   // lowest note first wins ties
+        if (! has (r)) continue;
+        int score = 0;
+        if (has (r + 4) || has (r + 3)) score += 4;
+        if (has (r + 7))                score += 4;
+        else if (has (r + 6))           score += 2;   // diminished fifth
+        if (has (r + 10) || has (r + 11)) score += 1;
+        if (score > bestScore) { bestScore = score; best = r; }
+    }
+    return best;
+}
+
+ChordMap chordMapBySourceStep (const Act& src)
 {
     ChordMap m;
     m.root.fill (-1);
@@ -137,10 +185,106 @@ ChordMap chordMapFromAct (const Act& src)
         const int s = (firstWith + k) % len;
         if (hasChord (s)) { lastPcs = m.pcs[(size_t) s]; lastLow = lowest[(size_t) s]; }
         else              { m.pcs[(size_t) s] = lastPcs; lowest[(size_t) s] = lastLow; }
-        m.root[(size_t) s] = ((lowest[(size_t) s] % 12) + 12) % 12;
+        m.root[(size_t) s] = chordRoot (m.pcs[(size_t) s], ((lowest[(size_t) s] % 12) + 12) % 12);
     }
     for (int s = len; s < 64; ++s) { m.pcs[(size_t) s] = m.pcs[(size_t) (s % len)]; m.root[(size_t) s] = m.root[(size_t) (s % len)]; }
     return m;
+}
+} // namespace
+
+// ===========================================================================
+// Chords
+// ===========================================================================
+
+void generateChords (Act& act, const GenSettings& g)
+{
+    const int  len = activeLength (act);
+    const auto def = scaleDefinition (act.scale);
+    const int  deg = def.count;
+
+    // Progressions as 0-based scale degrees. Scales with a minor third get
+    // the minor set (i, VI, III, VII...), everything else the major set.
+    static const int majorProgs[][4] = {
+        { 0, 4, 5, 3 }, { 5, 3, 0, 4 }, { 0, 5, 3, 4 }, { 1, 4, 0, 0 },
+        { 0, 3, 4, 3 }, { 0, 2, 3, 4 }, { 3, 4, 2, 5 }, { 0, 3, 0, 4 },
+    };
+    static const int minorProgs[][4] = {
+        { 0, 5, 2, 6 }, { 0, 3, 4, 0 }, { 0, 6, 5, 6 }, { 0, 5, 3, 4 },
+        { 0, 2, 6, 5 }, { 0, 3, 6, 2 }, { 5, 6, 0, 0 }, { 0, 6, 3, 4 },
+    };
+    const bool minor = deg >= 3 && def.steps[2] == 3;
+    const auto& progs = minor ? minorProgs : majorProgs;
+    constexpr int numProgs = 8;
+    Rng rng (g.seed, 41);
+    const int which = (rng.below (numProgs) + juce::jmax (0, g.generation)) % numProgs;
+    const int* prog = progs[which];
+
+    const float dens   = juce::jlimit (0.0f, 1.0f, g.melDensity);
+    const float smooth = juce::jlimit (0.0f, 1.0f, g.melSmooth);
+    const int   voices = dens > 0.66f ? 4 : 3;
+    const int   baseOct = juce::jlimit (1, 7, g.melOctave);
+    const int   per    = juce::jmax (1, len / 4);
+
+    auto pitchOfRow = [&] (int row) {
+        const int oct = row >= 0 ? row / deg : -((-row + deg - 1) / deg);
+        const int d   = row - oct * deg;
+        return act.key + 12 * (baseOct + oct) + def.steps[d];
+    };
+
+    for (int s = 0; s < len; ++s) act.steps[(size_t) s].notes.clear();
+
+    std::vector<int> prev;
+    for (int c = 0; c < 4; ++c)
+    {
+        const int start = c * per;
+        if (start >= len) break;
+        const int span = (c == 3) ? len - start : per;
+
+        // Stacked thirds on the degree, then the inversion nearest the last
+        // chord when SMOOTH asks for voice leading.
+        std::vector<int> chord;
+        for (int v = 0; v < voices; ++v) chord.push_back (pitchOfRow (prog[c] + 2 * v));
+        if (! prev.empty() && smooth > 0.3f)
+        {
+            auto cost = [&prev] (const std::vector<int>& ch) {
+                int t = 0;
+                for (size_t i = 0; i < ch.size(); ++i) t += std::abs (ch[i] - prev[juce::jmin (i, prev.size() - 1)]);
+                return t;
+            };
+            std::vector<int> best = chord, cand = chord;
+            for (int inv = 0; inv < voices * 2; ++inv)
+            {
+                // Next inversion up, and the same shape an octave down.
+                std::rotate (cand.begin(), cand.begin() + 1, cand.end());
+                cand.back() += 12;
+                for (int shift : { 0, -12 })
+                {
+                    std::vector<int> t = cand;
+                    for (int& p : t) p += shift;
+                    if (t.front() >= 36 && t.back() <= 96 && cost (t) < cost (best)) best = t;
+                }
+            }
+            chord = best;
+        }
+        prev = chord;
+
+        // Rhythm.
+        std::vector<std::pair<int, int>> hits;   // (offset, length)
+        if (dens < 0.4f) hits.push_back ({ 0, span });
+        else
+        {
+            for (int o = 0; o < span; o += 4) hits.push_back ({ o, juce::jmin (dens < 0.7f ? 4 : 2, span - o) });
+            if (dens > 0.8f)
+                for (int o = 2; o < span; o += 8) hits.push_back ({ o, juce::jmin (2, span - o) });
+        }
+        for (const auto& [off, ln] : hits)
+        {
+            const float vel = (off % 4 == 0) ? 0.78f : 0.6f;
+            for (int p : chord)
+                act.steps[(size_t) (start + off)].notes.push_back (
+                    makeNote (p, vel, dens < 0.4f ? 0.98f : 0.85f, juce::jmax (1, ln)));
+        }
+    }
 }
 
 // ===========================================================================

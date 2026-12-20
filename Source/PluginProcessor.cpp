@@ -431,7 +431,7 @@ namespace
             { return (float) juce::jlimit (0.0, 1.0, genXml->getDoubleAttribute (n, d)); };
             g.seed         = (juce::uint32) genXml->getIntAttribute ("seed", 1);
             g.generation   = juce::jlimit (0, 100000, genXml->getIntAttribute ("generation", 0));
-            g.melRole      = juce::jlimit (0, 1,  genXml->getIntAttribute ("melRole", 0));
+            g.melRole      = juce::jlimit (0, 2,  genXml->getIntAttribute ("melRole", 0));
             g.melLength    = juce::jlimit (2, 16, genXml->getIntAttribute ("melLength", 8));
             g.melChange    = f01 ("melChange", 0.2);
             g.melDensity   = f01 ("melDensity", 0.65);

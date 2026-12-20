@@ -773,6 +773,10 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     genPanel.onFill   = [this] { runBeatDensity (false); };
     genPanel.onMore   = [this] { showPatternToolsMenu(); };
     genPanel.onClose  = [this] { toggleGenPanel(); };
+
+    // Start card over an empty Act (added after the grid so it sits on top).
+    addChildComponent (startCard);
+    startCard.onStart = [this] (gridtheory::StartCard::Start what) { startFrom (what); };
     variationBar.onKeep   = [this] { endVariation(); };
     variationBar.onRevert = [this]
     {
@@ -1289,6 +1293,13 @@ void GridTheoryEditor::refreshNavAndTransportButtons()
     if (variationBar.isVisible() != (variation.active && actGrid.isVisible()))
         refreshVariationBar();
 
+    // Start card: appears on an empty Act, goes once a note lands (~6 Hz).
+    if (++startCardCheckTick >= 10)
+    {
+        startCardCheckTick = 0;
+        refreshStartCard();
+    }
+
     // Fill follows its parameter (host automation or a mapped controller can
     // move it), except while the button itself is held down.
     if (fillParam != nullptr && ! fillButton.isDown())
@@ -1783,6 +1794,7 @@ void GridTheoryEditor::refreshModeButtons()
     transposeDnBtn.setVisible (pitched);
 
     refreshGenPanel();
+    refreshStartCard();
 }
 
 // ----------------------------------------------------------------------------
@@ -2066,7 +2078,7 @@ void GridTheoryEditor::refreshGenPanel()
         names.add (n);
         idx.push_back (i);
     }
-    genPanel.setTarget (kind, act.gen, names, idx);
+    genPanel.setTarget (kind, act.gen, names, idx, act.mode == Mode::Poly);
 }
 
 void GridTheoryEditor::storeGenSettings (int actIdx, const gridtheory::GenSettings& g)
@@ -2108,18 +2120,20 @@ void GridTheoryEditor::runGenerator (GenAction how)
     {
         chords = std::make_shared<ChordMap>();
         ScopedStateLock sl (processor.getStateLock());
-        *chords = chordMapFromAct (acts[(size_t) g.melFollowAct]);
+        *chords = chordMapFromAct (acts[(size_t) g.melFollowAct],
+                                   acts[(size_t) actIdx].seqRateDivision);
     }
 
     auto fn = [g, chords] (Act& a)
     {
-        if (a.mode == Mode::Drum) generateDrums (a, g);
-        else                      generateMelody (a, g, chords.get());
+        if (a.mode == Mode::Drum)                          generateDrums (a, g);
+        else if (a.mode == Mode::Poly && g.melRole == 2)   generateChords (a, g);
+        else                                               generateMelody (a, g, chords.get());
     };
 
     const juce::String label = mode == Mode::Drum
         ? "Beat: " + juce::String (drumStyleName (g.drumStyle))
-        : juce::String (g.melRole == 1 ? "Bass" : "Melody");
+        : juce::String (g.melRole == 1 ? "Bass" : g.melRole == 2 && mode == Mode::Poly ? "Chords" : "Melody");
 
     // A knob turn on a version the generator made re-renders that version in
     // place; anything else (DICE, NEXT, a first knob turn on a hand-written
@@ -2170,6 +2184,74 @@ void GridTheoryEditor::runBeatDensity (bool thin)
         if (thin) thinDrums (a, 0.35f, seed);
         else      fillDrums (a, 0.35f, seed);
     });
+}
+
+void GridTheoryEditor::refreshStartCard()
+{
+    const auto& acts = processor.getProject().acts;
+    const int actIdx = juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex());
+    const auto& act = acts[(size_t) actIdx];
+    bool empty = true;
+    for (int s = 0; s < juce::jlimit (1, 64, act.length) && empty; ++s)
+        empty = act.steps[(size_t) s].notes.empty();
+    const bool show = empty && actGrid.isVisible() && ! settingsPanel.isVisible();
+    if (startCard.isVisible() != show)
+    {
+        startCard.setVisible (show);
+        if (show) startCard.toFront (false);
+    }
+}
+
+void GridTheoryEditor::startFrom (gridtheory::StartCard::Start what)
+{
+    using namespace gridtheory;
+    auto& acts = processor.getProject().acts;
+    const int actIdx = juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex());
+
+    if (! genPanel.isVisible()) toggleGenPanel();
+    setMode (what == StartCard::Beat ? Mode::Drum : what == StartCard::Chords ? Mode::Poly : Mode::Mono);
+
+    GenSettings g = acts[(size_t) actIdx].gen;
+    g.melRole = what == StartCard::Bassline ? 1 : what == StartCard::Chords ? 2 : 0;
+
+    // A bassline or melody follows the first Poly Act with chords in it, and
+    // takes its length in time so the two loop together.
+    int newLen = acts[(size_t) actIdx].length;
+    g.melFollowAct = -1;
+    if (what == StartCard::Bassline || what == StartCard::Melody)
+    {
+        for (int i = 0; i < (int) acts.size() && g.melFollowAct < 0; ++i)
+        {
+            const auto& a = acts[(size_t) i];
+            if (i == actIdx || a.mode != Mode::Poly) continue;
+            for (int s = 0; s < juce::jlimit (1, 64, a.length); ++s)
+                if (! a.steps[(size_t) s].notes.empty()) { g.melFollowAct = i; break; }
+        }
+        if (g.melFollowAct >= 0)
+        {
+            const auto& src = acts[(size_t) g.melFollowAct];
+            const int tgtRate = juce::jlimit (1, 64, acts[(size_t) actIdx].seqRateDivision);
+            const int srcRate = juce::jlimit (1, 64, src.seqRateDivision);
+            newLen = juce::jlimit (1, 64, juce::jlimit (1, 64, src.length) * tgtRate / srcRate);
+        }
+    }
+    else if (what == StartCard::Chords && acts[(size_t) actIdx].length == 16)
+    {
+        newLen = 64;   // four bars, a chord per bar
+    }
+
+    if (newLen != acts[(size_t) actIdx].length)
+    {
+        processor.pushUndoSnapshot();
+        ScopedStateLock sl (processor.getStateLock());
+        acts[(size_t) actIdx].length = newLen;
+    }
+
+    storeGenSettings (actIdx, g);
+    refreshGenPanel();
+    refreshScaleAndKeyButtons();
+    runGenerator (GenAction::Dice);
+    refreshStartCard();
 }
 
 void GridTheoryEditor::showPatternToolsMenu()
@@ -2830,6 +2912,14 @@ void GridTheoryEditor::layoutContent()
     {
         const int w = juce::jmin (360, actGrid.getWidth() - 16);
         variationBar.setBounds (actGrid.getRight() - w - 8, actGrid.getY() + 6, w, 26);
+    }
+
+    // Start card sits in the middle of the grid.
+    {
+        const int w = juce::jmin (500, actGrid.getWidth() - 40);
+        const int h = 112;
+        startCard.setBounds (actGrid.getX() + (actGrid.getWidth() - w) / 2,
+                             actGrid.getY() + juce::jmax (8, (actGrid.getHeight() - h) / 2 - 20), w, h);
     }
 
     // MOD page occupies exactly the grid's slot (Block/Song strips stay put),

@@ -177,7 +177,7 @@ int main()
         for (int p : { 60, 64, 67 }) { Note n; n.pitch = p; n.lengthSteps = 16; chordsAct.steps[0].notes.push_back (n); }
         for (int p : { 57, 60, 64 }) { Note n; n.pitch = p; n.lengthSteps = 16; chordsAct.steps[16].notes.push_back (n); }
         const auto map = chordMapFromAct (chordsAct);
-        CHECK (map.any && map.root[0] == 0 && map.root[20] == 9, "chords: roots read from the lowest note");
+        CHECK (map.any && map.root[0] == 0 && map.root[20] == 9, "chords: roots read from root-position triads");
 
         bool ok = true;
         for (juce::uint32 seed = 1; seed <= 10; ++seed)
@@ -199,6 +199,92 @@ int main()
         bool low = true;
         for (int s = 0; s < 32; ++s) if (pitchAt (bass, s) > 3 * 12 + 12) low = false;
         CHECK (low, "bass: stays within an octave of the bass register");
+    }
+
+    // --- Chord map: inversions -----------------------------------------------
+    // Em/B (B E G), F/C (C F A) and G7/F (F G B D) still name their real roots.
+    {
+        Act inv = pitchedAct (48);
+        inv.mode = Mode::Poly;
+        auto put = [&inv] (int step, std::initializer_list<int> ps) {
+            for (int p : ps) { Note n; n.pitch = p; n.lengthSteps = 16; inv.steps[(size_t) step].notes.push_back (n); }
+        };
+        put (0, { 59, 64, 67 });
+        put (16, { 60, 65, 69 });
+        put (32, { 53, 55, 59, 62 });
+        const auto map = chordMapFromAct (inv);
+        CHECK (map.root[0] == 4, "chord root: Em/B is E");
+        CHECK (map.root[16] == 5, "chord root: F/C is F");
+        CHECK (map.root[32] == 7, "chord root: G7/F is G");
+    }
+
+    // --- Chord map: aligned by time ------------------------------------------
+    // A four-bar progression at 1/16 (one chord per bar) followed by a 1/4
+    // Act: four of its steps per bar, so steps 0, 4, 8, 12 fall on the four
+    // bars' chords. A 1/16 Act reads it step for step.
+    {
+        Act prog = pitchedAct (64);
+        prog.mode = Mode::Poly;
+        const int roots[4] = { 60, 67, 69, 65 };   // C G A F
+        for (int c = 0; c < 4; ++c)
+        {
+            Note n; n.pitch = roots[c]; n.lengthSteps = 16;
+            prog.steps[(size_t) (c * 16)].notes.push_back (n);
+        }
+        const auto quarter = chordMapFromAct (prog, 4);
+        CHECK (quarter.root[0] == 0 && quarter.root[3] == 0 && quarter.root[4] == 7
+               && quarter.root[8] == 9 && quarter.root[12] == 5,
+               "chord map: a 1/4 Act reads the progression bar by bar");
+        const auto sixteenth = chordMapFromAct (prog, 16);
+        CHECK (sixteenth.root[15] == 0 && sixteenth.root[16] == 7, "chord map: 1/16 reads step for step");
+    }
+
+    // --- Chords: diatonic progressions --------------------------------------
+    {
+        GenSettings g; g.seed = 11; g.melRole = 2; g.melDensity = 0.2f; g.melSmooth = 0.8f;
+        Act a = pitchedAct (64, Scale::Major, 0);
+        a.mode = Mode::Poly;
+        generateChords (a, g);
+        bool ok = true;
+        int chords = 0;
+        for (int s = 0; s < 64; ++s)
+        {
+            const auto& ns = a.steps[(size_t) s].notes;
+            if (ns.empty()) continue;
+            ++chords;
+            if (ns.size() != 3) ok = false;
+            for (const auto& n : ns) if (! inScale (n.pitch, Scale::Major, 0)) ok = false;
+            if (ns[0].lengthSteps != 16) ok = false;
+        }
+        CHECK (ok && chords == 4, "chords: four held in-scale triads, one per bar");
+
+        // Voice leading keeps the top voices close: no voice jumps more than
+        // a fifth between neighbouring chords.
+        int prevTop = -1, maxMove = 0;
+        for (int s = 0; s < 64; s += 16)
+        {
+            int top = 0;
+            for (const auto& n : a.steps[(size_t) s].notes) top = juce::jmax (top, n.pitch);
+            if (prevTop >= 0) maxMove = juce::jmax (maxMove, std::abs (top - prevTop));
+            prevTop = top;
+        }
+        CHECK (maxMove <= 7, "chords: smooth voice leading (top voice moved "
+                             + std::to_string (maxMove) + ")");
+
+        // Minor scale starts on the minor tonic and stabs at higher density.
+        GenSettings m = g; m.melDensity = 0.75f;
+        Act b = pitchedAct (16, Scale::NaturalMinor, 9);
+        b.mode = Mode::Poly;
+        generateChords (b, m);
+        CHECK (! b.steps[0].notes.empty() && b.steps[0].notes.size() == 4, "chords: dense setting adds sevenths");
+        int hitSteps = 0;
+        for (int s = 0; s < 16; ++s) if (! b.steps[(size_t) s].notes.empty()) ++hitSteps;
+        CHECK (hitSteps >= 4, "chords: dense setting re-strikes on the beat");
+
+        GenSettings n2 = g; n2.generation = 1;
+        Act c = pitchedAct (64); c.mode = Mode::Poly;
+        generateChords (c, n2);
+        CHECK (! sameNotes (a, c), "chords: NEXT moves to another progression");
     }
 
     // --- Beat: determinism, lanes, backbeat --------------------------------
