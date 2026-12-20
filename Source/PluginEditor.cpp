@@ -7,6 +7,7 @@
 #include "ChordTrack.h"
 #include "PatternHelpers.h"
 #include "SeqHelpers.h"
+#include "Controllers/ControllerHub.h"
 
 namespace
 {
@@ -865,6 +866,12 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // that is only ever compared for INEQUALITY, so it must be sampled here
     // rather than assumed to start at zero.
     lastSeenStateVersion = processor.getStateVersion();
+    lastSeenControllerEdit = processor.getControllerEditVersion();
+
+    // Opening a window hands the Launchpad / LinnStrument to this instance,
+    // so with several Grid Theory instances the hardware follows the one
+    // you are looking at.
+    processor.getControllers().claim();
 
     startTimerHz (60);
 }
@@ -2863,6 +2870,40 @@ void GridTheoryEditor::timerCallback()
     {
         lastSeenStateVersion = stateVersionNow;
         refreshAfterProjectSwap();
+    }
+
+    // Edits made on a Launchpad (notes, Act / Block / mode picks, undo) go
+    // through the processor; the same idempotent refresh brings the UI up to
+    // date, plus the Block selection, which a project swap never changes.
+    const int controllerEditNow = processor.getControllerEditVersion();
+    if (controllerEditNow != lastSeenControllerEdit)
+    {
+        lastSeenControllerEdit = controllerEditNow;
+        refreshAfterProjectSwap();
+        blockView.setCurrentBlockIndex (processor.getCurrentBlockIndex());
+        actsPanel.setCurrentBlockIndex (processor.getCurrentBlockIndex());
+    }
+    // REC can be toggled from the Launchpad: adopt it (setRecordArmed also
+    // resets the take, exactly as a click on the button does).
+    if (seq.isRecordArmed() != recButton.getToggleState())
+        setRecordArmed (seq.isRecordArmed());
+
+    // Outline the Launchpad's 8x8 window on the grid.
+    {
+        auto& hub = processor.getControllers();
+        ActGridComponent::ControllerWindow w;
+        if (hub.isOwner() && hub.isLaunchpadConnected())
+        {
+            const auto lw = hub.getLaunchpadWindow();
+            w.valid = lw.valid;
+            w.act = lw.act;
+            w.stepBegin = lw.stepBegin;
+            w.stepCount = lw.stepCount;
+            w.rowLo = lw.rowLo;
+            w.rowCount = lw.rowCount;
+            w.drum = lw.drum;
+        }
+        actGrid.setControllerWindow (w);
     }
 
     // Feed the live held-chord snapshot into the grid so the Arp banner

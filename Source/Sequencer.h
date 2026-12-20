@@ -61,6 +61,9 @@ public:
     // Continuous position in Act steps since the Act's anchor (UI only):
     // per-lane-rate playheads derive their own lane step from it.
     double getActStepPos()     const { return actStepPos.load (std::memory_order_relaxed); }
+    // Host position (ppq) at the end of the last rendered block (UI only):
+    // the controller layer reads the chord track at the playhead with it.
+    double getHostPpq()        const { return hostPpq.load (std::memory_order_relaxed); }
 
     // ---- Live MIDI recording ----------------------------------------------
     // While armed, every incoming note (on the Arp input channel filter) is
@@ -159,6 +162,7 @@ private:
     std::atomic<int> currentActRaw    { 0 };
     std::atomic<float> actStepPhase   { 0.0f };      // 0..1 within the current step (UI only)
     std::atomic<double> actStepPos    { 0.0 };       // Act steps since anchor (UI only)
+    std::atomic<double> hostPpq       { 0.0 };       // host ppq at the last block end (UI only)
 
     // Recording: this block's captured notes (offset in samples) wait here
     // until the block knows whether it is playing and where the Act is.

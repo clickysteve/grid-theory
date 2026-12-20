@@ -1,0 +1,390 @@
+// LaunchpadTests.cpp: the hardware controller layer's pure parts (Launchpad
+// protocol + surface model, LinnStrument note lights). No devices involved.
+
+#include <juce_core/juce_core.h>
+#include "Controllers/LaunchpadProtocol.h"
+#include "Controllers/LaunchpadSurface.h"
+#include "Controllers/LinnStrumentLights.h"
+#include "ScaleUtil.h"
+#include "Palette.h"
+#include <iostream>
+
+using namespace gridtheory;
+using namespace gridtheory::launchpad;
+
+static int failures = 0;
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { std::cout << "FAIL: " << msg << "\n"; ++failures; } \
+} while (0)
+
+namespace
+{
+    Project freshProject()
+    {
+        Project p;
+        for (auto& a : p.acts) { a.mode = Mode::Poly; a.length = 16; a.scale = Scale::Major; a.key = 0; }
+        return p;
+    }
+
+    void addDrumLanes (Act& a)
+    {
+        a.drum.lanes.clear();
+        for (int n : { 36, 38, 42, 46, 41, 45, 48, 39, 49, 51 })
+        {
+            DrumLane l; l.midiNote = n;
+            a.drum.lanes.push_back (l);
+        }
+    }
+
+    // Applies the note commands to the Project the way ControllerHub does,
+    // so press/release sequences can be checked end to end.
+    void applyCmds (Project& p, const std::vector<Command>& cmds)
+    {
+        for (const auto& c : cmds)
+        {
+            auto& a = p.acts[(size_t) c.act];
+            auto& st = a.steps[(size_t) juce::jlimit (0, 63, c.step)];
+            switch (c.type)
+            {
+                case Command::Type::AddNote:
+                {
+                    if (a.mode == Mode::Mono) st.notes.clear();
+                    Note n; n.pitch = c.pitch; n.velocity = c.velocity;
+                    st.notes.push_back (n);
+                    break;
+                }
+                case Command::Type::RemoveNote:
+                    for (size_t i = 0; i < st.notes.size(); ++i)
+                        if (st.notes[i].pitch == c.pitch) { st.notes.erase (st.notes.begin() + (long) i); break; }
+                    break;
+                case Command::Type::SetNoteLength:
+                {
+                    bool found = false;
+                    for (auto& n : st.notes) if (n.pitch == c.pitch) { n.lengthSteps = c.value; found = true; }
+                    if (! found) { Note n; n.pitch = c.pitch; n.lengthSteps = c.value; st.notes.push_back (n); }
+                    break;
+                }
+                default: break;
+            }
+        }
+    }
+
+    struct Rig
+    {
+        Project proj = freshProject();
+        Context ctx;
+        Surface s { Model::X };
+        std::vector<Command> cmds;
+
+        void press (int id, float vel = 0.8f)   { cmds.clear(); s.sync (proj, ctx); s.handle (proj, ctx, id, true, vel, cmds); applyCmds (proj, cmds); }
+        void release (int id)                   { cmds.clear(); s.sync (proj, ctx); s.handle (proj, ctx, id, false, 0.0f, cmds); applyCmds (proj, cmds); }
+        void tap (int id, float vel = 0.8f)     { press (id, vel); auto keep = cmds; release (id); keep.insert (keep.end(), cmds.begin(), cmds.end()); cmds = keep; }
+        bool has (Command::Type t) const        { for (auto& c : cmds) if (c.type == t) return true; return false; }
+        const Command* first (Command::Type t) const { for (auto& c : cmds) if (c.type == t) return &c; return nullptr; }
+    };
+}
+
+int main()
+{
+    // --- Protocol bytes (quoted from the programmer's reference manuals) ---
+    {
+        const auto pro = programmerModeSysex (Model::ProMk3, true);
+        const std::vector<uint8_t> want { 0xF0, 0x00, 0x20, 0x29, 0x02, 0x0E, 0x0E, 0x01, 0xF7 };
+        CHECK (pro == want, "Pro MK3 programmer mode sysex");
+        CHECK (programmerModeSysex (Model::X, false)[5] == 0x0C && programmerModeSysex (Model::X, false)[7] == 0x00,
+               "X live mode sysex");
+        CHECK (programmerModeSysex (Model::MiniMk3, true)[5] == 0x0D, "Mini MK3 product byte");
+
+        CHECK (padId (0, 0) == 11 && padId (7, 7) == 88 && padId (7, 0) == 81, "pad numbering 11..88, row 0 at the bottom");
+        CHECK (isGridPad (11) && isGridPad (88) && ! isGridPad (19) && ! isGridPad (91) && ! isGridPad (10),
+               "grid pad test excludes the button rows");
+        CHECK (rightColumnId (7) == 89 && rightColumnId (0) == 19, "right column CC 89 (top) .. 19 (bottom)");
+
+        Frame a {}, b {};
+        b[11] = { 127, 0, 0 };
+        auto msgs = ledUpdateSysex (Model::X, a, b, false);
+        CHECK (msgs.size() == 1, "one LED message for one change");
+        const std::vector<uint8_t> led { 0xF0, 0x00, 0x20, 0x29, 0x02, 0x0C, 0x03, 0x03, 11, 127, 0, 0, 0xF7 };
+        CHECK (msgs[0] == led, "RGB colour spec: type 3, index, r, g, b");
+        CHECK (ledUpdateSysex (Model::X, b, b, false).empty(), "no change, no message");
+
+        // A full refresh splits at the per-message limit (81 on X, 106 on Pro).
+        auto full = ledUpdateSysex (Model::X, a, a, true);
+        CHECK (full.size() == 2 && (full[0].size() - 8) / 5 == 81, "X full refresh splits at 81 specs");
+        CHECK (ledUpdateSysex (Model::ProMk3, a, a, true).size() == 2, "Pro full refresh splits at 106 specs");
+
+        CHECK (modelForPortName ("LPProMK3 MIDI") == Model::ProMk3, "port name: Pro MIDI port");
+        CHECK (modelForPortName ("MIDIIN2 (LPProMK3 MIDI)") == Model::ProMk3, "port name: Windows wrapping");
+        CHECK (modelForPortName ("LPProMK3 DAW") == Model::None, "port name: DAW port rejected");
+        CHECK (modelForPortName ("LPProMK3 DIN") == Model::None, "port name: DIN port rejected");
+        CHECK (modelForPortName ("LPX MIDI") == Model::X && modelForPortName ("LPMiniMK3 MIDI") == Model::MiniMk3,
+               "port name: X and Mini");
+
+        CHECK (buttonForId (Model::X, 89).button == Button::Rec && buttonForId (Model::X, 19).button == Button::Mute,
+               "right column: REC on top, MUTE at the bottom");
+        CHECK (buttonForId (Model::X, 91).button == Button::Up && buttonForId (Model::ProMk3, 80).button == Button::Up,
+               "Up arrow per model");
+        CHECK (buttonForId (Model::ProMk3, 3).button == Button::ActSelect && buttonForId (Model::ProMk3, 3).arg == 2,
+               "Pro track-select row picks Acts");
+        for (auto m : { Model::X, Model::MiniMk3, Model::ProMk3 })
+            for (auto b2 : { Button::Up, Button::Down, Button::Left, Button::Right, Button::ViewActs, Button::ViewStep,
+                             Button::ViewKeys, Button::Shift, Button::Rec, Button::Undo, Button::Clear,
+                             Button::Duplicate, Button::Length, Button::Follow, Button::Fill, Button::Mute })
+            {
+                const int id = idForButton (m, b2);
+                CHECK (id >= 0 && buttonForId (m, id).button == b2, "button map round trip " << modelName (m) << " " << (int) b2);
+            }
+    }
+
+    // --- STEP view: add, remove, length ------------------------------------
+    {
+        Rig r;
+        r.press (padId (0, 0), 0.5f);
+        const auto* add = r.first (Command::Type::AddNote);
+        CHECK (add != nullptr && add->step == 0, "tap an empty pad adds a note");
+        CHECK (add != nullptr && std::abs (add->velocity - 0.5f) < 1e-6f, "pad velocity becomes note velocity");
+        CHECK (r.has (Command::Type::Audition), "adding auditions the note");
+        const int pitch = add != nullptr ? add->pitch : -1;
+        CHECK (pitch == r.s.stepRowPitch (r.proj.acts[0], 0, 0), "added at the row's pitch");
+        r.release (padId (0, 0));
+        CHECK (r.cmds.empty(), "releasing a freshly added note does nothing");
+        CHECK (r.proj.acts[0].steps[0].notes.size() == 1, "note is in the Act");
+
+        r.tap (padId (0, 0));
+        CHECK (r.proj.acts[0].steps[0].notes.empty(), "tap a note removes it (on release)");
+
+        // Hold step 1, tap step 4 on the same row: length 4, and no removal.
+        r.press (padId (2, 1));
+        r.press (padId (2, 4));
+        const auto* len = r.first (Command::Type::SetNoteLength);
+        CHECK (len != nullptr && len->step == 1 && len->value == 4, "hold + tap to the right sets the length");
+        r.release (padId (2, 4));
+        r.release (padId (2, 1));
+        CHECK (r.proj.acts[0].steps[1].notes.size() == 1 && r.proj.acts[0].steps[1].notes[0].lengthSteps == 4,
+               "the held note survives with its new length");
+
+        // Holding an EXISTING note to re-length it must not delete it.
+        r.press (padId (2, 1));
+        r.press (padId (2, 2));
+        r.release (padId (2, 2));
+        r.release (padId (2, 1));
+        CHECK (r.proj.acts[0].steps[1].notes.size() == 1 && r.proj.acts[0].steps[1].notes[0].lengthSteps == 2,
+               "re-lengthening an existing note keeps it");
+
+        // Tapping inside a long note's tail removes the whole note.
+        r.tap (padId (2, 2));
+        CHECK (r.proj.acts[0].steps[1].notes.empty(), "tap a note's tail removes the note");
+
+        CHECK (coveringOrigin (r.proj.acts[0], 5, 60) == -1, "covering: empty cell");
+    }
+
+    // --- STEP view: Act length, pages, clear, Mono ---------------------------
+    {
+        Rig r;
+        r.press (rightColumnId (3));   // LENGTH is 5th from the top => row 3 from the bottom
+        r.press (padId (4, 5));
+        const auto* l = r.first (Command::Type::SetActLength);
+        CHECK (l != nullptr && l->value == 6, "hold LENGTH + pad sets the Act length to that step");
+        r.release (padId (4, 5));
+        r.release (rightColumnId (3));
+
+        // Steps past the Act's length do nothing.
+        r.proj.acts[0].length = 4;
+        r.press (padId (0, 6));
+        CHECK (r.cmds.empty(), "pads past the Act length are inert");
+        r.release (padId (0, 6));
+
+        // Pages: 32-step Act => 4 pages of 8.
+        r.proj.acts[0].length = 32;
+        r.tap (94);   // Right on X
+        CHECK (r.s.getPage() == 1, "Right pages forward");
+        r.press (padId (0, 0));
+        const auto* add = r.first (Command::Type::AddNote);
+        CHECK (add != nullptr && add->step == 8, "page 2 starts at step 8");
+        r.release (padId (0, 0));
+        r.tap (92);   // Down
+        r.tap (94); r.tap (94); r.tap (94);
+        CHECK (r.s.getPage() == 3, "Right stops at the last page");
+
+        // CLEAR held + pad clears that step.
+        r.press (rightColumnId (5));   // CLEAR is 3rd from the top
+        r.press (padId (3, 0));
+        const auto* c = r.first (Command::Type::ClearStep);
+        CHECK (c != nullptr && c->step == 24, "hold CLEAR + pad clears that step");
+        r.release (padId (3, 0));
+        r.release (rightColumnId (5));
+
+        // Shift + CLEAR clears the Act; Shift + UNDO is redo.
+        r.press (98);
+        r.press (rightColumnId (5));
+        CHECK (r.has (Command::Type::ClearAct), "Shift + CLEAR clears the Act");
+        r.release (rightColumnId (5));
+        r.press (rightColumnId (6));
+        CHECK (r.has (Command::Type::Redo), "Shift + UNDO redoes");
+        r.release (rightColumnId (6));
+        r.release (98);
+        r.tap (rightColumnId (6));
+        CHECK (r.has (Command::Type::Undo), "UNDO undoes");
+    }
+
+    // --- STEP view follows the playhead --------------------------------------
+    {
+        Rig r;
+        r.proj.acts[0].length = 32;
+        r.ctx.playing = true;
+        r.ctx.playStep = 19;
+        r.s.sync (r.proj, r.ctx);
+        CHECK (r.s.getPage() == 2, "follow: page shows the playing step");
+        r.tap (rightColumnId (2));   // FOLLOW off (6th from the top)
+        r.ctx.playStep = 3;
+        r.s.sync (r.proj, r.ctx);
+        CHECK (r.s.getPage() == 2, "follow off: page stays put");
+    }
+
+    // --- Rows: centring and scrolling ---------------------------------------
+    {
+        Rig r;
+        Note n; n.pitch = 72;   // C5
+        r.proj.acts[0].steps[0].notes.push_back (n);
+        r.s.sync (r.proj, r.ctx);
+        bool visible = false;
+        for (int row = 0; row < 8; ++row) visible |= r.s.stepRowPitch (r.proj.acts[0], 0, row) == 72;
+        CHECK (visible, "STEP view centres on the Act's notes");
+
+        const int before = r.s.stepRowPitch (r.proj.acts[0], 0, 0);
+        r.tap (91);   // Up
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 0) > before, "Up scrolls to higher pitches");
+        const int mid = r.s.stepRowPitch (r.proj.acts[0], 0, 0);
+        r.press (98); r.tap (92); r.release (98);   // Shift + Down = an octave
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 0) == mid - 12,
+               "Shift + Down drops an octave");
+
+        // Never scrolls outside MIDI range.
+        for (int i = 0; i < 40; ++i) r.tap (91);
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 7) >= 0 && r.s.stepRowPitch (r.proj.acts[0], 0, 7) <= 127,
+               "rows stay inside 0..127 at the top");
+    }
+
+    // --- Drum + Mono ---------------------------------------------------------
+    {
+        Rig r;
+        r.proj.acts[0].mode = Mode::Drum;
+        addDrumLanes (r.proj.acts[0]);
+        r.s.sync (r.proj, r.ctx);
+        r.press (padId (1, 0));
+        const auto* add = r.first (Command::Type::AddNote);
+        CHECK (add != nullptr && add->pitch == 38, "Drum STEP row 1 is the second lane (snare)");
+        r.release (padId (1, 0));
+        r.tap (91);   // Up scrolls lanes (10 lanes => lanes 2..9 visible max)
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 0) == 38, "Up scrolls drum lanes by one");
+        for (int i = 0; i < 5; ++i) r.tap (91);
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 7) == 51, "drum scroll stops at the last lane");
+
+        Rig m;
+        m.proj.acts[0].mode = Mode::Mono;
+        m.tap (padId (0, 0));
+        m.tap (padId (3, 0));
+        CHECK (m.proj.acts[0].steps[0].notes.size() == 1, "Mono: a second pad in the column replaces the note");
+    }
+
+    // --- KEYS view -----------------------------------------------------------
+    {
+        Rig r;
+        r.tap (97);   // ViewKeys on X
+        CHECK (r.s.getView() == View::Keys, "KEYS view button");
+        const int p00 = r.s.keysPitch (r.proj, 0, 0, 0);
+        CHECK (p00 == 48, "KEYS: bottom-left is C3 (48) in C major");
+        CHECK (r.s.keysPitch (r.proj, 0, 0, 1) == 50, "KEYS: one pad right is the next scale note");
+        CHECK (r.s.keysPitch (r.proj, 0, 1, 0) == 53, "KEYS: one row up is a fourth (3 scale steps)");
+        r.tap (91);   // Up = octave
+        CHECK (r.s.keysPitch (r.proj, 0, 0, 0) == 60, "KEYS: Up is an octave");
+        r.proj.acts[0].mode = Mode::Drum;
+        addDrumLanes (r.proj.acts[0]);
+        CHECK (r.s.keysPitch (r.proj, 0, 0, 0) == 36 && r.s.keysPitch (r.proj, 0, 0, 1) == 38
+            && r.s.keysPitch (r.proj, 0, 1, 0) == 41 && r.s.keysPitch (r.proj, 0, 4, 0) == -1,
+               "KEYS: drum lanes on a 4x4 block");
+        r.press (padId (0, 0));
+        CHECK (r.cmds.empty(), "KEYS pads produce no UI commands (the hub plays them)");
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 0)] == (Rgb { 0, 127, 0 }), "KEYS: a held pad lights green");
+    }
+
+    // --- ACTS view -----------------------------------------------------------
+    {
+        Rig r;
+        r.tap (95);   // Session = ACTS on X
+        CHECK (r.s.getView() == View::Acts, "ACTS view button");
+        r.press (padId (7, 2));
+        const auto* sel = r.first (Command::Type::SelectAct);
+        CHECK (sel != nullptr && sel->value == 2, "ACTS: top row picks Act C");
+        r.press (padId (6, 1));
+        const auto* cp = r.first (Command::Type::CopyAct);
+        CHECK (cp != nullptr && cp->act == 2 && cp->value == 9, "ACTS: hold C + tap J copies C to J");
+        CHECK (! r.has (Command::Type::SelectAct), "ACTS: the copy target is not selected");
+        r.release (padId (6, 1));
+        r.release (padId (7, 2));
+        r.tap (padId (4, 3));
+        CHECK (r.first (Command::Type::SelectBlock) && r.first (Command::Type::SelectBlock)->value == 11,
+               "ACTS: block rows pick Block L");
+        r.tap (padId (3, 2));
+        CHECK (r.first (Command::Type::SetMode) && r.first (Command::Type::SetMode)->value == (int) Mode::Drum,
+               "ACTS: mode pads");
+        r.tap (padId (3, 6));
+        CHECK (r.first (Command::Type::SetActLength) && r.first (Command::Type::SetActLength)->value == 32,
+               "ACTS: length pads");
+    }
+
+    // --- Rendering -----------------------------------------------------------
+    {
+        Rig r;
+        Note n; n.pitch = r.s.stepRowPitch (r.proj.acts[0], 0, 0); n.velocity = 1.0f;
+        r.s.sync (r.proj, r.ctx);
+        n.pitch = r.s.stepRowPitch (r.proj.acts[0], 0, 0);
+        r.proj.acts[0].steps[2].notes.push_back (n);
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 2)] == rgbFromARGB (palette::kPoly, 1.0f), "a full-velocity note lights in the mode colour");
+        CHECK (f[(size_t) padId (0, 3)] != f[(size_t) padId (0, 2)], "empty cells differ from notes");
+        r.ctx.playing = true; r.ctx.playStep = 5;
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (4, 5)] == (Rgb { 20, 20, 20 }), "the playhead column lights");
+        CHECK (f[90] == Rgb {} && f[101] == Rgb {} && f[10] == Rgb {}, "Pro-only LEDs stay dark on an X");
+        r.proj.acts[0].length = 4;
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (2, 6)] == Rgb {}, "steps past the Act length are dark");
+    }
+
+    // --- LinnStrument note lights ---------------------------------------------
+    {
+        using namespace gridtheory::linnstrument;
+        std::vector<Msg> out;
+        appendNrpn (out, 1, 203, 1);
+        CHECK (out.size() == 6, "NRPN is six CCs");
+        CHECK (out[0] == (Msg { 0xB0, 99, 1 }) && out[1] == (Msg { 0xB0, 98, 75 }), "NRPN 203 = MSB 1, LSB 75");
+        CHECK (out[2] == (Msg { 0xB0, 6, 0 }) && out[3] == (Msg { 0xB0, 38, 1 }), "NRPN value 1");
+        CHECK (out[4] == (Msg { 0xB0, 101, 127 }) && out[5] == (Msg { 0xB0, 100, 127 }), "NRPN deselect");
+
+        const auto cMaj = lightsFor (Scale::Major, 0, nullptr);
+        CHECK (cMaj.main[0] && cMaj.main[2] && cMaj.main[4] && ! cMaj.main[1] && ! cMaj.main[6], "C major main lights");
+        CHECK (cMaj.accent[0] && ! cMaj.accent[7], "root accent");
+        const auto aMin = lightsFor (Scale::NaturalMinor, 9, nullptr);
+        CHECK (aMin.main == cMaj.main && aMin.accent[9], "A minor shares C major's notes, accents A");
+
+        out.clear();
+        diffLights (cMaj, cMaj, false, 1, out);
+        CHECK (out.empty(), "unchanged lights send nothing");
+        diffLights (cMaj, aMin, false, 1, out);
+        CHECK (out.size() == 12, "C->A accent change: two NRPNs");
+        out.clear();
+        diffLights (cMaj, cMaj, true, 1, out);
+        CHECK (out.size() == 24 * 6, "forced refresh sends all 24");
+        std::array<bool, 12> g7 {}; g7[7] = g7[11] = g7[2] = g7[5] = true;
+        CHECK (lightsFor (Scale::Major, 0, &g7).accent == g7, "chord tones as accent");
+        CHECK (isLinnStrumentPort ("LinnStrument MIDI") && ! isLinnStrumentPort ("LPX MIDI"), "LinnStrument port name");
+    }
+
+    if (failures == 0) { std::cout << "all launchpad tests passed\n"; return 0; }
+    std::cout << failures << " failure(s)\n";
+    return 1;
+}

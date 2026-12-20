@@ -439,6 +439,39 @@ SequencerSongTests 24-26, MidiExportTests 14-15.
 riff while playing and step-record a few chords while stopped; draw a CC 74
 ramp into a synth; make A the chord track and set a Mono riff to Transpose.
 
+Hardware controllers batch (2026-12-20, v0.9.0): **LAUNCHPAD** (Pro MK3,
+X, Mini MK3) driven directly in programmer mode, no DAW routing. Layers:
+`Source/Controllers/LaunchpadProtocol.h` (pure bytes: SysEx header
+F0 00 20 29 02 <0E Pro|0C X|0D Mini>, cmd 0E = programmer/live, cmd 03 type
+3 = RGB LED specs, diffed per frame and split at 106/81 specs per message;
+port-name detection rejects the DAW/DIN ports; per-model button tables),
+`LaunchpadSurface.h/.cpp` (pure model: STEP / KEYS / ACTS views, `handle()`
+turns pad events into `Command`s, `render()` builds a 110-LED frame; no
+JUCE devices, fully unit-tested in `Tests/LaunchpadTests.cpp`, CI target
+LaunchpadTests), `ControllerHub.h/.cpp` (owned by the processor: 30 Hz
+message-thread timer, hot-plug scan every ~1.5 s, MIDI-thread input pushes
+into an AbstractFifo; commands applied OUTSIDE the state lock with the
+usual undo snapshot first, frame rendered under it). KEYS pads are played
+straight from the MIDI thread through `processor.injectLiveNote` (lock-free
+fifo drained at the top of processBlock into `incoming`, so Rec and Arp see
+them exactly like keyboard input; echoed to the output unless muted, armed
+or in Arp). One instance owns the hardware at a time (process-wide
+registry; the editor that opens last claims it; Settings > Controllers
+moves it). Device prefs are machine-level (PropertiesFile "Grid Theory
+Controllers"), not project state. Editor polls
+`getControllerEditVersion()` to refresh after hardware edits and draws the
+pad window on the grid (`ActGridComponent::setControllerWindow`). Mode
+colours moved to `Source/Palette.h` so grid and pads match.
+**LINNSTRUMENT**: optional scale lights via NRPN 203..226 (main / accent
+note lights per pitch class) on channel 1, diffed, accent = root or the
+chord track's chord while playing. Off by default (overwrites the user's
+LinnStrument note-light preset).
+Untested on real hardware at the time of writing. The Pro MK3 button
+numbers outside the grid came from memory, not the manual: if a Pro button
+does the wrong thing, fix `buttonForId` in LaunchpadProtocol.h.
+**Next:** plug in the Launchpad in Logic; untick it in Settings > MIDI >
+Inputs; check programmer mode engages, STEP entry, KEYS + Rec, ACTS copy.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC
@@ -550,7 +583,7 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Grid:** 16 Acts × 64 steps (paginated at 32 steps/page)
 - **Sequencer layers:** Song > Block > Act
 - **Modes:** Mono / Poly / Drum / Arp / Chord
-- **Settings modal tabs:** Presets / MIDI / Clock / Display
+- **Settings modal tabs:** Presets / MIDI / Clock / Display / Controllers
 - **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Inspect, MOD)
 - **LFOs:** rail MOD button, not a Settings tab (moved out 2026-07-30)
 - **LFOs:** 4 per Act

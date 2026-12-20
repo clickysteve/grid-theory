@@ -109,6 +109,22 @@ public:
     // the transport is stopped and Rec is armed (-1 = none).
     void setRecordCursor (int absStep) { if (recCursor != absStep) { recCursor = absStep; repaint(); } }
 
+    // The Launchpad STEP view's 8x8 window, outlined on the grid so you can
+    // see which steps and rows the pads are showing. Rows are absolute scale
+    // rows from octave 0 (pitched) or drum lanes. valid = false hides it.
+    struct ControllerWindow
+    {
+        bool valid = false;
+        int  act = 0, stepBegin = 0, stepCount = 8, rowLo = 0, rowCount = 8;
+        bool drum = false;
+        bool operator== (const ControllerWindow& o) const
+        {
+            return valid == o.valid && act == o.act && stepBegin == o.stepBegin && stepCount == o.stepCount
+                && rowLo == o.rowLo && rowCount == o.rowCount && drum == o.drum;
+        }
+    };
+    void setControllerWindow (const ControllerWindow& w) { if (! (w == controllerWindow)) { controllerWindow = w; repaint(); } }
+
     // Opens the step-condition menu (the condition strip and the inspector).
     void showConditionMenu (int absStep, juce::Point<int> screenPos);
 
@@ -178,6 +194,8 @@ private:
     void clearSelection();
     void showSelectionMenu (juce::Point<int> screenPos, int clickAbsStep);
     void paintSelectionOverlay (juce::Graphics& g);
+    ControllerWindow controllerWindow;
+    void paintControllerWindow (juce::Graphics& g);
 
     // ---- Eraser state ----
     bool eraserArmed        = false;   // tool selected in the rail

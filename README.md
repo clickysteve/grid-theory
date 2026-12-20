@@ -308,6 +308,64 @@ mod wheel or filter cutoff simultaneously.
   Grid Theory on one MIDI track, target synth on another, with the synth
   track's MIDI input set to Grid Theory's track output.
 
+## Hardware controllers
+
+Grid Theory can drive a Novation Launchpad directly and light up a
+LinnStrument's scale. Both are for sketching: tap a pattern in, hear it,
+record the result into your DAW. Settings > Controllers turns each one on
+or off and shows whether it is connected. Devices are picked up when you
+plug them in; there is nothing to configure in your DAW.
+
+### Launchpad (Pro MK3, X, Mini MK3)
+
+The Launchpad goes into programmer mode while Grid Theory has it and back
+to its normal mode when you close the plugin. A dashed box on the grid
+shows which steps and rows the pads are showing.
+
+Three views:
+
+- **STEP**: 8 steps x 8 rows of the current Act, in the Act's scale (drum
+  lanes in Drum mode). Tap an empty pad to add a note at the pad's
+  velocity, tap a note to remove it, hold a note and tap further right on
+  its row to set its length. Hold LENGTH and tap a pad to set the Act
+  length. Arrows page through steps and scroll rows; with Shift they jump
+  an octave or to the first or last page. FOLLOW makes the pages chase the
+  playhead.
+- **KEYS**: play the Act's scale, rows a fourth apart, root lit and the
+  chord track's tones in green. Press REC to record what you play, or put
+  the Act in Arp mode to arpeggiate it. Drum Acts get a 4x4 pad block.
+- **ACTS**: top two rows pick Acts (hold one and tap another to copy it
+  there), next two rows pick Blocks, then Mono / Poly / Drum / Arp, Act
+  lengths 8 / 16 / 32 / 64, and SEQ / SONG.
+
+Right column, top to bottom: REC, UNDO (Shift: redo), CLEAR (hold + pad:
+clear that step; Shift: clear the Act), DUPLICATE (Shift: halve), LENGTH,
+FOLLOW, FILL (hold), MUTE.
+
+| | Launchpad X / Mini MK3 | Launchpad Pro MK3 |
+|---|---|---|
+| Arrows | top row: Up, Down, Left, Right | Left / Right on top, Up / Down in the left column |
+| ACTS view | Session | Session |
+| STEP view | Note (X) / Drums (Mini) | Sequencer |
+| KEYS view | Custom (X) / Keys (Mini) | Note |
+| Shift | Capture MIDI (X) / User (Mini) | Shift |
+| Extras | | Clear, Duplicate, Fixed Length (= LENGTH), Record; track buttons pick Acts A-H (Shift: I-P) |
+
+Grid Theory talks to the Launchpad's own MIDI port. Your DAW sees that
+port too, so stop it recording from it or every pad press also reaches the
+track as a note. In Logic: Settings > MIDI > Inputs, untick the Launchpad.
+If several Grid Theory instances are open, the hardware follows the window
+you opened last; Settings > Controllers > "Hardware follows this window"
+moves it.
+
+### LinnStrument
+
+Play it into Grid Theory like any keyboard. Turn on "LinnStrument scale
+lights" and its note lights show the current Act's scale, with the root as
+the accent colour (or, while playing, the chord track's current chord).
+This overwrites the LinnStrument's own note-lights setting, so it is off by
+default.
+
 ## Transport and global controls
 
 - **Clock source** — Host-sync (default), Internal, or MIDI-slave. Tap tempo

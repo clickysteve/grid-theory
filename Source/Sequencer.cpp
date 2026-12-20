@@ -753,6 +753,7 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
         actStepPhase.store ((float) (stepPos - std::floor (stepPos)),
                             std::memory_order_relaxed);
         actStepPos.store (juce::jmax (0.0, stepPos), std::memory_order_relaxed);
+        hostPpq.store (windowEnd, std::memory_order_relaxed);
 
         // Live recording: each captured note gets the Act-step position of
         // its own sample (counted back from the block end).

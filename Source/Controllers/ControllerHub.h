@@ -1,0 +1,123 @@
+// ControllerHub.h
+//
+// The device half of the hardware controller support (the pure half is
+// LaunchpadSurface / LinnStrumentLights). One per plugin instance, owned by
+// the processor so it works with the editor closed.
+//
+// Devices are opened DIRECTLY (juce::MidiInput / MidiOutput), not through
+// the host: the Launchpad is put in programmer mode on its "MIDI" port and
+// lit by SysEx; the LinnStrument gets note-light NRPNs on its output. Only
+// one Grid Theory instance in the process drives them at a time: the "owner"
+// is the instance whose editor was opened most recently (or the first one
+// loaded). Opening another instance's window hands the Launchpad over.
+//
+// Threads:
+//   - MIDI input thread: handleIncomingMidiMessage. KEYS pads become notes
+//     right there (processor.injectLiveNote, lock-free) so playing has no
+//     UI latency; every event is also queued for the message thread.
+//   - Message thread: timerCallback (30 Hz). Drains the queue into the
+//     Surface, applies its Commands (undo snapshot outside the state lock,
+//     mutation inside, exactly like the editor), renders and sends only the
+//     LEDs that changed.
+// The audio thread never touches any of this.
+//
+// Settings that belong to the machine rather than the song (enabled,
+// device choice) are stored in a small global properties file, not the
+// session, so turning the Launchpad on once applies to every project.
+
+#pragma once
+
+#include <JuceHeader.h>
+#include "LaunchpadSurface.h"
+#include "LinnStrumentLights.h"
+
+class GridTheoryProcessor;
+
+class ControllerHub : private juce::Timer,
+                      private juce::MidiInputCallback
+{
+public:
+    explicit ControllerHub (GridTheoryProcessor&);
+    ~ControllerHub() override;
+
+    // ---- Settings (global: shared by every instance, saved per machine) ----
+    static bool isLaunchpadEnabled();
+    static void setLaunchpadEnabled (bool);
+    // Device identifier of the Launchpad output to use; empty = first found.
+    static juce::String getLaunchpadChoice();
+    static void setLaunchpadChoice (const juce::String& outputIdentifier);
+
+    static bool isLinnLightsEnabled();
+    static void setLinnLightsEnabled (bool);
+    static bool isLinnChordAccent();
+    static void setLinnChordAccent (bool);
+
+    // ---- Ownership ----
+    // Make this instance the one driving the devices (the editor calls this
+    // when its window opens).
+    void claim();
+    bool isOwner() const;
+
+    // ---- Status (message thread) ----
+    juce::String getLaunchpadStatus() const;
+    juce::String getLinnStatus() const;
+    bool isLaunchpadConnected() const    { return lpOut != nullptr; }
+    // The STEP view's window on the focused Act, for the grid outline.
+    gridtheory::launchpad::Surface::Window getLaunchpadWindow() const { return lastWindow; }
+
+    // Launchpad outputs found on the system (name, identifier).
+    static juce::Array<juce::MidiDeviceInfo> findLaunchpadOutputs();
+
+private:
+    void timerCallback() override;
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+
+    void housekeeping();
+    void openLaunchpad (const juce::MidiDeviceInfo& out, gridtheory::launchpad::Model);
+    void closeLaunchpad();
+    void openLinn (const juce::MidiDeviceInfo& out);
+    void closeLinn();
+    void releaseDevices();
+
+    gridtheory::launchpad::Context buildContext();   // call under the state lock
+    void apply (const gridtheory::launchpad::Command&);
+    void updateLaunchpad();
+    void updateLinn();
+    void sendSysex (const std::vector<uint8_t>& bytes);
+
+    GridTheoryProcessor& processor;
+
+    // Launchpad
+    std::unique_ptr<juce::MidiInput>  lpIn;
+    std::unique_ptr<juce::MidiOutput> lpOut;
+    juce::String lpName;
+    gridtheory::launchpad::Model  lpModel = gridtheory::launchpad::Model::None;
+    gridtheory::launchpad::Surface surface;
+    gridtheory::launchpad::Frame   sentFrame {};
+    bool forceFullFrame = true;
+    gridtheory::launchpad::Surface::Window lastWindow;
+
+    // MIDI thread -> message thread
+    struct PadEvent { int id = 0; bool pressed = false; float velocity = 0.0f; };
+    std::array<PadEvent, 256> padBuf {};
+    juce::AbstractFifo        padFifo { 256 };
+
+    // KEYS fast path, written on the message thread, read on the MIDI thread.
+    std::atomic<bool> keysActive { false };
+    std::atomic<int>  keysChannel { 1 };
+    std::array<std::atomic<int>, gridtheory::launchpad::kNumIds> keysPitch;
+    // MIDI thread only: the pitch each pad started, so its note-off matches
+    // even if the layout moved while it was held.
+    std::array<int, gridtheory::launchpad::kNumIds> keysSounding;
+
+    // LinnStrument
+    std::unique_ptr<juce::MidiOutput> linnOut;
+    juce::String linnName;
+    gridtheory::linnstrument::NoteLights linnSent;
+    bool linnForce = true;
+
+    int tick = 0;
+    std::vector<gridtheory::launchpad::Command> cmds;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControllerHub)
+};

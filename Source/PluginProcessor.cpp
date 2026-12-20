@@ -9,6 +9,7 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Controllers/ControllerHub.h"
 
 using namespace gridtheory;
 
@@ -747,10 +748,16 @@ GridTheoryProcessor::GridTheoryProcessor()
       sequencer      (project)
 {
     initializeDefaultProject();
+    liveScratch.ensureSize (256 * 3);
+    controllers = std::make_unique<ControllerHub> (*this);
 }
 
 GridTheoryProcessor::~GridTheoryProcessor()
 {
+    // Devices first: closing the Launchpad input stops the MIDI thread that
+    // calls injectLiveNote, and the hub hands the surface back to the device.
+    controllers.reset();
+
     // Stop the MIDI output's background thread before the processor goes away.
     juce::ScopedLock mol (midiOutLock);
     if (externalMidiOut != nullptr)
@@ -868,6 +875,28 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     midiMessages.clear();
     auto& incoming = incomingScratch;
 
+    // Notes played on a controller surface (Launchpad KEYS) join the host's
+    // input at the top of the block, so recording, the Arp's held chord and
+    // the record-armed echo treat them exactly like keyboard notes. A copy
+    // goes in liveScratch for the unarmed echo below.
+    liveScratch.clear();
+    {
+        const auto scope = liveNoteFifo.read (liveNoteFifo.getNumReady());
+        auto take = [&] (int start, int size)
+        {
+            for (int i = start; i < start + size; ++i)
+            {
+                const auto& n = liveNoteBuf[(size_t) i];
+                const auto m = n.on ? juce::MidiMessage::noteOn (n.channel, n.pitch, n.velocity)
+                                    : juce::MidiMessage::noteOff (n.channel, n.pitch);
+                incoming.addEvent (m, 0);
+                liveScratch.addEvent (m, 0);
+            }
+        };
+        take (scope.startIndex1, scope.blockSize1);
+        take (scope.startIndex2, scope.blockSize2);
+    }
+
     // External-only buffer gets the MIDI clock / start / stop stream and is
     // merged with midiMessages for the external hardware ONLY (not the DAW).
     externalScratch.clear();
@@ -890,6 +919,13 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                 globalMute,
                                 incoming,
                                 haveExternal ? &externalOnly : nullptr);
+
+        // Controller notes are heard even when Rec is off. Armed, the
+        // Sequencer already echoes its input; in Arp mode the notes are the
+        // held chord, so they are not echoed either.
+        if (! liveScratch.isEmpty() && ! globalMute && ! sequencer.isRecordArmed()
+            && project.acts[(size_t) juce::jlimit (0, 15, sequencer.getActiveActIndex())].mode != gridtheory::Mode::Arp)
+            midiMessages.addEvents (liveScratch, 0, -1, 0);
     }
 
     // Flag for the editor's MIDI-activity LED — set if anything was emitted
@@ -1048,6 +1084,17 @@ void GridTheoryProcessor::setActMode (int actIndex, gridtheory::Mode mode)
 void GridTheoryProcessor::auditionNote (int channel, int pitch, float velocity)
 {
     sequencer.queueAuditionNote (channel, pitch, velocity);
+}
+
+void GridTheoryProcessor::injectLiveNote (int channel, int pitch, float velocity, bool noteOn)
+{
+    const auto scope = liveNoteFifo.write (1);
+    if (scope.blockSize1 + scope.blockSize2 == 0) return;   // full: drop rather than block
+    auto& n = liveNoteBuf[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)];
+    n.channel  = (juce::uint8) juce::jlimit (1, 16, channel);
+    n.pitch    = (juce::uint8) juce::jlimit (0, 127, pitch);
+    n.velocity = (juce::uint8) juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f));
+    n.on       = noteOn;
 }
 
 // ----------------------------------------------------------------------------

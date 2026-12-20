@@ -379,6 +379,7 @@ private:
     // which previously only happened on undo/redo. Seeded from the processor in
     // the constructor because the counter does not start at any known value.
     int  lastSeenStateVersion = 0;
+    int  lastSeenControllerEdit = 0;
 
     // Audition lives in the Tools menu (toggleable) — stored on the editor so
     // the Tools menu can read/write it without coupling to the processor.

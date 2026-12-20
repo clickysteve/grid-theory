@@ -5,6 +5,7 @@
 #include "../ScaleUtil.h"
 #include "../ChordUtil.h"
 #include "../SeqHelpers.h"
+#include "../Palette.h"
 
 using namespace gridtheory;
 
@@ -30,39 +31,22 @@ namespace
     const juce::Colour rowLabelColour { 0xFF666666 };
 
     // Mode-specific note colours. Drum uses a per-lane palette (see drumLaneColour).
-    const juce::Colour modeMonoColour  { 0xFF4DD8E6 };   // cyan
-    const juce::Colour modePolyColour  { 0xFFF5CB3A };   // yellow (matches default)
-    const juce::Colour modeArpColour   { 0xFFFF7A3C };   // orange
-    const juce::Colour modeChordColour { 0xFF7DD46A };   // green
+    // Values live in Palette.h so the Launchpad lights match the screen.
+    const juce::Colour modeMonoColour  { gridtheory::palette::kMono };
+    const juce::Colour modePolyColour  { gridtheory::palette::kPoly };
+    const juce::Colour modeArpColour   { gridtheory::palette::kArp };
+    const juce::Colour modeChordColour { gridtheory::palette::kChord };
 
     // Fallback palette when a drum lane has no explicit colour assigned.
     // Matches the default set written by ensureDrumLanes in the processor.
     juce::Colour drumPaletteFallback (int laneIdx)
     {
-        static const uint32_t palette[] = {
-            0xFFE53935,  // kick  — red
-            0xFF43A047,  // snare — green
-            0xFFFB8C00,  // HH-C  — orange
-            0xFFFDD835,  // HH-O  — yellow
-            0xFF1E3A8A,  // tom-L — dark blue
-            0xFF8E24AA,  // tom-R — purple
-            0xFFE91E63,  // FX    — pink
-            0xFFFFFFFF,  // clap  — white
-            0xFF00BCD4,  // crash — cyan
-            0xFF9E9E9E,  // ride  — grey
-        };
-        int n = (int) (sizeof (palette) / sizeof (palette[0]));
-        return juce::Colour (palette[((laneIdx % n) + n) % n]);
+        return juce::Colour (gridtheory::palette::drumFallbackARGB (laneIdx));
     }
 
     juce::Colour drumLaneColourFor (const gridtheory::Act& act, int row)
     {
-        if (row >= 0 && row < (int) act.drum.lanes.size())
-        {
-            auto argb = act.drum.lanes[(size_t) row].colourARGB;
-            if (argb != 0) return juce::Colour (argb);
-        }
-        return drumPaletteFallback (row);
+        return juce::Colour (gridtheory::palette::drumLaneARGB (act, row));
     }
 
     juce::Colour noteColourForMode (const gridtheory::Act& act, int row = 0)
@@ -1471,6 +1455,49 @@ void ActGridComponent::paint (juce::Graphics& g)
     // (incl. the playhead).
     paintSelectionOverlay (g);
     paintChordAssistGhost (g);
+    paintControllerWindow (g);
+}
+
+void ActGridComponent::paintControllerWindow (juce::Graphics& g)
+{
+    const auto& w = controllerWindow;
+    if (! w.valid || w.act != currentActIndex) return;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    if ((act.mode == Mode::Drum) != w.drum) return;   // mode just changed: wait for the next update
+
+    // Steps -> this page's columns.
+    const int c0 = juce::jmax (0, w.stepBegin - pageStep0());
+    const int c1 = juce::jmin (colCount() - 1, w.stepBegin + w.stepCount - 1 - pageStep0());
+    if (c1 < c0) return;
+
+    // Window rows -> grid rows. Pitched grid row r shows absolute scale row
+    // r + rowScrollOffset + baseOctave * (notes per octave).
+    int r0 = w.rowLo, r1 = w.rowLo + w.rowCount - 1;
+    if (! w.drum)
+    {
+        const int shift = rowScrollOffset + baseOctave * scaleDefinition (act.scale).count;
+        r0 -= shift;
+        r1 -= shift;
+    }
+    const bool clippedLow = r0 < 0, clippedHigh = r1 > rowCount() - 1;
+    r0 = juce::jmax (0, r0);
+    r1 = juce::jmin (rowCount() - 1, r1);
+    if (r1 < r0) return;
+
+    const auto box = cellBounds (c0, r1).getUnion (cellBounds (c1, r0)).expanded (2).toFloat();
+    g.setColour (juce::Colours::white.withAlpha (0.55f));
+    const float dash[] = { 5.0f, 3.0f };
+    juce::Path outline;
+    outline.addRoundedRectangle (box, 3.0f);
+    juce::PathStrokeType stroke (1.5f);
+    if (clippedLow || clippedHigh)
+    {
+        juce::Path dashed;
+        stroke.createDashedStroke (dashed, outline, dash, 2);   // part of the window is scrolled off-screen
+        g.fillPath (dashed);
+    }
+    else
+        g.strokePath (outline, stroke);
 }
 
 void ActGridComponent::paintChordAssistGhost (juce::Graphics& g)
