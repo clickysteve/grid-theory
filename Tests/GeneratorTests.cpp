@@ -1,0 +1,310 @@
+// GeneratorTests.cpp: the GEN panel's melody and beat generators.
+
+#include <juce_core/juce_core.h>
+#include "Generators.h"
+#include "ScaleUtil.h"
+#include "SeqHelpers.h"
+#include <iostream>
+#include <set>
+
+using namespace gridtheory;
+
+static int failures = 0;
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { std::cout << "FAIL: " << msg << "\n"; ++failures; } \
+} while (0)
+
+namespace
+{
+    Act pitchedAct (int length, Scale scale = Scale::Major, int key = 0)
+    {
+        Act a;
+        a.mode = Mode::Mono;
+        a.length = length;
+        a.scale = scale;
+        a.key = key;
+        return a;
+    }
+
+    Act drumAct (int length)
+    {
+        Act a;
+        a.mode = Mode::Drum;
+        a.length = length;
+        struct D { int note; const char* name; };
+        for (D d : { D { 36, "Kick" }, D { 38, "Snare" }, D { 42, "HH-C" }, D { 46, "HH-O" },
+                     D { 41, "Tom-L" }, D { 45, "Tom-R" }, D { 48, "FX" }, D { 39, "Clap" },
+                     D { 49, "Crash" }, D { 51, "Ride" } })
+        {
+            DrumLane l; l.midiNote = d.note; l.name = d.name;
+            a.drum.lanes.push_back (l);
+        }
+        return a;
+    }
+
+    int pitchAt (const Act& a, int s) { return a.steps[(size_t) s].notes.empty() ? -1 : a.steps[(size_t) s].notes[0].pitch; }
+
+    int hitsOf (const Act& a, int pitch, int from = 0, int to = 64)
+    {
+        int n = 0;
+        for (int s = from; s < juce::jmin (to, a.length); ++s)
+            for (const auto& x : a.steps[(size_t) s].notes) if (x.pitch == pitch) ++n;
+        return n;
+    }
+
+    int totalHits (const Act& a)
+    {
+        int n = 0;
+        for (int s = 0; s < a.length; ++s) n += (int) a.steps[(size_t) s].notes.size();
+        return n;
+    }
+
+    bool sameNotes (const Act& a, const Act& b)
+    {
+        for (int s = 0; s < 64; ++s)
+        {
+            const auto& x = a.steps[(size_t) s].notes;
+            const auto& y = b.steps[(size_t) s].notes;
+            if (x.size() != y.size()) return false;
+            for (size_t i = 0; i < x.size(); ++i)
+                if (x[i].pitch != y[i].pitch || x[i].lengthSteps != y[i].lengthSteps
+                    || std::abs (x[i].velocity - y[i].velocity) > 1e-6f) return false;
+        }
+        return true;
+    }
+
+    bool inScale (int pitch, Scale sc, int key)
+    {
+        auto def = scaleDefinition (sc);
+        const int pc = ((pitch - key) % 12 + 12) % 12;
+        for (int i = 0; i < def.count; ++i) if (def.steps[i] == pc) return true;
+        return false;
+    }
+}
+
+int main()
+{
+    // --- Melody: deterministic, seed-dependent, in scale, in range ----------
+    {
+        GenSettings g; g.seed = 1234; g.melRange = 2; g.melOctave = 5;
+        Act a = pitchedAct (32, Scale::Dorian, 2), b = a;
+        generateMelody (a, g, nullptr);
+        generateMelody (b, g, nullptr);
+        CHECK (sameNotes (a, b), "melody: same settings give the same notes");
+
+        Act c = pitchedAct (32, Scale::Dorian, 2);
+        g.seed = 99;
+        generateMelody (c, g, nullptr);
+        CHECK (! sameNotes (a, c), "melody: a new seed gives a new line");
+
+        bool scaleOk = true, rangeOk = true;
+        const int lo = 5 * 12 + 2, hi = lo + 24;
+        for (int s = 0; s < 32; ++s)
+            for (const auto& n : a.steps[(size_t) s].notes)
+            {
+                if (! inScale (n.pitch, Scale::Dorian, 2)) scaleOk = false;
+                if (n.pitch < lo || n.pitch > hi) rangeOk = false;
+            }
+        CHECK (scaleOk, "melody: every note is in the Act's scale");
+        CHECK (rangeOk, "melody: every note is inside the chosen range");
+        CHECK (pitchAt (a, 0) >= 0, "melody: the downbeat always has a note");
+        CHECK (pitchAt (a, 16) >= 0, "melody: the second bar's downbeat too");
+    }
+
+    // --- Melody: CHANGE 0 locks the loop (Turing) ---------------------------
+    // With SMOOTH 0 the pitch at each step depends only on the register, so
+    // a locked 4-step register repeats its pitches every 4 steps.
+    {
+        GenSettings g; g.seed = 7; g.melLength = 4; g.melChange = 0.0f; g.melSmooth = 0.0f;
+        g.melDensity = 1.0f;
+        Act a = pitchedAct (16);
+        generateMelody (a, g, nullptr);
+        bool periodic = true;
+        for (int s = 0; s + 4 < 16; ++s)
+            if (pitchAt (a, s) >= 0 && pitchAt (a, s + 4) >= 0 && pitchAt (a, s) != pitchAt (a, s + 4))
+                periodic = false;
+        CHECK (periodic, "melody: a locked 4-step register repeats every 4 steps");
+
+        // NEXT on a locked loop changes nothing; on a drifting one it does.
+        Act b = pitchedAct (16);
+        GenSettings g2 = g; g2.generation = 3;
+        generateMelody (b, g2, nullptr);
+        CHECK (sameNotes (a, b), "melody: NEXT leaves a locked loop alone");
+
+        GenSettings d = g; d.melChange = 0.7f; d.melLength = 8;
+        Act c0 = pitchedAct (16), c1 = pitchedAct (16);
+        generateMelody (c0, d, nullptr);
+        d.generation = 1;
+        generateMelody (c1, d, nullptr);
+        CHECK (! sameNotes (c0, c1), "melody: NEXT drifts an unlocked loop");
+
+        // A 16-step locked register over 32 steps: bar 2 copies bar 1 exactly.
+        GenSettings e; e.seed = 31; e.melLength = 16; e.melChange = 0.0f; e.melSmooth = 0.0f;
+        Act f = pitchedAct (32);
+        generateMelody (f, e, nullptr);
+        bool same = true;
+        for (int s = 0; s < 16; ++s) if (pitchAt (f, s) != pitchAt (f, s + 16)) same = false;
+        CHECK (same, "melody: a locked 16-step loop repeats bar for bar");
+    }
+
+    // --- Melody: SMOOTH keeps leaps small -----------------------------------
+    {
+        int jumpyMax = 0, smoothMax = 0;
+        for (juce::uint32 seed = 1; seed <= 20; ++seed)
+        {
+            for (float sm : { 0.0f, 1.0f })
+            {
+                GenSettings g; g.seed = seed; g.melSmooth = sm; g.melRange = 3; g.melDensity = 1.0f;
+                Act a = pitchedAct (32);
+                generateMelody (a, g, nullptr);
+                int prev = -1, mx = 0;
+                for (int s = 0; s < 32; ++s)
+                    if (const int p = pitchAt (a, s); p >= 0) { if (prev >= 0) mx = juce::jmax (mx, std::abs (p - prev)); prev = p; }
+                (sm == 0.0f ? jumpyMax : smoothMax) = juce::jmax (sm == 0.0f ? jumpyMax : smoothMax, mx);
+            }
+        }
+        CHECK (smoothMax <= 5, "melody: SMOOTH 1 moves by step (max leap "
+                               + std::to_string (smoothMax) + " semis)");
+        CHECK (jumpyMax > smoothMax, "melody: SMOOTH 0 allows bigger leaps");
+    }
+
+    // --- Melody: following chords ------------------------------------------
+    // Chord Act: C major triad for bar 1, A minor for bar 2. Every melody
+    // note on a beat is a chord tone of the chord sounding there.
+    {
+        Act chordsAct = pitchedAct (32);
+        chordsAct.mode = Mode::Poly;
+        for (int p : { 60, 64, 67 }) { Note n; n.pitch = p; n.lengthSteps = 16; chordsAct.steps[0].notes.push_back (n); }
+        for (int p : { 57, 60, 64 }) { Note n; n.pitch = p; n.lengthSteps = 16; chordsAct.steps[16].notes.push_back (n); }
+        const auto map = chordMapFromAct (chordsAct);
+        CHECK (map.any && map.root[0] == 0 && map.root[20] == 9, "chords: roots read from the lowest note");
+
+        bool ok = true;
+        for (juce::uint32 seed = 1; seed <= 10; ++seed)
+        {
+            GenSettings g; g.seed = seed; g.melDensity = 0.9f;
+            Act a = pitchedAct (32);
+            generateMelody (a, g, &map);
+            for (int s = 0; s < 32; s += 4)
+                if (const int p = pitchAt (a, s); p >= 0 && ! map.pcs[(size_t) s][(size_t) (p % 12)]) ok = false;
+        }
+        CHECK (ok, "melody: notes on the beat are chord tones");
+
+        // Bass: low, and the root on the downbeats.
+        GenSettings b; b.seed = 5; b.melRole = 1; b.melOctave = 5;
+        Act bass = pitchedAct (32);
+        generateMelody (bass, b, &map);
+        CHECK (pitchAt (bass, 0) >= 0 && pitchAt (bass, 0) % 12 == 0, "bass: C root on bar 1");
+        CHECK (pitchAt (bass, 16) >= 0 && pitchAt (bass, 16) % 12 == 9, "bass: A root on bar 2");
+        bool low = true;
+        for (int s = 0; s < 32; ++s) if (pitchAt (bass, s) > 3 * 12 + 12) low = false;
+        CHECK (low, "bass: stays within an octave of the bass register");
+    }
+
+    // --- Beat: determinism, lanes, backbeat --------------------------------
+    {
+        GenSettings g; g.seed = 42; g.drumStyle = 3;   // Funk
+        Act a = drumAct (16), b = drumAct (16);
+        generateDrums (a, g);
+        generateDrums (b, g);
+        CHECK (sameNotes (a, b), "beat: same settings give the same beat");
+
+        bool lanesOk = true;
+        for (int s = 0; s < 16; ++s)
+            for (const auto& n : a.steps[(size_t) s].notes)
+                if (drumLaneIndexForPitch (a, n.pitch) < 0) lanesOk = false;
+        CHECK (lanesOk, "beat: every hit lands on a lane of the kit");
+        CHECK (hitsOf (a, 36, 0, 1) == 1, "beat: kick on the downbeat");
+        CHECK (hitsOf (a, 42) >= 4, "beat: hats keep time");
+
+        // Low syncopation Boom bap almost never displaces: snare on 2 and 4.
+        int straight = 0;
+        for (juce::uint32 seed = 1; seed <= 20; ++seed)
+        {
+            GenSettings h; h.seed = seed; h.drumStyle = 5; h.drumSync = 0.0f;
+            Act x = drumAct (16);
+            generateDrums (x, h);
+            bool bb = false;
+            for (const auto& n : x.steps[4].notes)  if (n.pitch == 38 && n.velocity > 0.8f) bb = true;
+            for (const auto& n : x.steps[12].notes) if (n.pitch == 38 && n.velocity > 0.8f) bb = bb && true;
+            if (bb) ++straight;
+        }
+        CHECK (straight >= 19, "beat: boom bap snare on 2 and 4 (" + std::to_string (straight) + "/20)");
+
+        // House: four on the floor, clap on the backbeat.
+        GenSettings hs; hs.seed = 3; hs.drumStyle = 0;
+        Act house = drumAct (16);
+        generateDrums (house, hs);
+        CHECK (hitsOf (house, 36, 0, 1) && hitsOf (house, 36, 4, 5) && hitsOf (house, 36, 8, 9)
+               && hitsOf (house, 36, 12, 13), "beat: house kick on every beat");
+        CHECK (hitsOf (house, 39, 4, 5) && hitsOf (house, 39, 12, 13), "beat: house clap on 2 and 4");
+    }
+
+    // --- Beat: density and fills respond -----------------------------------
+    {
+        int sparse = 0, busy = 0, fillNone = 0, fillLots = 0;
+        for (juce::uint32 seed = 1; seed <= 20; ++seed)
+        {
+            for (float d : { 0.1f, 0.9f })
+            {
+                GenSettings g; g.seed = seed; g.drumStyle = 3; g.drumDensity = d; g.drumGhosts = d; g.drumHats = d;
+                Act a = drumAct (16);
+                generateDrums (a, g);
+                (d < 0.5f ? sparse : busy) += totalHits (a);
+            }
+            for (float f : { 0.0f, 1.0f })
+            {
+                GenSettings g; g.seed = seed; g.drumStyle = 4; g.drumFills = f;
+                Act a = drumAct (64);
+                generateDrums (a, g);
+                int n = 0;
+                for (int p : { 38, 41, 45, 48 }) n += hitsOf (a, p, 56, 64);
+                (f < 0.5f ? fillNone : fillLots) += n;
+            }
+        }
+        CHECK (busy > sparse, "beat: DENSITY adds hits");
+        CHECK (fillLots > fillNone + 20, "beat: FILLS put a run at the end of the phrase");
+    }
+
+    // --- Beat: lanes the generator does not own are left alone --------------
+    {
+        Act a = drumAct (16);
+        DrumLane cow; cow.midiNote = 80; cow.name = "Custom";
+        a.drum.lanes.push_back (cow);
+        Note n; n.pitch = 80; a.steps[3].notes.push_back (n);
+        GenSettings g; g.seed = 1;
+        generateDrums (a, g);
+        CHECK (hitsOf (a, 80) == 1, "beat: a custom lane keeps its hand-written hit");
+
+        // Polymetric lane: no hits past its own end.
+        Act p = drumAct (16);
+        p.drum.lanes[2].length = 6;   // hats loop over 6 steps
+        generateDrums (p, g);
+        CHECK (hitsOf (p, 42, 6, 16) == 0, "beat: a short lane gets no hits past its end");
+    }
+
+    // --- Thin / Fill --------------------------------------------------------
+    {
+        GenSettings g; g.seed = 8; g.drumStyle = 3; g.drumDensity = 0.8f; g.drumHats = 0.9f;
+        Act a = drumAct (16);
+        generateDrums (a, g);
+        const int before = totalHits (a);
+        Act thin = a; thinDrums (thin, 0.8f, 5);
+        Act fill = a; fillDrums (fill, 0.8f, 5);
+        CHECK (totalHits (thin) < before, "thin: removes hits");
+        CHECK (hitsOf (thin, 36, 0, 1) == 1, "thin: the downbeat kick survives");
+        CHECK (totalHits (fill) > before, "fill: adds hits");
+    }
+
+    // --- Syncopation measure ------------------------------------------------
+    {
+        std::array<bool, 16> four {}; for (int s : { 0, 4, 8, 12 }) four[(size_t) s] = true;
+        std::array<bool, 16> off {};  for (int s : { 2, 6, 10, 14 }) off[(size_t) s] = true;
+        CHECK (syncopationLHL (four) == 0, "sync: four on the floor is not syncopated");
+        CHECK (syncopationLHL (off) > 0, "sync: offbeats are");
+    }
+
+    if (failures == 0) { std::cout << "all generator tests passed\n"; return 0; }
+    std::cout << failures << " failure(s)\n";
+    return 1;
+}

@@ -735,8 +735,13 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // GEN is a momentary button, not a toggle — it drops a menu.
     stylise (genBtn, false);
     addAndMakeVisible (genBtn);
-    genBtn.setTooltip ("Generate + transform this Act: Euclidean, randomise, mutate, humanize, reverse, transpose, rotate");
-    genBtn.onClick = [this] { showPatternToolsMenu(); };
+    genBtn.setTooltip ("Generator: a Turing Machine melody / bass in Mono and Poly, a styled "
+                       "beat in Drum. Right-click for the transform tools.");
+    genBtn.onClick = [this]
+    {
+        if (juce::ModifierKeys::currentModifiers.isPopupMenu()) showPatternToolsMenu();
+        else                                                    toggleGenPanel();
+    };
 
     stylise (lfoBtn, true);
     addAndMakeVisible (lfoBtn);
@@ -754,9 +759,20 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     variationBar.onNext   = [this] { showVariationVersion (variation.index + 1); };
     variationBar.onAgain  = [this]
     {
-        if (variation.active && variation.fn)
-            applyVariation (variation.actIdx, variation.label, variation.fn);
+        if (! variation.active) return;
+        if (variation.again)   { auto again = variation.again; again(); }
+        else if (variation.fn) applyVariation (variation.actIdx, variation.label, variation.fn);
     };
+
+    // GEN panel: hidden until the rail's GEN button opens it.
+    addChildComponent (genPanel);
+    genPanel.onChange = [this] (const gridtheory::GenSettings&) { runGenerator (GenAction::Tweak); };
+    genPanel.onDice   = [this] { runGenerator (GenAction::Dice); };
+    genPanel.onNext   = [this] { runGenerator (GenAction::Next); };
+    genPanel.onThin   = [this] { runBeatDensity (true); };
+    genPanel.onFill   = [this] { runBeatDensity (false); };
+    genPanel.onMore   = [this] { showPatternToolsMenu(); };
+    genPanel.onClose  = [this] { toggleGenPanel(); };
     variationBar.onKeep   = [this] { endVariation(); };
     variationBar.onRevert = [this]
     {
@@ -1765,6 +1781,8 @@ void GridTheoryEditor::refreshModeButtons()
     zoomOutBtn    .setVisible (pitched);
     transposeUpBtn.setVisible (pitched);
     transposeDnBtn.setVisible (pitched);
+
+    refreshGenPanel();
 }
 
 // ----------------------------------------------------------------------------
@@ -1779,7 +1797,8 @@ void GridTheoryEditor::refreshModeButtons()
 // transforming a pattern is pattern-writing, not a setting.
 // ----------------------------------------------------------------------------
 bool GridTheoryEditor::transformAct (int actIdx, const std::function<void (gridtheory::Act&)>& fn,
-                                     StepsBank* before, StepsBank* after)
+                                     StepsBank* before, StepsBank* after,
+                                     const char* coalesceUndoTag)
 {
     auto& proc = processor;
 
@@ -1797,7 +1816,9 @@ bool GridTheoryEditor::transformAct (int actIdx, const std::function<void (gridt
     if (actIdx < 0 || actIdx >= (int) acts.size())      return false;
     if (proc.getCurrentActIndex() != actIdx)            return false;
 
-    proc.pushUndoSnapshot();     // takes the lock itself, must stay outside ours
+    // takes the lock itself, must stay outside ours
+    if (coalesceUndoTag != nullptr) proc.pushUndoSnapshotCoalesced (coalesceUndoTag);
+    else                            proc.pushUndoSnapshot();
 
     // Copy out, transform UNLOCKED, swap back. The audio thread spins on this
     // same lock in processBlock, so the critical section has to stay bounded:
@@ -1888,7 +1909,9 @@ juce::uint64 GridTheoryEditor::stepsSignature (const StepsBank& steps)
 }
 
 void GridTheoryEditor::applyVariation (int actIdx, const juce::String& label,
-                                       std::function<void (gridtheory::Act&)> fn)
+                                       std::function<void (gridtheory::Act&)> fn,
+                                       const gridtheory::GenSettings* genBefore,
+                                       const gridtheory::GenSettings* genAfter)
 {
     StepsBank before, after;
     if (! transformAct (actIdx, fn, &before, &after))
@@ -1911,15 +1934,24 @@ void GridTheoryEditor::applyVariation (int actIdx, const juce::String& label,
         variation.actIdx   = actIdx;
         variation.mode     = mode;
         variation.versions.push_back (std::move (before));
+        variation.gens.push_back (genBefore != nullptr ? std::optional<gridtheory::GenSettings> (*genBefore)
+                                                       : std::nullopt);
         variation.index    = 0;
     }
 
     // Rolling again from an earlier version branches: the later ones go.
     variation.versions.resize ((size_t) variation.index + 1);
+    variation.gens.resize ((size_t) variation.index + 1);
     variation.versions.push_back (std::move (after));
+    variation.gens.push_back (genAfter != nullptr ? std::optional<gridtheory::GenSettings> (*genAfter)
+                                                  : std::nullopt);
     // Cap the history but always keep the original at [0].
     while ((int) variation.versions.size() > kMaxVariations)
+    {
         variation.versions.erase (variation.versions.begin() + 1);
+        variation.gens.erase (variation.gens.begin() + 1);
+    }
+    variation.again = nullptr;   // the generator sets its own after this returns
     variation.index     = (int) variation.versions.size() - 1;
     variation.label     = label;
     variation.fn        = std::move (fn);
@@ -1950,6 +1982,13 @@ void GridTheoryEditor::showVariationVersion (int index)
     }
     variation.index     = index;
     variation.signature = stepsSignature (variation.versions[(size_t) index]);
+
+    // A generator version: put the knobs that made it back too.
+    if ((size_t) index < variation.gens.size() && variation.gens[(size_t) index].has_value())
+    {
+        storeGenSettings (variation.actIdx, *variation.gens[(size_t) index]);
+        refreshGenPanel();
+    }
 
     actGrid.repaint();
     proc.markStateDirty();
@@ -1987,6 +2026,150 @@ void GridTheoryEditor::checkVariationStillValid()
                            == variation.signature;
     if (! valid)
         endVariation();
+}
+
+void GridTheoryEditor::toggleGenPanel()
+{
+    const bool show = ! genPanel.isVisible();
+    genPanel.setVisible (show);
+    genBtn.setToggleState (show, juce::dontSendNotification);
+    if (show) refreshGenPanel();
+    layoutContent();
+    content.repaint();
+}
+
+void GridTheoryEditor::refreshGenPanel()
+{
+    if (! genPanel.isVisible()) return;
+    using namespace gridtheory;
+    const auto& acts = processor.getProject().acts;
+    const int actIdx = juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex());
+    const auto& act  = acts[(size_t) actIdx];
+
+    const auto kind = act.mode == Mode::Drum ? GeneratorPanel::Kind::Beat
+                    : (act.mode == Mode::Mono || act.mode == Mode::Poly) ? GeneratorPanel::Kind::Melody
+                    : GeneratorPanel::Kind::Unavailable;
+
+    // Chord sources: other pitched Acts with notes in them.
+    juce::StringArray names;
+    std::vector<int>  idx;
+    for (int i = 0; i < (int) acts.size(); ++i)
+    {
+        const auto& a = acts[(size_t) i];
+        if (i == actIdx || ! (a.mode == Mode::Poly || a.mode == Mode::Mono)) continue;
+        bool any = false;
+        for (int s = 0; s < juce::jlimit (1, 64, a.length) && ! any; ++s)
+            any = ! a.steps[(size_t) s].notes.empty();
+        if (! any) continue;
+        juce::String n = juce::String::charToString ((juce::juce_wchar) ('A' + i));
+        if (a.name.isNotEmpty() && a.name != "Act") n << " " << a.name;
+        names.add (n);
+        idx.push_back (i);
+    }
+    genPanel.setTarget (kind, act.gen, names, idx);
+}
+
+void GridTheoryEditor::storeGenSettings (int actIdx, const gridtheory::GenSettings& g)
+{
+    auto& acts = processor.getProject().acts;
+    if (actIdx < 0 || actIdx >= (int) acts.size()) return;
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        acts[(size_t) actIdx].gen = g;   // a few dozen bytes: fine under the lock
+    }
+    processor.markStateDirty();
+}
+
+void GridTheoryEditor::runGenerator (GenAction how)
+{
+    using namespace gridtheory;
+    auto& acts = processor.getProject().acts;
+    const int actIdx = juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex());
+    const Mode mode = acts[(size_t) actIdx].mode;
+    if (! (mode == Mode::Drum || mode == Mode::Mono || mode == Mode::Poly)) return;
+
+    const GenSettings before = acts[(size_t) actIdx].gen;
+    GenSettings g = genPanel.settings();
+    if (how == GenAction::Dice)
+    {
+        g.seed = (juce::uint32) juce::Random::getSystemRandom().nextInt() | 1u;
+        g.generation = 0;
+    }
+    else if (how == GenAction::Next)
+    {
+        g.generation = juce::jmin (100000, g.generation + 1);
+    }
+
+    // Chords to follow, read now (bounded, allocation-free work: fine under
+    // the lock) so the generator never touches another Act.
+    std::shared_ptr<ChordMap> chords;
+    if (mode != Mode::Drum && g.melFollowAct >= 0 && g.melFollowAct < (int) acts.size()
+        && g.melFollowAct != actIdx)
+    {
+        chords = std::make_shared<ChordMap>();
+        ScopedStateLock sl (processor.getStateLock());
+        *chords = chordMapFromAct (acts[(size_t) g.melFollowAct]);
+    }
+
+    auto fn = [g, chords] (Act& a)
+    {
+        if (a.mode == Mode::Drum) generateDrums (a, g);
+        else                      generateMelody (a, g, chords.get());
+    };
+
+    const juce::String label = mode == Mode::Drum
+        ? "Beat: " + juce::String (drumStyleName (g.drumStyle))
+        : juce::String (g.melRole == 1 ? "Bass" : "Melody");
+
+    // A knob turn on a version the generator made re-renders that version in
+    // place; anything else (DICE, NEXT, a first knob turn on a hand-written
+    // pattern) adds a version, so REVERT always gets back to the original.
+    checkVariationStillValid();
+    const bool inPlace = how == GenAction::Tweak
+                      && variation.active && variation.actIdx == actIdx && variation.mode == mode
+                      && (size_t) variation.index < variation.gens.size()
+                      && variation.gens[(size_t) variation.index].has_value();
+    if (inPlace)
+    {
+        StepsBank after;
+        if (! transformAct (actIdx, fn, nullptr, &after, "gen-tweak")) return;
+        variation.signature = stepsSignature (after);
+        variation.versions[(size_t) variation.index] = std::move (after);
+        variation.gens[(size_t) variation.index] = g;
+        variation.label = label;
+        refreshVariationBar();
+    }
+    else
+    {
+        applyVariation (actIdx, label, fn, &before, &g);
+        if (! variation.active || variation.actIdx != actIdx) return;   // a guard bailed
+        variation.again = [safe = juce::Component::SafePointer<GridTheoryEditor> (this)]
+        {
+            if (safe != nullptr) safe->runGenerator (GenAction::Dice);
+        };
+    }
+
+    // A new line can sit outside the rows in view: bring it on screen.
+    actGrid.scrollToShowNotes();
+
+    // After the transform, so its undo snapshot holds the old knobs too.
+    storeGenSettings (actIdx, g);
+    if (how != GenAction::Tweak) refreshGenPanel();
+}
+
+void GridTheoryEditor::runBeatDensity (bool thin)
+{
+    using namespace gridtheory;
+    const int actIdx = juce::jlimit (0, (int) processor.getProject().acts.size() - 1,
+                                     processor.getCurrentActIndex());
+    if (processor.getProject().acts[(size_t) actIdx].mode != Mode::Drum) return;
+    applyVariation (actIdx, thin ? "Thin" : "Thicken", [thin] (Act& a)
+    {
+        // A fresh seed each run (message thread), so AGAIN thins or fills further.
+        const auto seed = (juce::uint32) juce::Random::getSystemRandom().nextInt();
+        if (thin) thinDrums (a, 0.35f, seed);
+        else      fillDrums (a, 0.35f, seed);
+    });
 }
 
 void GridTheoryEditor::showPatternToolsMenu()
@@ -2636,6 +2819,10 @@ void GridTheoryEditor::layoutContent()
         auto songArea = mainArea.removeFromBottom (120);
         songView.setBounds (songArea.reduced (6, 6));
     }
+
+    // GEN panel docks under the grid when open.
+    if (genPanel.isVisible())
+        genPanel.setBounds (mainArea.removeFromBottom (78).reduced (6, 2));
 
     actGrid.setBounds (mainArea.reduced (6, 6));
 

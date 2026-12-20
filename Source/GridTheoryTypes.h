@@ -333,6 +333,37 @@ struct GridStep
 // Act (one 16-step pattern in its chosen mode)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Generator settings (GEN panel). Kept per Act so reopening the panel shows
+// the knobs that made the pattern, and serialised with the session. The
+// generators are deterministic: the same settings, seed and generation always
+// write the same notes.
+// ---------------------------------------------------------------------------
+
+struct GenSettings
+{
+    juce::uint32 seed       = 1;
+    int          generation = 0;     // Turing passes since the seed (NEXT)
+
+    // Melody / bass (Mono + Poly): a Turing Machine style shift register.
+    int   melRole      = 0;          // 0 = melody, 1 = bass
+    int   melLength    = 8;          // register loop length, 2..16 steps
+    float melChange    = 0.2f;       // 0 = locked loop .. 1 = new note every step
+    float melDensity   = 0.65f;      // how many steps get a note
+    int   melRange     = 2;          // octaves spanned, 1..3
+    int   melOctave    = 4;          // lowest octave (pitchForRow base)
+    float melSmooth    = 0.5f;       // 0 = leaps allowed .. 1 = stepwise
+    int   melFollowAct = -1;         // Act whose chords to follow, -1 = none
+
+    // Beat (Drum)
+    int   drumStyle    = 0;          // index into the generator's style table
+    float drumDensity  = 0.5f;
+    float drumSync     = 0.5f;
+    float drumGhosts   = 0.4f;
+    float drumHats     = 0.5f;
+    float drumFills    = 0.4f;
+};
+
 struct Act
 {
     juce::String name    = "Act";
@@ -377,6 +408,7 @@ struct Act
     ArpSettings   arp;
     ChordSettings chord;
     DrumSettings  drum;
+    GenSettings   gen;
 
     // Runtime (not serialised)
     int  playCount      = 0;                      // Block counter for this Act

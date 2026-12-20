@@ -360,6 +360,34 @@ overshooting the cycle end by <= 1e-9 ppq is trimmed back to it. Tests
 loop counting in both modes and both host shapes).
 **Next:** check in Logic: swing a hat lane against a straight kick, and
 cycle a bar with a 1:2 step under both loop-counting settings.
+Generator batch (2026-12-20, v0.7.0): **GEN PANEL** (`UI/GeneratorPanel.h`)
+docks under the grid (78px, `layoutContent`), toggled by the rail's Gen
+button; right-click Gen or the panel's Tools button opens the old
+`showPatternToolsMenu`. Engine: `Source/Generators.h/.cpp`, pure + seeded
+(SplitMix64), settings per Act in `Act::gen` (`GenSettings`, serialised as
+`<Gen>`). MELODY = Turing Machine: 16-bit register, feedback bit L-1,
+flip probability 0.5*change^2 (peaks at fully random), 16 priming clocks
+(the upper bits hold the seed until flushed, so a locked loop would not yet
+repeat), NEXT = generation*len extra clocks. Pitch = low byte over the
+range in scale rows; gate = bit-reversed register byte vs density plus a
+metric bias and a downbeat anchor; SMOOTH = octave folding (keeps pitch
+class) then a hard step limit above 0.75; chord follow snaps on-beat notes
+to the chord's pitch classes (`ChordMap`, gaps inherit the last chord);
+BASS = root/fifth/octave on the chord root. BEAT = The Breakery's layered
+method (11 styles: kick weights/counts/sync ranges ported from its table,
+plus House/Techno/Electro): backbeat with displacement, 40 kick candidates
+scored against a target LHL syncopation, hats by mode (8/16/offbeat/
+shuffle), ghosts around backbeats, phrase form A / A2 / T with a fill.
+Writes only to lanes it owns by GM role (48 counts as a tom only when the
+lane is named Tom, because the default kit calls it FX); respects lane
+length. THIN / THICKEN (`thinDrums`/`fillDrums`) are DOWNBEAT's density
+moves. Editor: knob = `GenAction::Tweak` re-renders the showing version in
+place (coalesced undo "gen-tweak") when it is a generator version, else
+starts a run; DICE / NEXT add a version via `applyVariation`, whose
+`VariationRun` now carries per-version `gens` (browsing restores the
+knobs) and an `again` override (Again = Dice). `scrollToShowNotes` brings
+a generated line into view. Tests: `Tests/GeneratorTests.cpp` (new CI
+target GeneratorTests).
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

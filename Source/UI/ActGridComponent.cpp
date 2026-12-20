@@ -1558,6 +1558,26 @@ void ActGridComponent::shiftRows (int delta)
     repaint();
 }
 
+void ActGridComponent::scrollToShowNotes()
+{
+    using namespace gridtheory;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    if (! (act.mode == Mode::Mono || act.mode == Mode::Poly || act.mode == Mode::Arp)) return;
+    int lo = 100000, hi = -100000;
+    for (int s = 0; s < juce::jlimit (1, 64, act.length); ++s)
+        for (const auto& n : act.steps[(size_t) s].notes)
+        {
+            const int r = rowForPitch (act.scale, act.key, n.pitch, baseOctave);
+            lo = juce::jmin (lo, r);
+            hi = juce::jmax (hi, r);
+        }
+    if (lo > hi) return;
+    const int visible = rowCount();
+    if (lo >= rowScrollOffset && hi < rowScrollOffset + visible) return;   // already in view
+    const int target = (hi - lo + 1 <= visible) ? lo - (visible - (hi - lo + 1)) / 2 : lo;
+    shiftRows (target - rowScrollOffset);
+}
+
 void ActGridComponent::shiftOctave (int delta)
 {
     // Back-compat: an "octave" shift is just N row-shifts where N is the

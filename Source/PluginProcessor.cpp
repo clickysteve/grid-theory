@@ -295,6 +295,29 @@ namespace
         }
         xml->addChildElement (drumXml);
 
+        // GEN panel settings (seeded generators: the knobs that made it).
+        {
+            const auto& g = act.gen;
+            auto* genXml = new juce::XmlElement ("Gen");
+            genXml->setAttribute ("seed",       (int) g.seed);
+            genXml->setAttribute ("generation", g.generation);
+            genXml->setAttribute ("melRole",    g.melRole);
+            genXml->setAttribute ("melLength",  g.melLength);
+            genXml->setAttribute ("melChange",  g.melChange);
+            genXml->setAttribute ("melDensity", g.melDensity);
+            genXml->setAttribute ("melRange",   g.melRange);
+            genXml->setAttribute ("melOctave",  g.melOctave);
+            genXml->setAttribute ("melSmooth",  g.melSmooth);
+            genXml->setAttribute ("melFollow",  g.melFollowAct);
+            genXml->setAttribute ("drumStyle",  g.drumStyle);
+            genXml->setAttribute ("drumDensity", g.drumDensity);
+            genXml->setAttribute ("drumSync",   g.drumSync);
+            genXml->setAttribute ("drumGhosts", g.drumGhosts);
+            genXml->setAttribute ("drumHats",   g.drumHats);
+            genXml->setAttribute ("drumFills",  g.drumFills);
+            xml->addChildElement (genXml);
+        }
+
         // Active steps (in the current mode).
         xml->addChildElement (stepsToXml (act.steps, "Steps", {}));
 
@@ -399,6 +422,29 @@ namespace
                 L.rateDen         = juce::jlimit (1, 4, le->getIntAttribute ("rateDen", 1));
                 act.drum.lanes.push_back (L);
             }
+        }
+
+        if (auto* genXml = xml.getChildByName ("Gen"))
+        {
+            auto& g = act.gen;
+            auto f01 = [genXml] (const char* n, float d)
+            { return (float) juce::jlimit (0.0, 1.0, genXml->getDoubleAttribute (n, d)); };
+            g.seed         = (juce::uint32) genXml->getIntAttribute ("seed", 1);
+            g.generation   = juce::jlimit (0, 100000, genXml->getIntAttribute ("generation", 0));
+            g.melRole      = juce::jlimit (0, 1,  genXml->getIntAttribute ("melRole", 0));
+            g.melLength    = juce::jlimit (2, 16, genXml->getIntAttribute ("melLength", 8));
+            g.melChange    = f01 ("melChange", 0.2);
+            g.melDensity   = f01 ("melDensity", 0.65);
+            g.melRange     = juce::jlimit (1, 3,  genXml->getIntAttribute ("melRange", 2));
+            g.melOctave    = juce::jlimit (1, 7,  genXml->getIntAttribute ("melOctave", 4));
+            g.melSmooth    = f01 ("melSmooth", 0.5);
+            g.melFollowAct = juce::jlimit (-1, 15, genXml->getIntAttribute ("melFollow", -1));
+            g.drumStyle    = juce::jmax (0, genXml->getIntAttribute ("drumStyle", 0));
+            g.drumDensity  = f01 ("drumDensity", 0.5);
+            g.drumSync     = f01 ("drumSync", 0.5);
+            g.drumGhosts   = f01 ("drumGhosts", 0.4);
+            g.drumHats     = f01 ("drumHats", 0.5);
+            g.drumFills    = f01 ("drumFills", 0.4);
         }
 
         // New format: <Steps>/<ModeStash> blocks. Old format: <Step> children

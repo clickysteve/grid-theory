@@ -45,7 +45,8 @@ jobs:
           cmake --build build --config Release --target LFOEngineTests
           cmake --build build --config Release --target SequencerSongTests
           cmake --build build --config Release --target MidiExportTests
-          for name in GridTheoryTests LFOEngineTests SequencerSongTests MidiExportTests; do
+          cmake --build build --config Release --target GeneratorTests
+          for name in GridTheoryTests LFOEngineTests SequencerSongTests MidiExportTests GeneratorTests; do
             BIN=$(find build -name "$name" -perm +111 -type f | head -n 1)
             if [[ -z "$BIN" ]]; then echo "$name binary not found"; exit 1; fi
             echo "Running $BIN"
@@ -117,10 +118,12 @@ jobs:
           cmake --build build --target LFOEngineTests --parallel
           cmake --build build --target SequencerSongTests --parallel
           cmake --build build --target MidiExportTests --parallel
+          cmake --build build --target GeneratorTests --parallel
           ./build/GridTheoryTests
           ./build/LFOEngineTests
           ./build/SequencerSongTests
           ./build/MidiExportTests
+          ./build/GeneratorTests
 
       - name: pluginval (VST3)
         run: |

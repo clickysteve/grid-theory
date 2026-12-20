@@ -12,6 +12,7 @@
 #include "UI/LfoPanel.h"
 #include "UI/GlyphButton.h"
 #include "UI/VariationBar.h"
+#include "UI/GeneratorPanel.h"
 
 class GridTheoryEditor : public juce::AudioProcessorEditor,
                          private juce::Timer,
@@ -199,6 +200,10 @@ private:
         juce::String                      label;
         std::function<void (gridtheory::Act&)> fn;   // what "Again" re-runs
         std::vector<StepsBank>            versions;
+        // GEN panel settings that made each version (nullopt = not made by
+        // the generator), so browsing back also puts the knobs back.
+        std::vector<std::optional<gridtheory::GenSettings>> gens;
+        std::function<void()>             again;    // overrides fn for "Again"
         int                               index  = 0;
         juce::uint64                      signature = 0;
     };
@@ -211,9 +216,24 @@ private:
     // transform-unlocked / swap-in. Fills before/after when asked. Returns
     // false (and changes nothing) if a guard bailed.
     bool transformAct (int actIdx, const std::function<void (gridtheory::Act&)>& fn,
-                       StepsBank* before, StepsBank* after);
+                       StepsBank* before, StepsBank* after,
+                       const char* coalesceUndoTag = nullptr);
     void applyVariation (int actIdx, const juce::String& label,
-                         std::function<void (gridtheory::Act&)> fn);
+                         std::function<void (gridtheory::Act&)> fn,
+                         const gridtheory::GenSettings* genBefore = nullptr,
+                         const gridtheory::GenSettings* genAfter  = nullptr);
+
+    // ---- GEN panel ------------------------------------------------------
+    // Docked under the grid, toggled by the rail's GEN button. Knob moves
+    // re-render the version showing in place (one coalesced undo step per
+    // gesture); DICE / NEXT add a version to the keep / revert run.
+    gridtheory::GeneratorPanel genPanel;
+    enum class GenAction { Tweak, Dice, Next };
+    void toggleGenPanel();
+    void refreshGenPanel();
+    void runGenerator (GenAction how);
+    void runBeatDensity (bool thin);
+    void storeGenSettings (int actIdx, const gridtheory::GenSettings& g);
     void showVariationVersion (int index);
     void endVariation();
     void refreshVariationBar();

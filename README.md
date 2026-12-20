@@ -158,9 +158,42 @@ inversion settings — instead of just one note. A dashed ghost preview shows
 what will be stamped before you click. Useful for sketching chord-based
 parts without switching to Chord mode.
 
+### Generator (GEN)
+
+Click **Gen** on the left rail to open the generator under the grid. It
+writes the current Act from a handful of knobs, and every knob re-renders
+the pattern as you move it, so you can steer it while it plays. **Dice**
+rolls a new seed (same knobs, new pattern); the bar over the grid lets you
+step back through the seeds you have tried, keep one or revert to what you
+had. Undo works throughout. Settings are saved with each Act.
+
+**Melody and Bass (Mono and Poly)** work like a Turing Machine: a loop of
+**Length** steps that repeats, with **Change** deciding how often a note
+flips as it goes round. At 0 the phrase is locked and repeats exactly; a
+little drifts it slowly; all the way up is a new note every step. **Next**
+turns the loop one more pass, so with a bit of Change you can nudge a phrase
+along until it says what you want. Notes always sit in the Act's scale.
+**Density** sets how many steps play, **Range** and **Octave** where it
+sits, and **Smooth** keeps it moving by step instead of leaping. Pick a Poly
+Act under **Chords** and the melody lands chord tones on the beats, or, in
+**Bass**, plays roots, fifths and octaves that follow the chords.
+
+**Beat (Drum)** writes a groove in a style (House, Techno, Electro, Funk,
+Hip-hop, Boom bap, Garage, D&B, Jungle, Half-time, Broken): backbeat first,
+kicks picked for the amount of **Syncopation** you ask for, hats with
+accents, ghost notes around the snare (**Ghosts**), and over a 2 to 4 bar
+Act an answer bar and a turnaround fill into the top (**Fills**). It only
+writes to the kit's own lanes and leaves lanes it does not know alone.
+**Thin** strips the weakest hits (never the downbeat) and **Thicken** adds
+hits where each drum suggests. The beat ideas come from The Breakery,
+DOWNBEAT and Clatter.
+
+Right-click **Gen** (or press **Tools** in the panel) for the transforms
+below.
+
 ### Note entry helpers
 
-Available from the Act editor's toolbar:
+Available from the rail's Gen button (right-click, or Tools in the panel):
 
 - **Euclidean** — distribute N notes evenly across M steps.
 - **Randomise-within-scale** — fill empty cells with random in-scale notes.
@@ -172,8 +205,8 @@ Available from the Act editor's toolbar:
 
 ### Keep or revert a variation
 
-Mutate, Evolve, Humanize and Randomise (in the rail's GEN menu) open a small
-bar over the grid. **Again** rolls another variation from the one showing,
+The generator's Dice and Next, and Mutate, Evolve, Humanize and Randomise
+(in the Tools menu), open a small bar over the grid. **Again** rolls another variation from the one showing,
 the arrows step back and forth through the versions made so far, **Keep**
 closes the bar on the current one and **Revert** goes back to the pattern
 as it was before the first variation. Any other edit to the Act ends the

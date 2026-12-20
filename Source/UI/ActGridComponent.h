@@ -47,6 +47,9 @@ public:
     int  getBaseOctave() const { return baseOctave; }
     void shiftOctave (int delta);
     void shiftRows (int delta);
+    // Pitched modes: scroll so the Act's notes are in view (centred when they
+    // fit). Used after the generator writes a line that may sit off-screen.
+    void scrollToShowNotes();
     void setBaseOctave (int newBase);
 
     void setCurrentActIndex (int idx);
