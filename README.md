@@ -316,10 +316,13 @@ record the result into your DAW. Settings > Controllers turns each one on
 or off and shows whether it is connected. Devices are picked up when you
 plug them in; there is nothing to configure in your DAW.
 
-### Launchpad (Pro MK3, X, Mini MK3)
+### Launchpad
 
-The Launchpad goes into programmer mode while Grid Theory has it and back
-to its normal mode when you close the plugin. A dashed box on the grid
+Works with every grid Launchpad: Pro MK3, X, Mini MK3, the original
+Launchpad Pro (2015), MK2, and the original Launchpad, Launchpad S and
+Launchpad Mini (MK1 / MK2). The Launchpad goes into programmer mode (or its
+plain grid layout on the older models) while Grid Theory has it, and back
+when you close the plugin. A dashed box on the grid
 shows which steps and rows the pads are showing.
 
 Three views:
@@ -342,14 +345,24 @@ Right column, top to bottom: REC, UNDO (Shift: redo), CLEAR (hold + pad:
 clear that step; Shift: clear the Act), DUPLICATE (Shift: halve), LENGTH,
 FOLLOW, FILL (hold), MUTE.
 
-| | Launchpad X / Mini MK3 | Launchpad Pro MK3 |
-|---|---|---|
-| Arrows | top row: Up, Down, Left, Right | Left / Right on top, Up / Down in the left column |
-| ACTS view | Session | Session |
-| STEP view | Note (X) / Drums (Mini) | Sequencer |
-| KEYS view | Custom (X) / Keys (Mini) | Note |
-| Shift | Capture MIDI (X) / User (Mini) | Shift |
-| Extras | | Clear, Duplicate, Fixed Length (= LENGTH), Record; track buttons pick Acts A-H (Shift: I-P) |
+The other buttons, per model (button names as printed on the hardware):
+
+| | X / Mini MK3 / MK2 / S / Mini / original | Pro MK3 | Pro (2015) |
+|---|---|---|---|
+| Arrows | top row: Up, Down, Left, Right | Left / Right on top, Up / Down in the left column | top row: Up, Down, Left, Right |
+| ACTS view | Session | Session | Session |
+| STEP view | Note (X), Drums (Mini MK3), User 1 (MK2, S) | Sequencer | Device |
+| KEYS view | Custom (X), Keys (Mini MK3), User 2 (MK2, S) | Note | Note |
+| Shift | Capture MIDI (X), User (Mini MK3), Mixer (MK2, S) | Shift | Shift |
+| Extras | | Clear, Duplicate, Fixed Length (= LENGTH), Record and Record Arm (= REC), Mute; the Track Select row picks Acts A-H (Shift: I-P) | Undo, Delete (= CLEAR), Duplicate, Record and Record Arm (= REC), Mute |
+
+The Mini MK1 / MK2 print 1-8 on the top row instead of names; the order is
+the same. The MK2, S, Mini and original Launchpad pads send no velocity,
+so notes you place from them go in at velocity 100. The S, Mini and
+original Launchpad can only show red, amber and green, so colours are
+approximated. On the 2015 Pro, Grid Theory uses its Standalone port; if
+detection ever picks the wrong one, choose the port in Settings >
+Controllers > Launchpad device.
 
 Grid Theory talks to the Launchpad's own MIDI port. Your DAW sees that
 port too, so stop it recording from it or every pad press also reaches the

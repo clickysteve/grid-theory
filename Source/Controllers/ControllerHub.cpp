@@ -185,11 +185,22 @@ void ControllerHub::housekeeping()
         }
         if (lpOut == nullptr)
         {
-            for (const auto& d : outs)
+            if (r.launchpadChoice.isNotEmpty())
             {
-                if (r.launchpadChoice.isNotEmpty() && d.identifier != r.launchpadChoice) continue;
-                openLaunchpad (d, launchpad::modelForPortName (d.name));
-                break;
+                for (const auto& d : outs)
+                    if (d.identifier == r.launchpadChoice) { openLaunchpad (d, launchpad::modelForPortName (d.name)); break; }
+            }
+            else if (! outs.isEmpty())
+            {
+                // Auto: the first model found, on that model's preferred port
+                // (the 2015 Pro has three ports and only one takes Programmer layout).
+                const auto model = launchpad::modelForPortName (outs[0].name);
+                juce::Array<juce::MidiDeviceInfo> same;
+                juce::StringArray names;
+                for (const auto& d : outs)
+                    if (launchpad::modelForPortName (d.name) == model) { same.add (d); names.add (d.name); }
+                const int idx = launchpad::preferredPortIndex (model, names);
+                if (idx >= 0) openLaunchpad (same[idx], model);
             }
         }
     }
@@ -220,22 +231,30 @@ void ControllerHub::openLaunchpad (const juce::MidiDeviceInfo& outInfo, launchpa
     if (out == nullptr) return;
 
     // The input port has the same name as the output on macOS; elsewhere
-    // fall back to any input port of the same model.
+    // fall back to that model's preferred input port.
     juce::MidiDeviceInfo inInfo;
-    for (const auto& d : juce::MidiInput::getAvailableDevices())
+    const auto ins = juce::MidiInput::getAvailableDevices();
+    for (const auto& d : ins)
         if (d.name == outInfo.name) { inInfo = d; break; }
     if (inInfo.identifier.isEmpty())
-        for (const auto& d : juce::MidiInput::getAvailableDevices())
-            if (launchpad::modelForPortName (d.name) == model) { inInfo = d; break; }
+    {
+        juce::Array<juce::MidiDeviceInfo> same;
+        juce::StringArray names;
+        for (const auto& d : ins)
+            if (launchpad::modelForPortName (d.name) == model) { same.add (d); names.add (d.name); }
+        if (const int idx = launchpad::preferredPortIndex (model, names); idx >= 0) inInfo = same[idx];
+    }
 
     lpOut   = std::move (out);
     lpName  = outInfo.name;
     lpModel = model;
+    lpModelAtomic.store (model);
     surface.setModel (model);
     keysSounding.fill (-1);
     padFifo.reset();
 
-    sendSysex (launchpad::programmerModeSysex (model, true));
+    for (const auto& msg : launchpad::openMessages (model))
+        sendRaw (msg);
     forceFullFrame = true;
 
     if (inInfo.identifier.isNotEmpty())
@@ -264,11 +283,14 @@ void ControllerHub::closeLaunchpad()
 
     if (lpOut != nullptr)
     {
-        // Back to the device's own Live mode, which redraws its own LEDs.
-        sendSysex (launchpad::programmerModeSysex (lpModel, false));
+        // Hand the device back (MK3: Live mode, which redraws its own LEDs;
+        // older models: LEDs off and their default layout).
+        for (const auto& msg : launchpad::closeMessages (lpModel))
+            sendRaw (msg);
         lpOut.reset();
     }
     lpModel = launchpad::Model::None;
+    lpModelAtomic.store (launchpad::Model::None);
     lpName.clear();
     sentFrame = {};
     lastWindow = {};
@@ -288,11 +310,13 @@ void ControllerHub::closeLinn()
     linnName.clear();
 }
 
-void ControllerHub::sendSysex (const std::vector<uint8_t>& bytes)
+void ControllerHub::sendRaw (const std::vector<uint8_t>& bytes)
 {
-    // JUCE wraps the payload in F0 .. F7 itself.
     if (lpOut == nullptr || bytes.size() < 3) return;
-    lpOut->sendMessageNow (juce::MidiMessage::createSysExMessage (bytes.data() + 1, (int) bytes.size() - 2));
+    if (bytes.front() == 0xF0)   // JUCE wraps the payload in F0 .. F7 itself
+        lpOut->sendMessageNow (juce::MidiMessage::createSysExMessage (bytes.data() + 1, (int) bytes.size() - 2));
+    else
+        lpOut->sendMessageNow (juce::MidiMessage (bytes[0], bytes[1], bytes[2]));
 }
 
 // ---------------------------------------------------------------------------
@@ -305,8 +329,19 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput*, const juce::Mid
     bool down = false;
     float vel = 0.0f;
     const bool isNote = m.isNoteOnOrOff();
-    if (isNote)                { id = m.getNoteNumber(); down = m.isNoteOn(); vel = m.getFloatVelocity(); }
-    else if (m.isController()) { id = m.getControllerNumber(); down = m.getControllerValue() > 0; vel = 1.0f; }
+    const auto model  = lpModelAtomic.load();
+    if (isNote)
+    {
+        id   = launchpad::idFromWire (model, false, m.getNoteNumber());
+        down = m.isNoteOn();
+        vel  = launchpad::padsSendVelocity (model) ? m.getFloatVelocity() : launchpad::kFixedPadVelocity;
+    }
+    else if (m.isController())
+    {
+        id   = launchpad::idFromWire (model, true, m.getControllerNumber());
+        down = m.getControllerValue() > 0;
+        vel  = 1.0f;
+    }
     else return;   // aftertouch, sysex replies, clock
     if (id < 0 || id >= launchpad::kNumIds) return;
 
@@ -418,8 +453,8 @@ void ControllerHub::updateLaunchpad()
         keysChannel.store (juce::jlimit (1, 16, proj.acts[(size_t) ctx.focusAct].midiChannel));
         keysActive.store (keys);
     }
-    for (const auto& msg : launchpad::ledUpdateSysex (lpModel, sentFrame, frame, forceFullFrame))
-        sendSysex (msg);
+    for (const auto& msg : launchpad::ledUpdateMessages (lpModel, sentFrame, frame, forceFullFrame))
+        sendRaw (msg);
     sentFrame = frame;
     forceFullFrame = false;
 }

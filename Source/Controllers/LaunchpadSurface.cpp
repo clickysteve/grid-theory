@@ -534,8 +534,9 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
     {
         if (const int id = idForButton (model, b); id >= 0)
             f[(size_t) id] = pressed[(size_t) id] ? mix (col, kWhite, 0.5f) : col;
-        if (const int id2 = secondaryIdForButton (model, b); id2 >= 0)
-            f[(size_t) id2] = col;
+        for (const auto& e : buttonTable (model))   // labelled duplicates (Pro: Record + Record Arm)
+            if (e.button == b && e.id != idForButton (model, b))
+                f[(size_t) e.id] = pressed[(size_t) e.id] ? mix (col, kWhite, 0.5f) : col;
     };
 
     const bool canScroll = view != View::Acts;
@@ -559,12 +560,12 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
     light (Button::Fill,   ctx.fill ? Rgb { 127, 110, 0 } : Rgb { 22, 18, 0 });
     light (Button::Mute,   ctx.muted ? Rgb { 127, 0, 40 } : Rgb { 14, 0, 4 });
 
-    if (model == Model::ProMk3)
+    if (model == Model::ProMk3)   // Track Select row (CC 101..108): Acts A-H, or I-P while Shift is held
         for (int i = 0; i < 8; ++i)
         {
-            const int act = i;
+            const int act = i + (shiftHeld ? 8 : 0);
             const auto& ai = proj.acts[(size_t) act];
-            f[(size_t) (1 + i)] = act == actIdx ? rgbFromARGB (palette::modeARGB (ai.mode))
+            f[(size_t) (101 + i)] = act == actIdx ? rgbFromARGB (palette::modeARGB (ai.mode))
                                                 : dim (rgbFromARGB (palette::modeARGB (ai.mode)), actHasNotes (ai) ? 0.25f : 0.05f);
         }
 

@@ -83,7 +83,7 @@ private:
     void apply (const gridtheory::launchpad::Command&);
     void updateLaunchpad();
     void updateLinn();
-    void sendSysex (const std::vector<uint8_t>& bytes);
+    void sendRaw (const std::vector<uint8_t>& bytes);   // SysEx (F0..F7) or a 3-byte message
 
     GridTheoryProcessor& processor;
 
@@ -92,6 +92,7 @@ private:
     std::unique_ptr<juce::MidiOutput> lpOut;
     juce::String lpName;
     gridtheory::launchpad::Model  lpModel = gridtheory::launchpad::Model::None;
+    std::atomic<gridtheory::launchpad::Model> lpModelAtomic { gridtheory::launchpad::Model::None };   // read on the MIDI thread
     gridtheory::launchpad::Surface surface;
     gridtheory::launchpad::Frame   sentFrame {};
     bool forceFullFrame = true;

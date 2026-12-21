@@ -430,7 +430,7 @@ namespace
             help.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xFF2A2A2A));
             help.setColour (juce::TextEditor::textColourId, juce::Colour (0xFFB8B8B8));
             help.setText (
-                "LAUNCHPAD (Pro MK3, X, Mini MK3)\n"
+                "LAUNCHPAD (Pro MK3, X, Mini MK3, Pro 2015, MK2, S, Mini, original)\n"
                 "STEP: 8 steps x 8 rows of the current Act. Tap = add (pad\n"
                 "velocity), tap a note = remove, hold a note + tap further\n"
                 "right on its row = length. Arrows page / scroll; Shift +\n"
@@ -446,12 +446,20 @@ namespace
                 "CLEAR (hold + pad: clear step; Shift: clear Act),\n"
                 "DUPLICATE (Shift: halve), LENGTH (hold + pad), FOLLOW,\n"
                 "FILL (hold), MUTE.\n"
-                "X / Mini top row: Up Down Left Right, Session = ACTS,\n"
-                "Note|Drums = STEP, Custom|Keys = KEYS, Capture|User = Shift.\n"
-                "Pro: Shift, Left/Right (top), Up/Down (left column),\n"
+                "Top row on X / Mini MK3 / MK2 / S / Mini / original: the\n"
+                "4 arrows, then ACTS, STEP, KEYS, Shift (X: Session, Note,\n"
+                "Custom, Capture MIDI; MK2 / S: session, user 1, user 2,\n"
+                "mixer).\n"
+                "Pro MK3: Shift, Left/Right (top), Up/Down (left column),\n"
                 "Session = ACTS, Note = KEYS, Sequencer = STEP, Clear,\n"
-                "Duplicate, Fixed Length = LENGTH, Record; the track buttons\n"
-                "pick Acts A-H (Shift: I-P).\n"
+                "Duplicate, Fixed Length = LENGTH, Record and Record Arm =\n"
+                "REC, Mute; the Track Select row picks Acts A-H (Shift: I-P).\n"
+                "Pro 2015: arrows on top, Session = ACTS, Note = KEYS,\n"
+                "Device = STEP; Shift, Undo, Delete = CLEAR, Duplicate,\n"
+                "Record and Record Arm = REC, Mute.\n"
+                "MK2, S, Mini and the original send no velocity, so their\n"
+                "notes go in at 100. S / Mini / original show red, amber\n"
+                "and green only.\n"
                 "\n"
                 "Grid Theory drives the Launchpad's MIDI port directly. If\n"
                 "your DAW also listens to that port, stop it doing so (in\n"
@@ -479,7 +487,8 @@ namespace
                               [this] { ControllerHub::setLaunchpadChoice ({}); refresh(); });
                 menu.addSeparator();
                 for (const auto& d : ControllerHub::findLaunchpadOutputs())
-                    menu.addItem (d.name, true, d.identifier == cur,
+                    menu.addItem (d.name + "  (" + gridtheory::launchpad::modelName (gridtheory::launchpad::modelForPortName (d.name)) + ")",
+                                  true, d.identifier == cur,
                                   [this, id = d.identifier] { ControllerHub::setLaunchpadChoice (id); refresh(); });
                 menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&lpDeviceRow));
             };

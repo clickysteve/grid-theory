@@ -466,10 +466,39 @@ colours moved to `Source/Palette.h` so grid and pads match.
 note lights per pitch class) on channel 1, diffed, accent = root or the
 chord track's chord while playing. Off by default (overwrites the user's
 LinnStrument note-light preset).
-Untested on real hardware at the time of writing. The Pro MK3 button
-numbers outside the grid came from memory, not the manual: if a Pro button
-does the wrong thing, fix `buttonForId` in LaunchpadProtocol.h.
-**Next:** plug in the Launchpad in Logic; untick it in Settings > MIDI >
+Untested on real hardware at the time of writing.
+Older Launchpads + Pro MK3 map fix (2026-12-21, v0.10.0): **RULE: every
+controller byte and button label comes from the vendor's manual, never
+from memory.** The v0.9.0 Pro MK3 map was written from memory and had its
+two bottom rows swapped (Track Select is CC 101..108, the row touching the
+grid; Record Arm..Stop Clip is CC 1..8 below it), so Track Select 1 toggled
+Rec and Record Arm picked Act A. Fixed by pairing each user guide's hardware
+photo with the programmer's reference layout figure; the per-model sources
+are listed in the LaunchpadProtocol.h header and button-map comment.
+**NEW MODELS**: `Model::ProMk1` (2015 Pro: header 02 10, Programmer layout
+2C 03, RGB 0B groups 0..63 x78, side LED 99, Standalone port preferred via
+`preferredPortIndex`), `Model::Mk2` (header 02 18, Session layout 22 00,
+grid/right column are notes 11..89, top row CC 104..111, RGB 0B x80),
+`Model::Legacy` (original Launchpad, S, Mini MK1/MK2: no SysEx; reset
+B0 00 00, X-Y layout B0 00 01, note = 16*row + col with row 0 at the top,
+colour byte 16*green + red + 12). Internal ids stay the MK3 programmer
+numbering; `idFromWire` / `legacyNoteForId` / the MK2 104..111 offset
+translate at the edge. `openMessages` / `closeMessages` /
+`ledUpdateMessages` return raw messages (SysEx or 3-byte), sent by
+`ControllerHub::sendRaw`. `buttonTable(model)` is the single per-model
+button map; every labelled duplicate lights with its function. MK2 and
+Legacy pads always send velocity 127 per their manuals, so the hub
+substitutes `kFixedPadVelocity` (100). Settings device menu labels each
+port with its detected model. Tests use the manuals' worked examples as
+byte vectors (e.g. S: `90 60 0F`, `B0 6A 3C`; MK2 Session select; Pro 2015
+Programmer select, "cursor left = CC 93").
+**PLINKY** (researched, nothing built): its firmware (plinky_public) has no
+host-controlled LED or grid mode; touches always go out as notes on the
+MIDI Out channel plus poly aftertouch and CC 32+string (position) / CC
+40+string (pressure). Incoming notes light the pads where they land and are
+dropped when all 8 strings are busy. So it works today as a sound module
+or as a note source for Rec; a Launchpad-style integration is not possible.
+**Next:** plug in a Launchpad in Logic; untick it in Settings > MIDI >
 Inputs; check programmer mode engages, STEP entry, KEYS + Rec, ACTS copy.
 
 ### LFO architecture notes

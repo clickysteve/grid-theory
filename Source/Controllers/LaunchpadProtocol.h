@@ -1,23 +1,42 @@
 // LaunchpadProtocol.h
 //
-// Novation Launchpad MK3-family wire protocol, from the official programmer's
-// reference manuals (Launchpad Pro [MK3], Launchpad X, Launchpad Mini [MK3]).
-// Pure: bytes in, bytes out, no JUCE MIDI types, so it is unit tested with
-// juce_core alone.
+// Novation Launchpad wire protocol for every grid Launchpad, from the
+// official programmer's reference manuals. Pure: bytes in, bytes out, no
+// JUCE MIDI types, so it is unit tested with juce_core alone.
 //
-// What the three devices share (all quoted from the manuals):
+// Internally every control is addressed by the MK3 "programmer layout"
+// number (grid 11..88 = row*10+col with row 1 at the bottom, right column
+// 19..89, top row 91..98, logo 99, Pro extras 90 / 10..80 / 101..108 /
+// 1..8). Each family translates that to and from its own wire numbers.
+//
+// MK3 family (Launchpad Pro [MK3], X, Mini [MK3]; 2019-2020 references):
 //   - SysEx header F0 00 20 29 02 <product>, product 0E Pro MK3, 0C X, 0D Mini.
 //   - Programmer / Live switch: header 0E <mode> F7, mode 1 programmer, 0 live.
-//   - LED lighting: header 03 then repeated colour specs; type 3 is RGB with
-//     three bytes 0..127. Pro takes up to 106 specs per message, X/Mini 81.
-//   - Programmer layout: grid pads are NOTES 11..88 (row*10 + col, both
-//     1-based, row 1 at the bottom); the top row is CC 91..98, the right
-//     column CC 89, 79 .. 19 (top to bottom), the logo LED 99.
-//   - Pads send Note On, with velocity 0 for release. Buttons send CC 127/0.
-//   - The surface is driven on the "MIDI" port (LPProMK3 MIDI, LPX MIDI,
-//     LPMiniMK3 MIDI), NOT the "DAW" port a DAW's own script uses.
-// Pro MK3 only: CC 90 (top-left corner), the left column CC 80 .. 10 and two
-// bottom rows CC 101..108 and CC 1..8.
+//   - LEDs: header 03 then colour specs; type 3 = RGB, three bytes 0..127.
+//     Pro takes up to 106 specs per message, X/Mini 81.
+//   - Grid pads are notes 11..88, every button is a CC with its own number.
+//   - Driven on the "MIDI" port (LPProMK3 MIDI, LPX MIDI, LPMiniMK3 MIDI),
+//     NOT the "DAW" port a DAW's own script uses.
+// Launchpad Pro, original 2015 model (Programmer's Reference Guide 1.01):
+//   - Header F0 00 20 29 02 10. Select Programmer layout: 2C 03 (00 = Note).
+//   - Programmer layout numbers match the MK3 Pro's, minus CC 90 and the
+//     101..108 row (one bottom row, CC 1..8); side LED 99.
+//   - RGB LEDs: 0B <LED> <R> <G> <B>, each 0..63, up to 78 groups/message.
+//   - Three USB port pairs; the SECOND pair (shown by Live as "Launchpad
+//     Pro (Standalone Port)") is the one the Programmer layout uses.
+// Launchpad MK2 (Programmer's Reference Manual 1.03):
+//   - Header F0 00 20 29 02 18. Session layout: 22 00. Clear all: 0E 00.
+//   - Session layout: grid notes 11..88, right-column round buttons notes
+//     19..89, top row CC 104..111 (left to right). Pads send velocity 127.
+//   - RGB LEDs: 0B <LED> <R> <G> <B>, each 0..63, up to 80 groups/message;
+//     LED index = Session layout numbers, top row 104..111.
+// Launchpad / Launchpad S / Launchpad Mini MK1-MK2 (Launchpad and Launchpad
+// S Programmer's Reference Manuals): no SysEx for LEDs.
+//   - Reset B0 00 00, X-Y layout B0 00 01.
+//   - X-Y layout: note = 16*row + col, row 0 at the TOP, col 8 = the round
+//     right-hand button; top row CC 104..111. Pads send velocity 127 / 0.
+//   - LED colour = note-on velocity (CC value for the top row):
+//     16*green + red + 12, red and green 0..3 (bits 2-3 = "copy" flags).
 
 #pragma once
 
@@ -29,7 +48,9 @@
 namespace gridtheory::launchpad
 {
 
-enum class Model { None, ProMk3, X, MiniMk3 };
+enum class Model { None, ProMk3, X, MiniMk3, ProMk1, Mk2, Legacy };
+
+inline bool isMk3Family (Model m) { return m == Model::ProMk3 || m == Model::X || m == Model::MiniMk3; }
 
 inline uint8_t productByte (Model m)
 {
@@ -38,6 +59,9 @@ inline uint8_t productByte (Model m)
         case Model::ProMk3:  return 0x0E;
         case Model::X:       return 0x0C;
         case Model::MiniMk3: return 0x0D;
+        case Model::ProMk1:  return 0x10;
+        case Model::Mk2:     return 0x18;
+        case Model::Legacy:
         case Model::None:    break;
     }
     return 0x00;
@@ -50,27 +74,73 @@ inline const char* modelName (Model m)
         case Model::ProMk3:  return "Launchpad Pro MK3";
         case Model::X:       return "Launchpad X";
         case Model::MiniMk3: return "Launchpad Mini MK3";
+        case Model::ProMk1:  return "Launchpad Pro (2015)";
+        case Model::Mk2:     return "Launchpad MK2";
+        case Model::Legacy:  return "Launchpad / S / Mini";
         case Model::None:    break;
     }
     return "none";
 }
 
-inline int maxSpecsPerMessage (Model m) { return m == Model::ProMk3 ? 106 : 81; }
+inline int maxSpecsPerMessage (Model m)
+{
+    switch (m)
+    {
+        case Model::ProMk3:  return 106;
+        case Model::X:
+        case Model::MiniMk3: return 81;
+        case Model::ProMk1:  return 78;
+        case Model::Mk2:     return 80;
+        case Model::Legacy:
+        case Model::None:    break;
+    }
+    return 0;
+}
 
-// Port-name detection. macOS names the ports "LPProMK3 MIDI", "LPX MIDI",
-// "LPMiniMK3 MIDI"; Windows wraps them ("MIDIIN2 (LPProMK3 MIDI)"), so this
-// is a case-insensitive substring test. The DAW and DIN ports are rejected:
-// the DAW port belongs to the host's own Launchpad support, and lighting the
-// surface in programmer mode only works on the MIDI port.
+// The MK2 and the Launchpad / S / Mini manuals state that pads always send
+// velocity 127, so a press carries no dynamics; notes placed from them use a
+// fixed velocity instead. Everything else passes its velocity through.
+inline bool padsSendVelocity (Model m) { return m != Model::Mk2 && m != Model::Legacy; }
+constexpr float kFixedPadVelocity = 100.0f / 127.0f;
+
+// Port-name detection (case-insensitive substrings; Windows wraps names as
+// "MIDIIN2 (LPProMK3 MIDI)", Linux prefixes the client name).
+//   MK3: "LPProMK3 MIDI", "LPX MIDI", "LPMiniMK3 MIDI"; the DAW and DIN ports
+//        are rejected (the DAW port belongs to the host's own script).
+//   Pro (2015): any "Launchpad Pro" port; the hub then prefers the
+//        Standalone one (see preferredPortIndex).
+//   MK2: "Launchpad MK2" (Live's preferences show it under that name).
+//   Anything else called "Launchpad" (Launchpad, Launchpad S, Launchpad
+//   Mini MK1/MK2) speaks the original protocol, so they need no telling apart.
 inline Model modelForPortName (const juce::String& name)
 {
     const auto n = name.toLowerCase();
-    if (n.contains ("daw") || n.contains ("din")) return Model::None;
-    if (! n.contains ("midi")) return Model::None;
-    if (n.contains ("lppromk3"))  return Model::ProMk3;
-    if (n.contains ("lpminimk3")) return Model::MiniMk3;
-    if (n.contains ("lpx"))       return Model::X;
-    return Model::None;
+    const bool mk3 = n.contains ("lppromk3") || n.contains ("lpminimk3") || n.contains ("lpx")
+                  || n.contains ("pro mk3") || n.contains ("mini mk3") || n.contains ("launchpad x");
+    if (mk3)
+    {
+        if (n.contains ("daw") || n.contains ("din") || ! n.contains ("midi")) return Model::None;
+        if (n.contains ("lppromk3") || n.contains ("pro mk3"))   return Model::ProMk3;
+        if (n.contains ("lpminimk3") || n.contains ("mini mk3")) return Model::MiniMk3;
+        return Model::X;
+    }
+    if (! n.contains ("launchpad")) return Model::None;
+    if (n.contains ("launchpad pro") || n.contains ("launchpad_pro")) return Model::ProMk1;
+    if (n.contains ("mk2") && ! n.contains ("mini"))                  return Model::Mk2;
+    return Model::Legacy;
+}
+
+// Which of several ports with the same model to drive. The 2015 Pro exposes
+// three pairs (Live, Standalone, MIDI jack) and its Programmer layout lives
+// on the second: take the one named Standalone, else the second listed.
+// Every other model: the first.
+inline int preferredPortIndex (Model m, const juce::StringArray& namesOfThatModel)
+{
+    if (namesOfThatModel.isEmpty()) return -1;
+    if (m != Model::ProMk1) return 0;
+    for (int i = 0; i < namesOfThatModel.size(); ++i)
+        if (namesOfThatModel[i].containsIgnoreCase ("standalone")) return i;
+    return namesOfThatModel.size() >= 2 ? 1 : 0;
 }
 
 // ---- Surface geometry ------------------------------------------------------
@@ -87,30 +157,49 @@ constexpr int kLogoId = 99;
 constexpr int kNumIds = 110;   // ids 0..109 cover every LED on every model
 
 // ---- Button map ------------------------------------------------------------
-// Every function lives on the top row or the right column, which all three
-// models have, so the same muscle memory works on each. The Pro gets its
-// labelled buttons mapped to the matching function as well (Shift, arrows,
-// Clear, Duplicate, Fixed Length, Record, and the track-select row for Acts).
+// Every function lives on the top row or the right column, which every model
+// has, so the same muscle memory works on each. Models with extra labelled
+// buttons get those mapped to the matching function as well.
 //
-// X / Mini top row is Up Down Left Right then Session, Note|Drums,
-// Custom|Keys, Capture MIDI|User. Pro top row is Shift(90), Left(91),
-// Right(92), Session(93), Note(94), Chord(95), Custom(96), Sequencer(97),
-// Projects(98); its left column is Up(80), Down(70), Clear(60),
-// Duplicate(50), Quantise(40), Fixed Length(30), Play(20), Record(10).
-// The Pro labels are from the hardware, not the manual (which only gives
-// numbers): if a button does the wrong thing on a Pro, this table is the
-// one place to fix it.
+// Labels come from pairing each user guide's hardware photo with the
+// programmer's reference layout figure (ids below are internal numbers; the
+// MK2 / Launchpad / S / Mini top row is CC 104..111 on the wire):
+//   X:            Up Down Left Right Session Note Custom CaptureMIDI
+//                 (X programmer's ref p10, X user guide v2 p8)
+//   Mini MK3:     Up Down Left Right Session Drums Keys User
+//                 (Mini [MK3] programmer's ref p10, user guide p9)
+//   MK2:          Up Down Left Right Session User1 User2 Mixer
+//                 (MK2 programmer's ref fig 6, MK2 Ableton guide photo)
+//   Launchpad/S:  up down left right session user1 user2 mixer
+//                 (Launchpad ref: "leftmost (cursor up/learn) is 104";
+//                 S getting started guide photo). Mini MK1/MK2 print 1-8.
+//   Pro MK3 top:  Shift(90) Left(91) Right(92) Session(93) Note(94)
+//                 Chord(95) Custom(96) Sequencer(97) Projects(98)
+//   Pro MK3 left: Up(80) Down(70) Clear(60) Duplicate(50) Quantise(40)
+//                 Fixed Length(30) Play(20) Record(10)
+//   Pro MK3 bottom: Track Select 1-8 = CC 101..108 (the row touching the
+//                 grid); below it Record Arm(1) Mute(2) Solo(3) Volume(4)
+//                 Pan(5) Sends(6) Device(7) Stop Clip(8)
+//                 (LPP3 programmer's ref p19, Launchpad Pro [MK3] guide p11)
+//   Pro 2015 top: Up(91) Down(92) Left(93) Right(94) Session(95) Note(96)
+//                 Device(97) User(98)
+//   Pro 2015 left: Shift(80) Click(70) Undo(60) Delete(50) Quantise(40)
+//                 Duplicate(30) Double(20) Record(10)
+//   Pro 2015 bottom: Record Arm(1) Track Select(2) Mute(3) Solo(4)
+//                 Volume(5) Pan(6) Sends(7) Stop Clip(8)
+//                 (Launchpad Pro ref 1.01 fig 14 + "cursor left is CC 93",
+//                 Launchpad Pro user guide p2 diagram)
 enum class Button
 {
     None, Up, Down, Left, Right,
     ViewActs, ViewStep, ViewKeys, Shift,
     Rec, Undo, Clear, Duplicate, Length, Follow, Fill, Mute,
-    ActSelect   // Pro bottom row 1..8: arg = column
+    ActSelect   // Pro MK3 Track Select row (CC 101..108): arg = column
 };
 
 struct ButtonHit { Button button = Button::None; int arg = 0; };
 
-// The right column, top to bottom (CC 89 .. 19), on every model.
+// The right column, top to bottom (ids 89 .. 19), on every model.
 inline Button rightColumnButton (int rowFromTop)
 {
     static const Button col[8] = { Button::Rec, Button::Undo, Button::Clear, Button::Duplicate,
@@ -118,49 +207,72 @@ inline Button rightColumnButton (int rowFromTop)
     return (rowFromTop >= 0 && rowFromTop < 8) ? col[rowFromTop] : Button::None;
 }
 
+struct ButtonEntry { int id; Button button; };
+
+// Per-model labelled buttons outside the right column. The first entry for a
+// function is where its LED lives when the function is not on the right
+// column; later entries are labelled duplicates that light with it.
+inline const std::vector<ButtonEntry>& buttonTable (Model m)
+{
+    // X, Mini MK3, MK2 and Launchpad / S / Mini share one top-row order.
+    static const std::vector<ButtonEntry> plainTop {
+        { 91, Button::Up }, { 92, Button::Down }, { 93, Button::Left }, { 94, Button::Right },
+        { 95, Button::ViewActs },   // Session / session
+        { 96, Button::ViewStep },   // Note (X) / Drums (Mini) / User 1 (MK2, S)
+        { 97, Button::ViewKeys },   // Custom (X) / Keys (Mini) / User 2 (MK2, S)
+        { 98, Button::Shift } };    // Capture MIDI (X) / User (Mini) / Mixer (MK2, S)
+    static const std::vector<ButtonEntry> proMk3 {
+        { 90, Button::Shift }, { 91, Button::Left }, { 92, Button::Right },
+        { 93, Button::ViewActs },   // Session
+        { 94, Button::ViewKeys },   // Note
+        { 97, Button::ViewStep },   // Sequencer
+        { 80, Button::Up }, { 70, Button::Down },
+        { 60, Button::Clear }, { 50, Button::Duplicate }, { 30, Button::Length },   // Fixed Length
+        { 10, Button::Rec },        // Record
+        { 1,  Button::Rec },        // Record Arm
+        { 2,  Button::Mute } };     // Mute
+    static const std::vector<ButtonEntry> proMk1 {
+        { 91, Button::Up }, { 92, Button::Down }, { 93, Button::Left }, { 94, Button::Right },
+        { 95, Button::ViewActs },   // Session
+        { 96, Button::ViewKeys },   // Note
+        { 97, Button::ViewStep },   // Device
+        { 80, Button::Shift }, { 60, Button::Undo },
+        { 50, Button::Clear },      // Delete
+        { 30, Button::Duplicate },
+        { 10, Button::Rec },        // Record
+        { 1,  Button::Rec },        // Record Arm
+        { 3,  Button::Mute } };     // Mute
+    static const std::vector<ButtonEntry> none;
+    switch (m)
+    {
+        case Model::ProMk3:  return proMk3;
+        case Model::ProMk1:  return proMk1;
+        case Model::X:
+        case Model::MiniMk3:
+        case Model::Mk2:
+        case Model::Legacy:  return plainTop;
+        case Model::None:    break;
+    }
+    return none;
+}
+
 inline ButtonHit buttonForId (Model m, int id)
 {
     // Right column: same on every model.
     if (id % 10 == 9 && id / 10 >= 1 && id / 10 <= 8)
         return { rightColumnButton (8 - id / 10), 0 };
-
-    if (m == Model::ProMk3)
-    {
-        switch (id)
-        {
-            case 90: return { Button::Shift, 0 };
-            case 91: return { Button::Left, 0 };
-            case 92: return { Button::Right, 0 };
-            case 93: return { Button::ViewActs, 0 };   // Session
-            case 94: return { Button::ViewKeys, 0 };   // Note
-            case 97: return { Button::ViewStep, 0 };   // Sequencer
-            case 80: return { Button::Up, 0 };
-            case 70: return { Button::Down, 0 };
-            case 60: return { Button::Clear, 0 };
-            case 50: return { Button::Duplicate, 0 };
-            case 30: return { Button::Length, 0 };     // Fixed Length
-            case 10: return { Button::Rec, 0 };        // Record
-            case 101: return { Button::Rec, 0 };       // Record Arm
-            case 102: return { Button::Mute, 0 };      // Mute
-            default: break;
-        }
-        if (id >= 1 && id <= 8) return { Button::ActSelect, id - 1 };
-        return {};
-    }
-
-    switch (id)
-    {
-        case 91: return { Button::Up, 0 };
-        case 92: return { Button::Down, 0 };
-        case 93: return { Button::Left, 0 };
-        case 94: return { Button::Right, 0 };
-        case 95: return { Button::ViewActs, 0 };   // Session
-        case 96: return { Button::ViewStep, 0 };   // Note (X) / Drums (Mini)
-        case 97: return { Button::ViewKeys, 0 };   // Custom (X) / Keys (Mini)
-        case 98: return { Button::Shift, 0 };      // Capture MIDI (X) / User (Mini)
-        default: break;
-    }
+    for (const auto& e : buttonTable (m))
+        if (e.id == id) return { e.button, 0 };
+    if (m == Model::ProMk3 && id >= 101 && id <= 108)
+        return { Button::ActSelect, id - 101 };   // Track Select
     return {};
+}
+
+inline bool isRightColumnFunction (Button b)
+{
+    for (int r = 0; r < 8; ++r)
+        if (rightColumnButton (r) == b) return true;
+    return false;
 }
 
 // Where each function's LED is, for lighting button state. -1 = not on this model.
@@ -168,26 +280,17 @@ inline int idForButton (Model m, Button b)
 {
     for (int r = 0; r < 8; ++r)
         if (rightColumnButton (r) == b) return rightColumnId (7 - r);   // Rec..Mute live on the right column
-    struct Pair { Button b; int id; };
-    static const Pair pro[] = { { Button::Shift, 90 }, { Button::Left, 91 }, { Button::Right, 92 },
-                                { Button::ViewActs, 93 }, { Button::ViewKeys, 94 }, { Button::ViewStep, 97 },
-                                { Button::Up, 80 }, { Button::Down, 70 } };
-    static const Pair xMini[] = { { Button::Up, 91 }, { Button::Down, 92 }, { Button::Left, 93 },
-                                  { Button::Right, 94 }, { Button::ViewActs, 95 }, { Button::ViewStep, 96 },
-                                  { Button::ViewKeys, 97 }, { Button::Shift, 98 } };
-    if (m == Model::ProMk3) { for (const auto& p : pro)   if (p.b == b) return p.id; }
-    else                    { for (const auto& p : xMini) if (p.b == b) return p.id; }
+    for (const auto& e : buttonTable (m))
+        if (e.button == b) return e.id;
     return -1;
 }
 
-// Pro-only labelled duplicates that should light with their function.
+// A labelled duplicate that should light with its function (first one only).
 inline int secondaryIdForButton (Model m, Button b)
 {
-    if (m != Model::ProMk3) return -1;
-    struct Pair { Button b; int id; };
-    static const Pair dup[] = { { Button::Clear, 60 }, { Button::Duplicate, 50 }, { Button::Length, 30 },
-                                { Button::Rec, 10 }, { Button::Mute, 102 } };
-    for (const auto& p : dup) if (p.b == b) return p.id;
+    const int primary = idForButton (m, b);
+    for (const auto& e : buttonTable (m))
+        if (e.button == b && e.id != primary) return e.id;
     return -1;
 }
 
@@ -263,19 +366,184 @@ inline std::vector<std::vector<uint8_t>> ledUpdateSysex (Model m, const Frame& p
 }
 
 // Which ids physically exist on a model (so a full refresh does not address
-// LEDs a smaller device lacks).
+// LEDs a smaller device lacks, and the renderer blacks out the rest).
 inline bool idExists (Model m, int id)
 {
+    if (m == Model::None) return false;
     if (isGridPad (id)) return true;
     if (id % 10 == 9 && id / 10 >= 1 && id / 10 <= 8) return true;   // right column
-    if (id >= 91 && id <= 99) return true;                            // top row + logo
-    if (m == Model::ProMk3)
+    if (id >= 91 && id <= 98) return true;                            // top row
+    const bool leftColumn = id % 10 == 0 && id / 10 >= 1 && id / 10 <= 8;
+    switch (m)
     {
-        if (id == 90) return true;
-        if (id % 10 == 0 && id / 10 >= 1 && id / 10 <= 8) return true;   // left column
-        if ((id >= 101 && id <= 108) || (id >= 1 && id <= 8)) return true;
+        case Model::X:
+        case Model::MiniMk3: return id == 99;                                        // logo
+        case Model::ProMk3:  return id == 99 || id == 90 || leftColumn
+                                    || (id >= 101 && id <= 108) || (id >= 1 && id <= 8);
+        case Model::ProMk1:  return id == 99 || leftColumn || (id >= 1 && id <= 8);  // 99 = side LED
+        case Model::Mk2:
+        case Model::Legacy:
+        case Model::None:    break;
     }
     return false;
+}
+
+// ---- Wire numbering for the older families ---------------------------------
+
+// Launchpad / S / Mini X-Y layout: row 0 at the TOP, column 8 = round button.
+inline int legacyNoteForId (int id)
+{
+    const int row = id / 10 - 1, col = id % 10 - 1;   // row 0 = bottom here
+    if (row < 0 || row > 7) return -1;
+    if (col >= 0 && col <= 7) return (7 - row) * 16 + col;
+    if (col == 8)             return (7 - row) * 16 + 8;
+    return -1;
+}
+
+// Internal id for an incoming message, or -1 if it is not a surface control.
+inline int idFromWire (Model m, bool isController, int number)
+{
+    if (number < 0 || number > 127) return -1;
+    switch (m)
+    {
+        case Model::Mk2:
+            if (isController) return (number >= 104 && number <= 111) ? 91 + (number - 104) : -1;
+            return (number / 10 >= 1 && number / 10 <= 8 && number % 10 >= 1 && number % 10 <= 9) ? number : -1;
+        case Model::Legacy:
+        {
+            if (isController) return (number >= 104 && number <= 111) ? 91 + (number - 104) : -1;
+            const int row = number / 16, col = number % 16;   // row 0 = top
+            if (row > 7 || col > 8) return -1;
+            return (8 - row) * 10 + (col + 1);
+        }
+        case Model::ProMk3:
+        case Model::X:
+        case Model::MiniMk3:
+        case Model::ProMk1:
+            return number < kNumIds ? number : -1;
+        case Model::None:
+            break;
+    }
+    return -1;
+}
+
+// Launchpad / S colour byte: 16*green + red + 12 (copy flags set, so the
+// write is shown at once in the default single-buffer mode). Blue has no
+// LED, so it is folded half into each of red and green; the quantiser keeps
+// dim tails visible at level 1 while near-black backgrounds stay dark.
+inline uint8_t legacyColourByte (Rgb c)
+{
+    auto level = [] (int v)
+    {
+        if (v < 12) return 0;
+        if (v < 50) return 1;
+        if (v < 95) return 2;
+        return 3;
+    };
+    const int r = level (juce::jmin (127, c.r + c.b / 2));
+    const int g = level (juce::jmin (127, c.g + c.b / 2));
+    return (uint8_t) (16 * g + r + 12);
+}
+
+// Messages that take the device over (and give it back). Each entry is one
+// raw MIDI message: SysEx including F0 .. F7, or a 3-byte short message.
+using RawMessages = std::vector<std::vector<uint8_t>>;
+
+inline RawMessages openMessages (Model m)
+{
+    switch (m)
+    {
+        case Model::ProMk3:
+        case Model::X:
+        case Model::MiniMk3: return { programmerModeSysex (m, true) };
+        case Model::ProMk1:  { auto v = header (m); v.insert (v.end(), { 0x2C, 0x03, 0xF7 }); return { v }; }   // Programmer layout
+        case Model::Mk2:     { auto v = header (m); v.insert (v.end(), { 0x22, 0x00, 0xF7 }); return { v }; }   // Session layout
+        case Model::Legacy:  return { { 0xB0, 0x00, 0x00 }, { 0xB0, 0x00, 0x01 } };                            // reset, X-Y layout
+        case Model::None:    break;
+    }
+    return {};
+}
+
+inline RawMessages closeMessages (Model m)
+{
+    switch (m)
+    {
+        case Model::ProMk3:
+        case Model::X:
+        case Model::MiniMk3: return { programmerModeSysex (m, false) };   // Live mode redraws its own LEDs
+        case Model::ProMk1:
+        {
+            auto clear = header (m);  clear.insert (clear.end(), { 0x0E, 0x00, 0xF7 });   // all LEDs off
+            auto note  = header (m);  note.insert (note.end(),   { 0x2C, 0x00, 0xF7 });   // Note layout
+            return { clear, note };
+        }
+        case Model::Mk2:     { auto v = header (m); v.insert (v.end(), { 0x0E, 0x00, 0xF7 }); return { v }; }   // all LEDs off
+        case Model::Legacy:  return { { 0xB0, 0x00, 0x00 } };                                                  // reset
+        case Model::None:    break;
+    }
+    return {};
+}
+
+// Pro (2015) and MK2 RGB SysEx: 0B then <LED> <R> <G> <B> groups, 0..63.
+inline RawMessages ledUpdateRgb63 (Model m, const Frame& previous, const Frame& next, bool force)
+{
+    RawMessages out;
+    std::vector<uint8_t> cur;
+    int groups = 0;
+    const int maxGroups = maxSpecsPerMessage (m);
+    auto flush = [&]
+    {
+        if (groups == 0) return;
+        cur.push_back (0xF7);
+        out.push_back (std::move (cur));
+        cur.clear();
+        groups = 0;
+    };
+    auto to63 = [] (uint8_t v) { return (uint8_t) juce::jlimit (0, 63, ((int) (v & 0x7F) * 63 + 63) / 127); };
+    for (int id = 0; id < kNumIds; ++id)
+    {
+        if (! idExists (m, id)) continue;
+        if (! force && previous[(size_t) id] == next[(size_t) id]) continue;
+        const int led = (m == Model::Mk2 && id >= 91 && id <= 98) ? 104 + (id - 91) : id;
+        if (groups == 0) { cur = header (m); cur.push_back (0x0B); }
+        const auto& c = next[(size_t) id];
+        cur.insert (cur.end(), { (uint8_t) led, to63 (c.r), to63 (c.g), to63 (c.b) });
+        if (++groups == maxGroups) flush();
+    }
+    flush();
+    return out;
+}
+
+// Launchpad / S / Mini: one note-on (grid, right column) or CC (top row)
+// per changed LED, on channel 1.
+inline RawMessages ledUpdateLegacy (const Frame& previous, const Frame& next, bool force)
+{
+    RawMessages out;
+    for (int id = 0; id < kNumIds; ++id)
+    {
+        if (! idExists (Model::Legacy, id)) continue;
+        const auto byte = legacyColourByte (next[(size_t) id]);
+        if (! force && legacyColourByte (previous[(size_t) id]) == byte) continue;
+        if (id >= 91 && id <= 98) out.push_back ({ 0xB0, (uint8_t) (104 + (id - 91)), byte });
+        else if (const int note = legacyNoteForId (id); note >= 0) out.push_back ({ 0x90, (uint8_t) note, byte });
+    }
+    return out;
+}
+
+// Everything needed to turn `previous` into `next` on the device.
+inline RawMessages ledUpdateMessages (Model m, const Frame& previous, const Frame& next, bool force)
+{
+    switch (m)
+    {
+        case Model::ProMk3:
+        case Model::X:
+        case Model::MiniMk3: return ledUpdateSysex (m, previous, next, force);
+        case Model::ProMk1:
+        case Model::Mk2:     return ledUpdateRgb63 (m, previous, next, force);
+        case Model::Legacy:  return ledUpdateLegacy (previous, next, force);
+        case Model::None:    break;
+    }
+    return {};
 }
 
 } // namespace gridtheory::launchpad

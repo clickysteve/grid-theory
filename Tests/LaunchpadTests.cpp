@@ -124,8 +124,15 @@ int main()
                "right column: REC on top, MUTE at the bottom");
         CHECK (buttonForId (Model::X, 91).button == Button::Up && buttonForId (Model::ProMk3, 80).button == Button::Up,
                "Up arrow per model");
-        CHECK (buttonForId (Model::ProMk3, 3).button == Button::ActSelect && buttonForId (Model::ProMk3, 3).arg == 2,
-               "Pro track-select row picks Acts");
+        CHECK (buttonForId (Model::ProMk3, 103).button == Button::ActSelect && buttonForId (Model::ProMk3, 103).arg == 2,
+               "Pro Track Select row (CC 101..108) picks Acts");
+        CHECK (buttonForId (Model::ProMk3, 1).button == Button::Rec && buttonForId (Model::ProMk3, 2).button == Button::Mute
+                && buttonForId (Model::ProMk3, 3).button == Button::None,
+               "Pro Record Arm (CC 1) = REC, Mute (CC 2) = MUTE, Solo unmapped");
+        CHECK (buttonForId (Model::ProMk3, 93).button == Button::ViewActs && buttonForId (Model::ProMk3, 94).button == Button::ViewKeys
+                && buttonForId (Model::ProMk3, 97).button == Button::ViewStep && buttonForId (Model::ProMk3, 90).button == Button::Shift
+                && buttonForId (Model::ProMk3, 60).button == Button::Clear && buttonForId (Model::ProMk3, 30).button == Button::Length,
+               "Pro: Session / Note / Sequencer / Shift / Clear / Fixed Length per the manual");
         for (auto m : { Model::X, Model::MiniMk3, Model::ProMk3 })
             for (auto b2 : { Button::Up, Button::Down, Button::Left, Button::Right, Button::ViewActs, Button::ViewStep,
                              Button::ViewKeys, Button::Shift, Button::Rec, Button::Undo, Button::Clear,
@@ -382,6 +389,110 @@ int main()
         std::array<bool, 12> g7 {}; g7[7] = g7[11] = g7[2] = g7[5] = true;
         CHECK (lightsFor (Scale::Major, 0, &g7).accent == g7, "chord tones as accent");
         CHECK (isLinnStrumentPort ("LinnStrument MIDI") && ! isLinnStrumentPort ("LPX MIDI"), "LinnStrument port name");
+    }
+
+    // ---- Older models: byte vectors from the manuals' own worked examples ----
+    {
+        // Port names.
+        CHECK (modelForPortName ("Launchpad MK2") == Model::Mk2, "port: Launchpad MK2");
+        CHECK (modelForPortName ("2- Launchpad MK2") == Model::Mk2, "port: MK2 with a device-id prefix");
+        CHECK (modelForPortName ("Launchpad Pro (Standalone Port)") == Model::ProMk1, "port: 2015 Pro");
+        CHECK (modelForPortName ("Launchpad S") == Model::Legacy && modelForPortName ("Launchpad Mini") == Model::Legacy
+                && modelForPortName ("Launchpad") == Model::Legacy && modelForPortName ("Launchpad Mini MK2") == Model::Legacy,
+               "port: Launchpad / S / Mini MK1-2 share the original protocol");
+        CHECK (modelForPortName ("Launchpad Pro MK3 LPProMK3 MIDI") == Model::ProMk3, "port: Linux-style MK3 name");
+        CHECK (modelForPortName ("Launchpad X LPX DAW In") == Model::None, "port: Linux-style DAW port still rejected");
+        CHECK (modelForPortName ("Launchpad Mini MK3 LPMiniMK3 MIDI") == Model::MiniMk3, "port: Linux-style Mini MK3");
+        CHECK (modelForPortName ("Keystep") == Model::None, "port: unrelated device");
+
+        // The 2015 Pro's Programmer layout is on the Standalone pair.
+        CHECK (preferredPortIndex (Model::ProMk1, { "Launchpad Pro (Live Port)", "Launchpad Pro (Standalone Port)",
+                                                    "Launchpad Pro (MIDI Port)" }) == 1, "Pro 2015: Standalone port by name");
+        CHECK (preferredPortIndex (Model::ProMk1, { "Launchpad Pro", "MIDIIN2 (Launchpad Pro)", "MIDIIN3 (Launchpad Pro)" }) == 1,
+               "Pro 2015: second port when none is named Standalone");
+        CHECK (preferredPortIndex (Model::X, { "LPX MIDI" }) == 0, "other models: first port");
+
+        // Launchpad / S (S reference p13): red = 0Fh, green = 3Ch, amber = 3Fh.
+        CHECK (legacyColourByte ({ 127, 0, 0 }) == 0x0F && legacyColourByte ({ 0, 127, 0 }) == 0x3C
+                && legacyColourByte ({ 127, 127, 0 }) == 0x3F && legacyColourByte ({}) == 0x0C,
+               "legacy colours match the manual (off = 0Ch, copy flags set)");
+        CHECK (legacyColourByte ({ 3, 3, 3 }) == 0x0C, "legacy: near-black empty pad stays dark");
+        // "second-from-bottom left grid LED red: 90h 60h 0Fh"
+        CHECK (legacyNoteForId (padId (1, 0)) == 0x60, "legacy X-Y: second row from bottom, left = 60h");
+        CHECK (legacyNoteForId (padId (7, 0)) == 0x00 && legacyNoteForId (rightColumnId (0)) == 0x78
+                && legacyNoteForId (rightColumnId (7)) == 0x08, "legacy X-Y: top-left 00h, round buttons col 8");
+        CHECK (idFromWire (Model::Legacy, false, 0x00) == padId (7, 0) && idFromWire (Model::Legacy, false, 0x78) == 19
+                && idFromWire (Model::Legacy, false, 0x60) == 21, "legacy input decodes X-Y notes");
+        CHECK (idFromWire (Model::Legacy, true, 104) == 91 && buttonForId (Model::Legacy, idFromWire (Model::Legacy, true, 106)).button
+                == Button::Left, "legacy: CC 104 = cursor up (leftmost), CC 106 = cursor left");
+        {
+            Frame prev {}, next {};
+            next[(size_t) padId (1, 0)] = { 127, 0, 0 };
+            next[93] = { 0, 127, 0 };
+            auto msgs = ledUpdateMessages (Model::Legacy, prev, next, false);
+            CHECK (msgs.size() == 2, "legacy diff sends only the two changed LEDs");
+            bool sawPad = false, sawCursor = false;
+            for (auto& m : msgs)
+            {
+                sawPad    |= m == std::vector<uint8_t> { 0x90, 0x60, 0x0F };   // manual example, verbatim
+                sawCursor |= m == std::vector<uint8_t> { 0xB0, 0x6A, 0x3C };   // "cursor left LED green"
+            }
+            CHECK (sawPad && sawCursor, "legacy LED bytes are the manual's examples");
+            CHECK (ledUpdateMessages (Model::Legacy, prev, next, true).size() == 80, "legacy full refresh = 64 + 8 + 8");
+            auto open = openMessages (Model::Legacy);
+            CHECK (open.size() == 2 && open[0] == (std::vector<uint8_t> { 0xB0, 0, 0 }) && open[1] == (std::vector<uint8_t> { 0xB0, 0, 1 }),
+                   "legacy open: reset then X-Y layout");
+        }
+
+        // MK2 (reference 1.03): Session layout select, RGB SysEx 0Bh, top row LEDs 104..111.
+        {
+            CHECK (openMessages (Model::Mk2)[0] == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x18, 0x22, 0x00, 0xF7 }),
+                   "MK2: select Session layout");
+            CHECK (idFromWire (Model::Mk2, false, 81) == 81 && idFromWire (Model::Mk2, false, 89) == 89
+                    && idFromWire (Model::Mk2, true, 106) == 93 && idFromWire (Model::Mk2, false, 90) == -1,
+                   "MK2: Session layout notes map straight through, top row is CC 104..111");
+            CHECK (buttonForId (Model::Mk2, 93).button == Button::Left && buttonForId (Model::Mk2, 98).button == Button::Shift,
+                   "MK2: cursor left, Mixer = Shift");
+            Frame prev {}, next {};
+            next[94] = { 127, 0, 127 };
+            auto msgs = ledUpdateMessages (Model::Mk2, prev, next, false);
+            CHECK (msgs.size() == 1 && msgs[0] == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x18, 0x0B, 107, 63, 0, 63, 0xF7 }),
+                   "MK2: RGB 0..63, top-row LED index 107 for cursor right");
+            CHECK (ledUpdateMessages (Model::Mk2, prev, next, true).size() == 1, "MK2: 80 LEDs fit one message (limit 80)");
+            CHECK (! padsSendVelocity (Model::Mk2) && ! padsSendVelocity (Model::Legacy) && padsSendVelocity (Model::ProMk1),
+                   "fixed-velocity families per their manuals");
+        }
+
+        // Launchpad Pro 2015 (reference 1.01).
+        {
+            CHECK (openMessages (Model::ProMk1)[0] == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x10, 0x2C, 0x03, 0xF7 }),
+                   "Pro 2015: select Programmer layout");
+            // "light the cursor left LED pink, in Programmer layout: controller 5Dh (93)"
+            CHECK (buttonForId (Model::ProMk1, 93).button == Button::Left && buttonForId (Model::ProMk1, 91).button == Button::Up,
+                   "Pro 2015: top row is Up Down Left Right (CC 93 = left)");
+            CHECK (buttonForId (Model::ProMk1, 80).button == Button::Shift && buttonForId (Model::ProMk1, 60).button == Button::Undo
+                    && buttonForId (Model::ProMk1, 50).button == Button::Clear && buttonForId (Model::ProMk1, 1).button == Button::Rec
+                    && buttonForId (Model::ProMk1, 3).button == Button::Mute && buttonForId (Model::ProMk1, 2).button == Button::None,
+                   "Pro 2015: Shift / Undo / Delete / Record Arm / Mute; Track Select unmapped");
+            CHECK (idExists (Model::ProMk1, 99) && ! idExists (Model::ProMk1, 90) && ! idExists (Model::ProMk1, 101)
+                    && idExists (Model::ProMk1, 10) && idExists (Model::ProMk1, 8), "Pro 2015 LED set");
+            Frame prev {}, next {};
+            auto full = ledUpdateMessages (Model::ProMk1, prev, next, true);
+            CHECK (full.size() == 2, "Pro 2015 full refresh: 97 LEDs split at 78 per message");
+            CHECK (full[0][6] == 0x0B && (full[0].size() - 8) == 78 * 4, "Pro 2015: first message holds 78 RGB groups");
+        }
+
+        // Smaller models have no logo LED; the renderer blacks out missing ids.
+        CHECK (! idExists (Model::Mk2, 99) && ! idExists (Model::Legacy, 99) && idExists (Model::X, 99), "logo LED per model");
+        {
+            auto p = freshProject();
+            Surface lp (Model::Legacy);
+            Context ctx;
+            Frame f {};
+            lp.sync (p, ctx);
+            lp.render (p, ctx, f);
+            CHECK (f[99] == Rgb {} && f[90] == Rgb {} && f[1] == Rgb {}, "legacy render leaves non-existent LEDs dark");
+        }
     }
 
     if (failures == 0) { std::cout << "all launchpad tests passed\n"; return 0; }
