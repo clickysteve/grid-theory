@@ -2653,7 +2653,10 @@ void GridTheoryEditor::showPatternToolsMenu()
     auto withAct = [this, actIdx] (std::function<void (Act&)> fn)
                        -> std::function<void()>
     {
-        return [safe = juce::Component::SafePointer<GridTheoryEditor> (this),
+        // MSVC reads `this` inside a nested lambda's init-capture as the
+        // enclosing lambda's own pointer (C2440), so name the editor first.
+        GridTheoryEditor* self = this;
+        return [safe = juce::Component::SafePointer<GridTheoryEditor> (self),
                 actIdx, fn = std::move (fn)]
         {
             if (safe != nullptr)
@@ -2667,7 +2670,8 @@ void GridTheoryEditor::showPatternToolsMenu()
     auto withVariation = [this, actIdx] (juce::String label, std::function<void (Act&)> fn)
                              -> std::function<void()>
     {
-        return [safe = juce::Component::SafePointer<GridTheoryEditor> (this),
+        GridTheoryEditor* self = this;   // see withAct: MSVC init-capture bug
+        return [safe = juce::Component::SafePointer<GridTheoryEditor> (self),
                 actIdx, label, fn = std::move (fn)]
         {
             if (safe != nullptr)

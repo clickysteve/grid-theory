@@ -212,6 +212,9 @@ void ActsPanelComponent::mouseDown (const juce::MouseEvent& e)
         menu.addItem (juce::String::fromUTF8 ("Rename\xe2\x80\xa6"),
                       [this, idx]
                       {
+                          // Named first: MSVC reads `this` inside a nested
+                          // lambda's init-capture as the outer lambda (C2440).
+                          ActsPanelComponent* self = this;
                           auto* aw = new juce::AlertWindow (
                               "Rename Act",
                               "Enter a new name for this Act:",
@@ -221,7 +224,7 @@ void ActsPanelComponent::mouseDown (const juce::MouseEvent& e)
                           aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
                           aw->enterModalState (true,
                               juce::ModalCallbackFunction::create (
-                                  [safe = juce::Component::SafePointer<ActsPanelComponent> (this),
+                                  [safe = juce::Component::SafePointer<ActsPanelComponent> (self),
                                    aw, idx] (int result)
                                   {
                                       // A DAW can close the plugin editor while
