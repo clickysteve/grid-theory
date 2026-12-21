@@ -281,7 +281,9 @@ sequencer running.
 ## LFOs
 
 Four LFO slots per Act (sine, triangle, saw, square, sample-and-hold, AHD
-envelope, velocity follower), tempo-synced or free-rate. Each can target an
+envelope, velocity follower, or a shape you draw: 16 points, stepped or
+smoothed, drawn with the mouse in the MOD panel or on a Launchpad; choosing
+Drawn starts from the shape you were on), tempo-synced or free-rate. Each can target an
 internal parameter (velocity, gate length, swing offset, probability bias,
 Act rate, any p-lockable parameter) and/or emit as MIDI CC output — so an
 LFO can modulate Grid Theory's own playback and drive an external synth's
@@ -325,7 +327,10 @@ plain grid layout on the older models) while Grid Theory has it, and back
 when you close the plugin. A dashed box on the grid
 shows which steps and rows the pads are showing.
 
-Three views:
+Eight views. The view buttons cycle: tap STEP for STEP, again for NOTE,
+Shift + STEP for MOD; tap ACTS for ACTS, again for ARRANGE, Shift + ACTS for
+GEN; tap KEYS for KEYS, again for SCALE. The ACTS view also has a launcher
+row, and the Pro MK3 and 2015 Pro have direct buttons (table below).
 
 - **STEP**: 8 steps x 8 rows of the current Act, in the Act's scale (drum
   lanes in Drum mode). Tap an empty pad to add a note at the pad's
@@ -333,13 +338,51 @@ Three views:
   its row to set its length. Hold LENGTH and tap a pad to set the Act
   length. Arrows page through steps and scroll rows; with Shift they jump
   an octave or to the first or last page. FOLLOW makes the pages chase the
-  playhead.
+  playhead. In Poly with Chord Assist on, a tap stamps the whole chord
+  (and plays it); a tap on a chord clears the step.
+- **NOTE**: per-step editing, eight steps at a time. The bottom row picks
+  VEL, GATE, CHANCE, NUDGE, RATCHET, COND (step condition), SLIDE (Mono)
+  or MUTE; the seven rows above are its value, drawn as a bar per step.
+  Hold one column and tap another to ramp between them (VEL, GATE, CHANCE,
+  NUDGE). CLEAR + a column resets it. In Drum mode the per-note values
+  edit the lane you tapped last in STEP (Up / Down change it).
+- **MOD**: the bottom row picks LFO 1-4 or CC lane 1-4.
+  - A CC lane: tap a height per step (seven levels; tap the top of a bar to
+    clear it; hold + tap ramps at full resolution). Shift + CLEAR clears
+    the lane.
+  - An LFO: rows for shape, rate (plus a sync toggle), depth, target
+    (none / velocity / gate / chance, or CC 1 / 11 / 71 / 74 out), reset on
+    Act switch and smooth, with a live phase meter while the Act plays.
+    Tap the LFO's pad again (or choose the Drawn shape) to DRAW it: 16
+    points, eight at a time (Left / Right), centre line on row 4, hold +
+    tap to draw a ramp.
+- **GEN**: the generator on the pads. Drum: the top two rows pick the beat
+  style, then faders for density, syncopation, ghosts, hats and fills.
+  Mono / Poly: role (melody, bass, chords), follow-the-chords and range on
+  top, faders for density, change and smooth, then register length and
+  octave. Bottom row: DICE, NEXT, then THIN / THICKEN (Drum) or octave
+  down / up, then MUTATE, HUMANIZE, rotate left / right. Moving a fader
+  re-renders the current take; UNDO steps back through takes. Arp Acts get
+  the transforms only.
 - **KEYS**: play the Act's scale, rows a fourth apart, root lit and the
   chord track's tones in green. Press REC to record what you play, or put
   the Act in Arp mode to arpeggiate it. Drum Acts get a 4x4 pad block.
+- **SCALE**: the key on two piano rows, 13 scales, Chord Assist voicing
+  (triad / 7th / 9th / sus2 / sus4) and inversion, Chord Assist on / off,
+  chord-track follow (off / transpose / snap), make this Act the chord
+  track, and the Act's octave.
 - **ACTS**: top two rows pick Acts (hold one and tap another to copy it
-  there), next two rows pick Blocks, then Mono / Poly / Drum / Arp, Act
-  lengths 8 / 16 / 32 / 64, and SEQ / SONG.
+  there), next two rows pick Blocks, then Mono / Poly / Drum / Arp and Act
+  lengths, SEQ / SONG and the four START pads (Beat, Bass, Chords,
+  Melody: they pulse while the Act is empty and do what the START card
+  does), a launcher row for GEN / NOTE / MOD / SCALE / ARRANGE, and the
+  Act's step rate.
+- **ARRANGE**: the focused Block's cells (32 at a time, Left / Right). The
+  bottom two rows are Act brushes (default: the Act you have selected);
+  tap a cell to paint it, tap it again to empty it, hold one cell and tap
+  another to fill the range. Row 3 has the BLANK (silence) and ERASE
+  brushes and Block lengths 4 / 8 / 16 / 32; LENGTH + a cell sets any
+  length. The playing cell is lit.
 
 Right column, top to bottom: REC, UNDO (Shift: redo), CLEAR (hold + pad:
 clear that step; Shift: clear the Act), DUPLICATE (Shift: halve), LENGTH,
@@ -354,6 +397,7 @@ The other buttons, per model (button names as printed on the hardware):
 | STEP view | Note (X), Drums (Mini MK3), User 1 (MK2, S) | Sequencer | Device |
 | KEYS view | Custom (X), Keys (Mini MK3), User 2 (MK2, S) | Note | Note |
 | Shift | Capture MIDI (X), User (Mini MK3), Mixer (MK2, S) | Shift | Shift |
+| Direct views | | Chord (= GEN), Custom (= MOD), Projects (= ARRANGE) | User (= GEN) |
 | Extras | | Clear, Duplicate, Fixed Length (= LENGTH), Record and Record Arm (= REC), Mute; the Track Select row picks Acts A-H (Shift: I-P) | Undo, Delete (= CLEAR), Duplicate, Record and Record Arm (= REC), Mute |
 
 The Mini MK1 / MK2 print 1-8 on the top row instead of names; the order is
@@ -370,6 +414,15 @@ track as a note. In Logic: Settings > MIDI > Inputs, untick the Launchpad.
 If several Grid Theory instances are open, the hardware follows the window
 you opened last; Settings > Controllers > "Hardware follows this window"
 moves it.
+
+### Pads on screen
+
+The rail's **Pads** button docks an on-screen Launchpad next to the grid.
+It drives exactly the same code as the hardware, so with nothing plugged
+in it is a full stand-in (pick the Mini MK3 / X or Pro MK3 layout), and
+with a Launchpad connected it mirrors it. Click a pad to press it; a
+right-click (or Cmd-click) holds it down until you click it again, which
+is how SHIFT, CLEAR, LENGTH, copy and ramp gestures work with a mouse.
 
 ### LinnStrument
 

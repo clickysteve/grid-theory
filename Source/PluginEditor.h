@@ -15,6 +15,7 @@
 #include "UI/GeneratorPanel.h"
 #include "UI/StartCard.h"
 #include "UI/InspectorPanel.h"
+#include "UI/VirtualLaunchpad.h"
 
 class GridTheoryEditor : public juce::AudioProcessorEditor,
                          private juce::Timer,
@@ -253,6 +254,11 @@ private:
     // Inspector: the focused note + step, docked right of the grid.
     gridtheory::InspectorPanel inspector;
     void toggleInspector();
+
+    // On-screen Launchpad (rail Pads button), docked where the Inspector
+    // goes; the two are mutually exclusive.
+    gridtheory::VirtualLaunchpad padsPanel { processor.getControllers() };
+    void togglePads();
     void refreshInspector();
     void applyInspectorEdit (gridtheory::InspectorPanel::Field f, double v);
 
@@ -344,6 +350,7 @@ private:
     juce::TextButton genBtn   { "Gen" };
     juce::TextButton inspectBtn { "Inspect" };
     juce::TextButton lfoBtn   { "MOD" };
+    juce::TextButton padsBtn  { "Pads" };
 
     juce::AudioProcessorValueTreeState::ButtonAttachment panicAttach;
     juce::AudioProcessorValueTreeState::ButtonAttachment muteAttach;

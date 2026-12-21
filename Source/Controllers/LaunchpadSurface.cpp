@@ -4,6 +4,7 @@
 #include "../ScaleUtil.h"
 #include "../SeqHelpers.h"
 #include "../Palette.h"
+#include "../Generators.h"
 
 namespace gridtheory::launchpad
 {
@@ -13,11 +14,34 @@ namespace
     constexpr Rgb kOff       {   0,   0,   0 };
     constexpr Rgb kWhite     { 127, 127, 127 };
     constexpr Rgb kEmpty     {   3,   3,   3 };
+    constexpr Rgb kFaint     {   2,   2,   2 };
     constexpr Rgb kBeat      {   7,   7,   7 };
     constexpr Rgb kRootTint  {   0,   4,  14 };
     constexpr Rgb kRootBeat  {   2,   7,  20 };
     constexpr Rgb kPlayEmpty {  20,  20,  20 };
     constexpr Rgb kPastEnd   {   0,   0,   0 };
+
+    // View colours (the view buttons and the ACTS launcher use the same).
+    constexpr Rgb kColActs    {  60,   0, 110 };
+    constexpr Rgb kColArrange { 110,   0,  70 };
+    constexpr Rgb kColGen     { 127,  45,   0 };
+    constexpr Rgb kColNote    { 115,  95,   0 };
+    constexpr Rgb kColMod     {   0,  55, 127 };
+    constexpr Rgb kColKeys    {   0, 110,  40 };
+    constexpr Rgb kColScale   {   0, 100,  90 };
+    constexpr Rgb kColCc      { 127,  40,   0 };
+    constexpr Rgb kColLength  {   0,  90, 110 };
+
+    constexpr Rgb kLfoCols[4] { { 0, 90, 127 }, { 110, 0, 110 }, { 120, 100, 0 }, { 0, 120, 40 } };
+    constexpr Rgb kParamCols[kNumNoteParams] {
+        { 115, 95, 0 },   // VEL (Drum uses the lane colour)
+        { 0, 100, 110 },  // GATE
+        { 20, 120, 20 },  // CHANCE
+        { 80, 0, 127 },   // NUDGE
+        { 127, 50, 0 },   // RATCHET
+        { 100, 100, 100 },// COND
+        { 0, 80, 127 },   // SLIDE
+        { 127, 0, 20 } }; // MUTE
 
     Rgb dim (Rgb c, float k)
     {
@@ -27,8 +51,8 @@ namespace
 
     bool actHasNotes (const Act& a)
     {
-        for (const auto& s : a.steps)
-            if (! s.notes.empty()) return true;
+        for (int s = 0; s < 64; ++s)
+            if (! a.steps[(size_t) s].notes.empty()) return true;
         return false;
     }
 
@@ -42,6 +66,7 @@ namespace
     int scaleCount (const Act& a) { return scaleDefinition (a.scale).count; }
 
     bool isPitched (Mode m) { return m == Mode::Mono || m == Mode::Poly || m == Mode::Arp; }
+    bool canGenerate (Mode m) { return m == Mode::Mono || m == Mode::Poly || m == Mode::Drum; }
 
     // Steps a fourth apart, counted in the scale: 3 degrees of a 7-note
     // scale, 2 of a pentatonic, 5 semitones of chromatic.
@@ -49,7 +74,192 @@ namespace
 
     const Mode kModePads[4] = { Mode::Mono, Mode::Poly, Mode::Drum, Mode::Arp };
     const int  kLengthPads[4] = { 8, 16, 32, 64 };
+
+    // SCALE: piano keys -> pitch class.
+    constexpr int kWhiteKeys[7] = { 0, 2, 4, 5, 7, 9, 11 };
+    int blackKeyPc (int col)   // row 7, -1 = no key
+    {
+        switch (col) { case 1: return 1; case 2: return 3; case 4: return 6; case 5: return 8; case 6: return 10; default: return -1; }
+    }
+
+    bool isPerNoteParam (NoteParam p)
+    {
+        return p == NoteParam::Velocity || p == NoteParam::Gate || p == NoteParam::Chance || p == NoteParam::Slide;
+    }
+    bool isRampParam (NoteParam p)
+    {
+        return p == NoteParam::Velocity || p == NoteParam::Gate || p == NoteParam::Chance || p == NoteParam::Nudge;
+    }
+
+    // A bar for 7 levels on rows 1..7 of a column: lit up to `level`, the top bright.
+    void bar (Frame& f, int col, int level, Rgb c, bool fromCentre = false)
+    {
+        for (int r = 1; r <= 7; ++r)
+        {
+            bool lit;
+            if (fromCentre) lit = level >= 4 ? (r >= 4 && r <= level) : (r <= 4 && r >= level);
+            else            lit = r <= level;
+            Rgb px = kFaint;
+            if (fromCentre && r == 4) px = dim (c, 0.12f);
+            if (lit) px = r == level ? c : dim (c, 0.3f);
+            f[(size_t) padId (r, col)] = px;
+        }
+    }
+
+    // A fader on one row: columns up to round(v*7) lit.
+    void fader (Frame& f, int row, float v, Rgb c)
+    {
+        const int lvl = juce::jlimit (0, 7, (int) std::lround (juce::jlimit (0.0f, 1.0f, v) * 7.0f));
+        for (int col = 0; col < 8; ++col)
+            f[(size_t) padId (row, col)] = col < lvl ? dim (c, 0.35f) : col == lvl ? c : kFaint;
+    }
+
+    int nearestIndex (const float* vals, int n, float v)
+    {
+        int best = 0;
+        for (int i = 1; i < n; ++i)
+            if (std::abs (vals[i] - v) < std::abs (vals[best] - v)) best = i;
+        return best;
+    }
+
+    Rgb lengthOverlay (int step, int len)
+    {
+        return step == len - 1 ? Rgb { 0, 115, 115 } : step < len ? Rgb { 0, 40, 40 } : Rgb { 6, 0, 0 };
+    }
+
+    void playheadColumn (Frame& f, int col)
+    {
+        for (int r = 1; r <= 7; ++r)
+        {
+            auto& px = f[(size_t) padId (r, col)];
+            px = (px == kFaint || px == kEmpty) ? kPlayEmpty : mix (px, kWhite, 0.4f);
+        }
+    }
 }
+
+// ---------------------------------------------------------------------------
+// Names and value maps
+// ---------------------------------------------------------------------------
+
+const char* viewName (View v)
+{
+    switch (v)
+    {
+        case View::Step:    return "STEP";
+        case View::Keys:    return "KEYS";
+        case View::Acts:    return "ACTS";
+        case View::Note:    return "NOTE";
+        case View::Mod:     return "MOD";
+        case View::Gen:     return "GEN";
+        case View::Scale:   return "SCALE";
+        case View::Arrange: return "ARRANGE";
+    }
+    return "";
+}
+
+const char* viewHint (View v)
+{
+    switch (v)
+    {
+        case View::Step:    return "Tap to add or remove notes. Hold a note and tap further right for its length. Arrows page and scroll.";
+        case View::Keys:    return "Play the Act's scale (rows a fourth apart) or its drum pads. REC records what you play.";
+        case View::Acts:    return "Top: Acts (hold one, tap another to copy), Blocks, mode + length, SEQ / SONG / START, view launcher, step rate.";
+        case View::Note:    return "Bottom row picks VEL GATE CHANCE NUDGE RATCHET COND SLIDE MUTE; rows above set it per step. Hold + tap ramps.";
+        case View::Mod:     return "Bottom row: LFO 1-4, CC 1-4. Draw CC values per step, or set an LFO (tap its pad again to draw its shape).";
+        case View::Gen:     return "Style / role and faders up top, DICE, NEXT and transforms on the bottom row. Undo / Redo step through takes.";
+        case View::Scale:   return "Key on the piano rows, scale below, then chord assist voicing / inversion, follow, chord track, octave.";
+        case View::Arrange: return "Paint Acts (bottom two rows) into the Block's cells (top four rows). Row 3: BLANK, ERASE, Block length.";
+    }
+    return "";
+}
+
+const char* noteParamName (NoteParam p)
+{
+    static const char* n[kNumNoteParams] = { "VEL", "GATE", "CHANCE", "NUDGE", "RATCHET", "COND", "SLIDE", "MUTE" };
+    return n[juce::jlimit (0, kNumNoteParams - 1, (int) p)];
+}
+
+TrigCondition condForLevel (int level)
+{
+    TrigCondition t;
+    switch (juce::jlimit (1, 7, level))
+    {
+        case 2: t.type = TrigConditionType::Ratio; t.ratioN = 1; t.ratioM = 2; break;
+        case 3: t.type = TrigConditionType::Ratio; t.ratioN = 2; t.ratioM = 2; break;
+        case 4: t.type = TrigConditionType::Ratio; t.ratioN = 1; t.ratioM = 4; break;
+        case 5: t.type = TrigConditionType::Fill;    break;
+        case 6: t.type = TrigConditionType::NotFill; break;
+        case 7: t.type = TrigConditionType::First;   break;
+        default: break;
+    }
+    return t;
+}
+
+int levelForCond (const TrigCondition& t)
+{
+    switch (t.type)
+    {
+        case TrigConditionType::None:    return 1;
+        case TrigConditionType::Ratio:
+            if (t.ratioN == 1 && t.ratioM == 2) return 2;
+            if (t.ratioN == 2 && t.ratioM == 2) return 3;
+            if (t.ratioN == 1 && t.ratioM == 4) return 4;
+            return 0;
+        case TrigConditionType::Fill:    return 5;
+        case TrigConditionType::NotFill: return 6;
+        case TrigConditionType::First:   return 7;
+        case TrigConditionType::Percent:
+        case TrigConditionType::Prev:
+        case TrigConditionType::NotPrev:
+        case TrigConditionType::Once:
+        case TrigConditionType::NotFirst: return 0;
+    }
+    return 0;
+}
+
+float noteLevelValue (NoteParam p, int level)
+{
+    level = juce::jlimit (1, 7, level);
+    switch (p)
+    {
+        case NoteParam::Velocity:
+        case NoteParam::Gate:
+        case NoteParam::Chance:  return (float) level / 7.0f;
+        case NoteParam::Nudge:   return (float) (level - 4) / 6.0f;            // -0.5 .. 0.5
+        case NoteParam::Ratchet: return (float) kRatchets[(size_t) juce::jmin (level - 1, 5)];
+        case NoteParam::Cond:
+        case NoteParam::Slide:
+        case NoteParam::Mute:    return (float) level;
+    }
+    return 0.0f;
+}
+
+int noteValueLevel (NoteParam p, float v)
+{
+    switch (p)
+    {
+        case NoteParam::Velocity:
+        case NoteParam::Gate:
+        case NoteParam::Chance:  return juce::jlimit (1, 7, (int) std::lround (v * 7.0f));
+        case NoteParam::Nudge:   return juce::jlimit (1, 7, (int) std::lround (v * 6.0f) + 4);
+        case NoteParam::Ratchet:
+        {
+            int best = 0;
+            for (int i = 1; i < (int) kRatchets.size(); ++i)
+                if (std::abs (kRatchets[(size_t) i] - v) < std::abs (kRatchets[(size_t) best] - v)) best = i;
+            return best + 1;
+        }
+        case NoteParam::Cond:
+        case NoteParam::Slide:
+        case NoteParam::Mute:    return 0;
+    }
+    return 0;
+}
+
+int ccLevelValue (int level)  { return (int) std::lround ((juce::jlimit (1, 7, level) - 1) * 127.0 / 6.0); }
+int ccValueLevel (int value)  { return value < 0 ? 0 : juce::jlimit (1, 7, 1 + (int) std::lround (value * 6.0 / 127.0)); }
+float lfoLevelValue (int level) { return (float) (juce::jlimit (1, 7, level) - 4) / 3.0f; }
+int lfoValueLevel (float v)   { return juce::jlimit (1, 7, (int) std::lround (juce::jlimit (-1.0f, 1.0f, v) * 3.0f) + 4); }
 
 int coveringOrigin (const Act& act, int step, int pitch)
 {
@@ -58,6 +268,20 @@ int coveringOrigin (const Act& act, int step, int pitch)
         for (const auto& n : act.steps[(size_t) o].notes)
             if (n.pitch == pitch && o + juce::jmax (1, n.lengthSteps) > step)
                 return o;
+    return -1;
+}
+
+int blockCellAct (const Block& b, int cell)
+{
+    const int len = juce::jlimit (1, 64, b.length);
+    if (cell < 0 || cell >= len) return -1;
+    for (int k = 0; k < len; ++k)
+    {
+        const int c = ((cell - k) % len + len) % len;
+        const int a = b.cells[(size_t) c].actIndex;
+        if (a >= 0) return a;
+        if (a == kBlockCellBlank) return -1;
+    }
     return -1;
 }
 
@@ -72,6 +296,14 @@ int Surface::rowsPerScroll (const Act& a) const
     if (a.mode == Mode::Drum)  return 8;
     if (a.mode == Mode::Chord) return 1;
     return scaleCount (a);   // an octave
+}
+
+int Surface::brushFor (const Context& ctx) const { return brush == kBrushFocus ? ctx.focusAct : brush; }
+
+int Surface::notePitchFilter (const Act& a) const
+{
+    if (a.mode != Mode::Drum || a.drum.lanes.empty()) return -1;
+    return a.drum.lanes[(size_t) juce::jlimit (0, (int) a.drum.lanes.size() - 1, noteLane)].midiNote;
 }
 
 int Surface::stepRowPitch (const Act& a, int actIdx, int row) const
@@ -159,14 +391,22 @@ void Surface::sync (const Project& proj, const Context& ctx)
     {
         holds.clear();
         page = 0;
+        lfoHalf = 0;
         lastAct = act;
     }
     if (rowBase[(size_t) act] == kUnset) recentre (proj, act);
     else                                  clampRowBase (proj, act);   // lanes or scale may have changed
 
-    if (follow && ctx.playing && ctx.playStep >= 0 && view == View::Step && holds.empty())
+    const bool paged = view == View::Step || view == View::Note || (view == View::Mod && modTarget >= 4);
+    if (follow && ctx.playing && ctx.playStep >= 0 && paged && holds.empty())
         page = ctx.playStep / 8;
     page = juce::jlimit (0, pageCount (a) - 1, page);
+
+    noteLane = juce::jlimit (0, juce::jmax (0, (int) a.drum.lanes.size() - 1), noteLane);
+
+    const auto& blk = proj.blocks[(size_t) juce::jlimit (0, (int) proj.blocks.size() - 1, ctx.focusBlock)];
+    arrPage = juce::jlimit (0, (juce::jlimit (1, 64, blk.length) - 1) / 32, arrPage);
+    if (brush >= (int) proj.acts.size()) brush = kBrushFocus;
 }
 
 Surface::Hold* Surface::findHold (int id)
@@ -184,9 +424,9 @@ void Surface::dropHold (int id)
 void Surface::scroll (const Project& proj, const Context& ctx, int rows)
 {
     const int act = ctx.focusAct;
+    const auto& a = proj.acts[(size_t) act];
     if (view == View::Keys)
     {
-        const auto& a = proj.acts[(size_t) act];
         auto& kb = keysBase[(size_t) act];
         if (kb == kUnset) kb = rowForPitch (a.scale, a.key, 48, 0);
         kb += rows;
@@ -195,6 +435,14 @@ void Surface::scroll (const Project& proj, const Context& ctx, int rows)
         while (kb > 0 && rawSemitoneForRow (a.scale, a.key, kb, 0) > 120) --kb;
         return;
     }
+    if (view == View::Note)
+    {
+        // Drum: pick the lane the per-note parameters edit.
+        if (a.mode == Mode::Drum && ! a.drum.lanes.empty())
+            noteLane = juce::jlimit (0, (int) a.drum.lanes.size() - 1, noteLane + (rows > 0 ? 1 : -1));
+        return;
+    }
+    if (view != View::Step) return;
     rowBase[(size_t) act] += rows;
     clampRowBase (proj, act);
 }
@@ -213,9 +461,14 @@ void Surface::handle (const Project& proj, const Context& ctx, int id, bool isDo
     {
         switch (view)
         {
-            case View::Step: handleStep (proj, ctx, id, isDown, vel, out); break;
-            case View::Acts: handleActs (proj, ctx, id, isDown, out);      break;
-            case View::Keys: break;   // played on the MIDI thread by the hub; lit from `pressed`
+            case View::Step:    handleStep    (proj, ctx, id, isDown, vel, out); break;
+            case View::Note:    handleNote    (proj, ctx, id, isDown, out);      break;
+            case View::Mod:     handleMod     (proj, ctx, id, isDown, out);      break;
+            case View::Gen:     handleGen     (proj, ctx, id, isDown, out);      break;
+            case View::Scale:   handleScale   (proj, ctx, id, isDown, out);      break;
+            case View::Acts:    handleActs    (proj, ctx, id, isDown, out);      break;
+            case View::Arrange: handleArrange (proj, ctx, id, isDown, out);      break;
+            case View::Keys:    break;   // played on the MIDI thread by the hub; lit from `pressed`
         }
         return;
     }
@@ -255,6 +508,35 @@ void Surface::handleStep (const Project& proj, const Context& ctx, int id, bool 
 
     const int pitch = stepRowPitch (a, actIdx, row);
     if (pitch < 0) return;
+    const int base = rowBase[(size_t) actIdx] == kUnset ? 0 : rowBase[(size_t) actIdx];
+
+    // Drum: the lane tapped last is the one the NOTE view edits.
+    if (a.mode == Mode::Drum)
+        noteLane = base + row;
+
+    // Poly with chord assist: a tap stamps the chord, a tap on a note clears
+    // the step (the grid's rules).
+    if (a.mode == Mode::Poly && proj.chordAssistOn)
+    {
+        const int rootRow = base + row;
+        if (coveringOrigin (a, step, pitch) >= 0)
+        {
+            out.push_back ({ Command::Type::ClearStep, actIdx, step });
+            return;
+        }
+        Command c { Command::Type::StampChord, actIdx, step, pitch, rootRow };
+        c.velocity = juce::jlimit (0.25f, 1.0f, vel);
+        out.push_back (c);
+        for (int off : chordAssistRowOffsets (proj.chordAssistVoicing, proj.chordAssistInversion, a.scale))
+        {
+            const int p = rawSemitoneForRow (a.scale, a.key, rootRow + off, 0);
+            if (p < 0 || p > 127) continue;
+            Command au { Command::Type::Audition, actIdx, step, p };
+            au.velocity = c.velocity;
+            out.push_back (au);
+        }
+        return;
+    }
 
     // Hold a note and tap further right on its row: that note's length.
     for (auto& h : holds)
@@ -295,6 +577,310 @@ void Surface::handleStep (const Project& proj, const Context& ctx, int id, bool 
     holds.push_back (h);
 }
 
+void Surface::handleNote (const Project& proj, const Context& ctx, int id, bool isDown,
+                          std::vector<Command>& out)
+{
+    const int actIdx = ctx.focusAct;
+    const auto& a = proj.acts[(size_t) actIdx];
+    const int row = padRow (id), col = padCol (id);
+
+    if (! isDown) { dropHold (id); return; }
+
+    if (row == 0)
+    {
+        const auto p = (NoteParam) col;
+        if (p == NoteParam::Slide && a.mode != Mode::Mono) return;
+        noteParam = p;
+        holds.clear();
+        return;
+    }
+
+    const int step = page * 8 + col;
+    if (lengthHeld)
+    {
+        out.push_back ({ Command::Type::SetActLength, actIdx, 0, 0, juce::jlimit (1, 64, step + 1) });
+        return;
+    }
+    if (step >= actLength (a)) return;
+    if (noteParam == NoteParam::Slide && a.mode != Mode::Mono) return;
+
+    const int filter = notePitchFilter (a);
+    auto stepHasTarget = [&] (int s)
+    {
+        for (const auto& n : a.steps[(size_t) s].notes)
+            if (filter < 0 || n.pitch == filter) return true;
+        return false;
+    };
+    auto set = [&] (int s, float v, bool toggle)
+    {
+        if (isPerNoteParam (noteParam) && ! stepHasTarget (s)) return;
+        Command c { Command::Type::SetStepParam, actIdx, s, filter, (int) noteParam };
+        c.f = v;
+        c.flag = toggle;
+        out.push_back (c);
+    };
+
+    if (clearHeld)   // CLEAR + column: back to the default
+    {
+        float def = 0.0f;
+        switch (noteParam)
+        {
+            case NoteParam::Velocity: def = 0.8f;  break;
+            case NoteParam::Gate:     def = 0.95f; break;
+            case NoteParam::Chance:   def = 1.0f;  break;
+            case NoteParam::Ratchet:  def = 1.0f;  break;
+            case NoteParam::Cond:     def = 1.0f;  break;
+            case NoteParam::Nudge:
+            case NoteParam::Slide:
+            case NoteParam::Mute:     def = 0.0f;  break;
+        }
+        set (step, def, false);
+        return;
+    }
+
+    // Hold one column and tap another: ramp between them.
+    if (isRampParam (noteParam))
+        for (auto& h : holds)
+        {
+            if (h.step < 0 || h.step == step) continue;
+            const float va = noteLevelValue (noteParam, h.level), vb = noteLevelValue (noteParam, row);
+            const int lo = juce::jmin (h.step, step), hi = juce::jmax (h.step, step);
+            for (int s = lo; s <= hi; ++s)
+            {
+                const float t = (float) (s - h.step) / (float) (step - h.step);
+                set (s, va + (vb - va) * t, false);
+            }
+            h.used = true;
+            return;
+        }
+
+    const bool toggle = noteParam == NoteParam::Slide || noteParam == NoteParam::Mute;
+    set (step, noteLevelValue (noteParam, row), toggle);
+
+    Hold h;
+    h.id = id;
+    h.step = step;
+    h.level = row;
+    holds.push_back (h);
+}
+
+void Surface::handleMod (const Project& proj, const Context& ctx, int id, bool isDown,
+                         std::vector<Command>& out)
+{
+    const int actIdx = ctx.focusAct;
+    const auto& a = proj.acts[(size_t) actIdx];
+    const int row = padRow (id), col = padCol (id);
+
+    if (! isDown) { dropHold (id); return; }
+
+    if (row == 0)
+    {
+        if (col == modTarget && col < 4)
+        {
+            lfoDraw = ! lfoDraw;
+            if (lfoDraw && a.lfos[(size_t) col].shape != LFOShape::Drawn)
+                out.push_back ({ Command::Type::SetLfo, actIdx, 0, 0, col, 0.8f, false, (int) LfoField::Draw });
+        }
+        else
+        {
+            modTarget = col;
+            lfoDraw = false;
+            lfoHalf = 0;
+        }
+        holds.clear();
+        return;
+    }
+
+    if (modTarget >= 4)   // ---- CC lane ----
+    {
+        const int lane = modTarget - 4;
+        const int step = page * 8 + col;
+        if (lengthHeld)
+        {
+            out.push_back ({ Command::Type::SetActLength, actIdx, 0, 0, juce::jlimit (1, 64, step + 1) });
+            return;
+        }
+        if (step >= actLength (a)) return;
+        auto setCc = [&] (int s, int v) { out.push_back ({ Command::Type::SetCc, actIdx, s, 0, lane, 0.8f, false, v }); };
+        if (clearHeld) { setCc (step, -1); return; }
+
+        for (auto& h : holds)
+        {
+            if (h.step < 0 || h.step == step) continue;
+            const int va = ccLevelValue (h.level), vb = ccLevelValue (row);
+            const int lo = juce::jmin (h.step, step), hi = juce::jmax (h.step, step);
+            for (int s = lo; s <= hi; ++s)
+                setCc (s, (int) std::lround (va + (vb - va) * (double) (s - h.step) / (double) (step - h.step)));
+            h.used = true;
+            return;
+        }
+        const int cur = a.ccLanes[(size_t) lane].values[(size_t) step];
+        setCc (step, ccValueLevel (cur) == row ? -1 : ccLevelValue (row));   // tap the top of a bar: clear
+        Hold h;
+        h.id = id;
+        h.step = step;
+        h.level = row;
+        holds.push_back (h);
+        return;
+    }
+
+    const int slot = modTarget;
+    auto lfo = [&] (LfoField fld, int iv, float fv)
+    {
+        out.push_back ({ Command::Type::SetLfo, actIdx, iv, 0, slot, 0.8f, false, (int) fld, fv });
+    };
+
+    if (lfoDraw)   // ---- drawing a cycle ----
+    {
+        const int point = lfoHalf * 8 + col;
+        if (clearHeld) { lfo (LfoField::Point, point, 0.0f); return; }
+        for (auto& h : holds)
+        {
+            if (h.step < 0 || h.step == point) continue;
+            const float va = lfoLevelValue (h.level), vb = lfoLevelValue (row);
+            const int lo = juce::jmin (h.step, point), hi = juce::jmax (h.step, point);
+            for (int p = lo; p <= hi; ++p)
+                lfo (LfoField::Point, p, va + (vb - va) * (float) (p - h.step) / (float) (point - h.step));
+            h.used = true;
+            return;
+        }
+        lfo (LfoField::Point, point, lfoLevelValue (row));
+        Hold h;
+        h.id = id;
+        h.step = point;
+        h.level = row;
+        holds.push_back (h);
+        return;
+    }
+
+    // ---- LFO settings ----
+    switch (row)
+    {
+        case 7:
+            lfo (LfoField::Shape, col, 0.0f);
+            if ((LFOShape) col == LFOShape::Drawn) lfoDraw = true;
+            break;
+        case 6:
+            if (col < (int) kLfoRates.size()) lfo (LfoField::Rate, kLfoRates[(size_t) col], 0.0f);
+            else                              lfo (LfoField::Synced, a.lfos[(size_t) slot].synced ? 0 : 1, 0.0f);
+            break;
+        case 5: lfo (LfoField::Depth, 0, kLfoDepths[(size_t) col]); break;
+        case 4:
+            if (col < 4) lfo (LfoField::Target, col, 0.0f);
+            else         lfo (LfoField::Cc, kLfoCcs[(size_t) (col - 4)], 0.0f);
+            break;
+        case 3:
+            if (col == 0) lfo (LfoField::Reset,  a.lfos[(size_t) slot].resetOnSwitch ? 0 : 1, 0.0f);
+            if (col == 1) lfo (LfoField::Smooth, a.lfos[(size_t) slot].drawnSmooth ? 0 : 1, 0.0f);
+            if (col == 7)
+            {
+                lfoDraw = true;
+                if (a.lfos[(size_t) slot].shape != LFOShape::Drawn) lfo (LfoField::Draw, 0, 0.0f);
+            }
+            break;
+        default: break;
+    }
+}
+
+void Surface::handleGen (const Project& proj, const Context& ctx, int id, bool isDown,
+                         std::vector<Command>& out)
+{
+    if (! isDown) return;
+    const int actIdx = ctx.focusAct;
+    const auto& a = proj.acts[(size_t) actIdx];
+    const int row = padRow (id), col = padCol (id);
+    auto set = [&] (GenField fld, int iv, float fv)
+    {
+        out.push_back ({ Command::Type::SetGen, actIdx, 0, 0, iv, 0.8f, false, (int) fld, fv });
+    };
+    auto action = [&] (GenAction g) { out.push_back ({ Command::Type::Gen, actIdx, 0, 0, (int) g }); };
+    const float fv = (float) col / 7.0f;
+
+    if (row == 0)
+    {
+        static const GenAction drum[8]  { GenAction::Dice, GenAction::Next, GenAction::Thin,    GenAction::Thicken,
+                                          GenAction::Mutate, GenAction::Humanize, GenAction::RotLeft, GenAction::RotRight };
+        static const GenAction pitch[8] { GenAction::Dice, GenAction::Next, GenAction::OctDown, GenAction::OctUp,
+                                          GenAction::Mutate, GenAction::Humanize, GenAction::RotLeft, GenAction::RotRight };
+        if (! canGenerate (a.mode) && col < 4) return;   // Arp / Chord: transforms only
+        if (a.mode == Mode::Chord && col < 6) return;     // degree rows: rotate only
+        action (a.mode == Mode::Drum ? drum[col] : pitch[col]);
+        return;
+    }
+    if (! canGenerate (a.mode)) return;
+
+    if (a.mode == Mode::Drum)
+    {
+        switch (row)
+        {
+            case 7: case 6:
+            {
+                const int idx = (7 - row) * 8 + col;
+                if (idx < numDrumStyles()) set (GenField::Style, idx, 0.0f);
+                break;
+            }
+            case 5: set (GenField::Density, 0, fv); break;
+            case 4: set (GenField::Sync,    0, fv); break;
+            case 3: set (GenField::Ghosts,  0, fv); break;
+            case 2: set (GenField::Hats,    0, fv); break;
+            case 1: set (GenField::Fills,   0, fv); break;
+            default: break;
+        }
+        return;
+    }
+
+    switch (row)
+    {
+        case 7:
+            if (col == 0 || col == 1 || (col == 2 && a.mode == Mode::Poly)) set (GenField::Role, col, 0.0f);
+            if (col == 4) set (GenField::Follow, a.gen.melFollowAct < 0 ? 1 : 0, 0.0f);
+            if (col >= 5) set (GenField::Range, col - 4, 0.0f);
+            break;
+        case 6: set (GenField::Density, 0, fv); break;
+        case 5: set (GenField::Change,  0, fv); break;
+        case 4: set (GenField::Smooth,  0, fv); break;
+        case 3: set (GenField::Length, kGenLengths[(size_t) col], 0.0f); break;
+        case 2: if (col < 7) set (GenField::Octave, col + 1, 0.0f); break;
+        default: break;
+    }
+}
+
+void Surface::handleScale (const Project& proj, const Context& ctx, int id, bool isDown,
+                           std::vector<Command>& out)
+{
+    if (! isDown) return;
+    const int actIdx = ctx.focusAct;
+    const auto& a = proj.acts[(size_t) actIdx];
+    const int row = padRow (id), col = padCol (id);
+    auto cmd = [&] (Command::Type t, int value, int arg = 0)
+    {
+        out.push_back ({ t, actIdx, 0, 0, value, 0.8f, false, arg });
+    };
+
+    switch (row)
+    {
+        case 7: if (const int pc = blackKeyPc (col); pc >= 0) cmd (Command::Type::SetKey, pc); break;
+        case 6: if (col < 7) cmd (Command::Type::SetKey, kWhiteKeys[col]); break;
+        case 4: case 3:
+        {
+            const int idx = (4 - row) * 8 + col;
+            if (idx < (int) kScalePads.size()) cmd (Command::Type::SetScale, (int) kScalePads[(size_t) idx]);
+            break;
+        }
+        case 2:
+            if (col < 5) cmd (Command::Type::SetAssist, col, (int) AssistField::Voicing);
+            else         cmd (Command::Type::SetAssist, col - 5, (int) AssistField::Inversion);
+            break;
+        case 1:
+            if (col == 0) cmd (Command::Type::SetAssist, proj.chordAssistOn ? 0 : 1, (int) AssistField::On);
+            if (col >= 2 && col <= 4 && a.mode != Mode::Drum) cmd (Command::Type::SetChordFollow, col - 2);
+            if (col == 6 && a.mode == Mode::Poly) cmd (Command::Type::ToggleChordTrack, 0);
+            break;
+        case 0: if (col < 7) cmd (Command::Type::SetOctave, col - 3); break;
+        default: break;
+    }
+}
+
 void Surface::handleActs (const Project& proj, const Context& ctx, int id, bool isDown,
                           std::vector<Command>& out)
 {
@@ -333,8 +919,84 @@ void Surface::handleActs (const Project& proj, const Context& ctx, int id, bool 
     {
         if (col == 0) out.push_back ({ Command::Type::ToggleSeq });
         if (col == 1) out.push_back ({ Command::Type::ToggleSong });
+        if (col >= 4) out.push_back ({ Command::Type::StartFrom, ctx.focusAct, 0, 0, col - 4 });
+        return;
     }
+    if (row == 1)
+    {
+        static const View launch[5] { View::Gen, View::Note, View::Mod, View::Scale, View::Arrange };
+        if (col < 5) setView (launch[col]);
+        return;
+    }
+    if (row == 0 && col < (int) kActRates.size())
+        out.push_back ({ Command::Type::SetActRate, ctx.focusAct, 0, 0, kActRates[(size_t) col] });
     juce::ignoreUnused (proj);
+}
+
+void Surface::handleArrange (const Project& proj, const Context& ctx, int id, bool isDown,
+                             std::vector<Command>& out)
+{
+    const int row = padRow (id), col = padCol (id);
+    const int blk = juce::jlimit (0, (int) proj.blocks.size() - 1, ctx.focusBlock);
+    const auto& b = proj.blocks[(size_t) blk];
+    const int len = juce::jlimit (1, 64, b.length);
+
+    if (! isDown) { dropHold (id); return; }
+
+    auto setCell = [&] (int cell, int actIndex)
+    {
+        out.push_back ({ Command::Type::SetBlockCell, 0, cell, 0, blk, 0.8f, false, actIndex });
+    };
+
+    if (row >= 4)
+    {
+        const int cell = arrPage * 32 + (7 - row) * 8 + col;
+        if (lengthHeld)
+        {
+            out.push_back ({ Command::Type::SetBlockLength, 0, 0, 0, blk, 0.8f, false, juce::jlimit (1, 64, cell + 1) });
+            return;
+        }
+        if (cell >= len) return;
+        if (clearHeld) { setCell (cell, kBlockCellEmpty); return; }
+        const int paint = brushFor (ctx);
+        for (auto& h : holds)
+        {
+            if (h.step < 0 || h.step == cell) continue;
+            for (int c = juce::jmin (h.step, cell); c <= juce::jmax (h.step, cell); ++c)
+                setCell (c, paint);
+            h.used = true;
+            return;
+        }
+        setCell (cell, b.cells[(size_t) cell].actIndex == paint ? kBlockCellEmpty : paint);
+        Hold h;
+        h.id = id;
+        h.step = cell;
+        holds.push_back (h);
+        return;
+    }
+    if (row == 3)
+    {
+        if (col == 0) brush = brush == kBlockCellBlank ? kBrushFocus : kBlockCellBlank;
+        if (col == 1) brush = brush == kBlockCellEmpty ? kBrushFocus : kBlockCellEmpty;
+        if (col >= 4)
+            out.push_back ({ Command::Type::SetBlockLength, 0, 0, 0, blk, 0.8f, false, kBlockLengths[(size_t) (col - 4)] });
+        return;
+    }
+    if (row == 2)
+    {
+        if (col == 0) out.push_back ({ Command::Type::ToggleSeq });
+        return;
+    }
+    // Rows 1-0: the 16 Acts as brushes.
+    brush = (1 - row) * 8 + col;
+}
+
+void Surface::pressViewButton (View primary, View again, View shifted)
+{
+    if (shiftHeld)             setView (shifted);
+    else if (view == primary)  setView (again);
+    else if (view == again)    setView (primary);
+    else                       setView (primary);
 }
 
 void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit hit, bool isDown,
@@ -351,7 +1013,17 @@ void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit h
         case Button::Length: lengthHeld = isDown; return;
         case Button::Clear:
             clearHeld = isDown;
-            if (isDown && shiftHeld) { out.push_back ({ Command::Type::ClearAct, ctx.focusAct }); clearHeld = false; }
+            if (isDown && shiftHeld)
+            {
+                // Shift+CLEAR clears what the view is about.
+                if (view == View::Mod && modTarget >= 4)
+                    out.push_back ({ Command::Type::ClearCcLane, ctx.focusAct, 0, 0, modTarget - 4 });
+                else if (view == View::Mod && lfoDraw)
+                    out.push_back ({ Command::Type::SetLfo, ctx.focusAct, -1, 0, modTarget, 0.8f, false, (int) LfoField::Point, 0.0f });
+                else
+                    out.push_back ({ Command::Type::ClearAct, ctx.focusAct });
+                clearHeld = false;
+            }
             return;
         case Button::Fill:
         {
@@ -369,18 +1041,34 @@ void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit h
             if (isDown) scroll (proj, ctx, -(shiftHeld ? coarse : fine));
             return;
         case Button::Left:
-            if (! isDown) return;
-            if (view == View::Keys)      scroll (proj, ctx, -1);
-            else if (view == View::Step) { page = shiftHeld ? 0 : juce::jmax (0, page - 1); holds.clear(); }
-            return;
         case Button::Right:
+        {
             if (! isDown) return;
-            if (view == View::Keys)      scroll (proj, ctx, 1);
-            else if (view == View::Step) { page = shiftHeld ? pageCount (a) - 1 : juce::jmin (pageCount (a) - 1, page + 1); holds.clear(); }
+            const bool right = hit.button == Button::Right;
+            if (view == View::Keys) { scroll (proj, ctx, right ? 1 : -1); return; }
+            if (view == View::Step || view == View::Note || (view == View::Mod && modTarget >= 4))
+            {
+                if (right) page = shiftHeld ? pageCount (a) - 1 : juce::jmin (pageCount (a) - 1, page + 1);
+                else       page = shiftHeld ? 0 : juce::jmax (0, page - 1);
+                holds.clear();
+                return;
+            }
+            if (view == View::Mod && lfoDraw) { lfoHalf = right ? 1 : 0; holds.clear(); return; }
+            if (view == View::Arrange)
+            {
+                const auto& blk = proj.blocks[(size_t) juce::jlimit (0, (int) proj.blocks.size() - 1, ctx.focusBlock)];
+                const int pages = (juce::jlimit (1, 64, blk.length) + 31) / 32;
+                arrPage = juce::jlimit (0, pages - 1, arrPage + (right ? 1 : -1));
+                holds.clear();
+            }
             return;
-        case Button::ViewActs: if (isDown) setView (View::Acts); return;
-        case Button::ViewStep: if (isDown) setView (View::Step); return;
-        case Button::ViewKeys: if (isDown) setView (View::Keys); return;
+        }
+        case Button::ViewActs:    if (isDown) pressViewButton (View::Acts, View::Arrange, View::Gen);   return;
+        case Button::ViewStep:    if (isDown) pressViewButton (View::Step, View::Note,    View::Mod);   return;
+        case Button::ViewKeys:    if (isDown) pressViewButton (View::Keys, View::Scale,   View::Scale); return;
+        case Button::ViewGen:     if (isDown) setView (View::Gen);     return;
+        case Button::ViewMod:     if (isDown) setView (View::Mod);     return;
+        case Button::ViewArrange: if (isDown) setView (View::Arrange); return;
         case Button::Rec:
             if (isDown) out.push_back ({ Command::Type::ToggleRec });
             return;
@@ -409,7 +1097,8 @@ void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit h
 Surface::Window Surface::window (const Project& proj, const Context& ctx) const
 {
     Window w;
-    if (view != View::Step) return w;
+    const bool cols = view == View::Note || (view == View::Mod && modTarget >= 4);
+    if (view != View::Step && ! cols) return w;
     const auto& a = proj.acts[(size_t) ctx.focusAct];
     w.valid = true;
     w.act = ctx.focusAct;
@@ -418,8 +1107,431 @@ Surface::Window Surface::window (const Project& proj, const Context& ctx) const
     w.rowLo = rowBase[(size_t) ctx.focusAct] == kUnset ? 0 : rowBase[(size_t) ctx.focusAct];
     w.rowCount = 8;
     w.drum = a.mode == Mode::Drum;
+    w.columnsOnly = cols;
     if (a.mode == Mode::Chord) w.valid = false;   // legacy Chord grids are not outlined
     return w;
+}
+
+void Surface::renderStep (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const int actIdx = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
+    const auto& a = proj.acts[(size_t) actIdx];
+    const int len = actLength (a);
+    const Rgb modeCol = rgbFromARGB (palette::modeARGB (a.mode));
+    for (int r = 0; r < 8; ++r)
+    {
+        const int pitch = stepRowPitch (a, actIdx, r);
+        const Rgb rowCol = a.mode == Mode::Drum
+            ? rgbFromARGB (palette::drumLaneARGB (a, (rowBase[(size_t) actIdx] == kUnset ? 0 : rowBase[(size_t) actIdx]) + r))
+            : modeCol;
+        const bool rootRow = isPitched (a.mode) && pitch >= 0 && ((pitch - a.key) % 12 + 12) % 12 == 0;
+        for (int c = 0; c < 8; ++c)
+        {
+            const int step = page * 8 + c;
+            Rgb col = kPastEnd;
+            if (lengthHeld)
+                col = lengthOverlay (step, len);
+            else if (step < len && pitch >= 0)
+            {
+                const bool beat = step % 4 == 0;
+                col = rootRow ? (beat ? kRootBeat : kRootTint) : (beat ? kBeat : kEmpty);
+                if (a.mode == Mode::Drum) col = dim (rowCol, beat ? 0.07f : 0.035f);
+
+                const int origin = coveringOrigin (a, step, pitch);
+                if (origin == step)
+                {
+                    float v = 0.8f;
+                    for (const auto& n : a.steps[(size_t) step].notes)
+                        if (n.pitch == pitch) { v = n.velocity; break; }
+                    col = dim (rowCol, 0.3f + 0.7f * juce::jlimit (0.0f, 1.0f, v));
+                }
+                else if (origin >= 0)
+                    col = dim (rowCol, 0.16f);
+
+                if (ctx.playStep == step)
+                    col = origin >= 0 ? mix (col, kWhite, 0.6f) : kPlayEmpty;
+            }
+            if (pressed[(size_t) padId (r, c)]) col = kWhite;
+            f[(size_t) padId (r, c)] = col;
+        }
+    }
+}
+
+void Surface::renderNote (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const auto& a = proj.acts[(size_t) ctx.focusAct];
+    const int len = actLength (a);
+    const int filter = notePitchFilter (a);
+    Rgb pc = kParamCols[(int) noteParam];
+    if (noteParam == NoteParam::Velocity)
+        pc = a.mode == Mode::Drum ? rgbFromARGB (palette::drumLaneARGB (a, noteLane))
+                                  : rgbFromARGB (palette::modeARGB (a.mode));
+
+    for (int c = 0; c < 8; ++c)
+    {
+        const int step = page * 8 + c;
+        if (lengthHeld)
+        {
+            for (int r = 1; r <= 7; ++r) f[(size_t) padId (r, c)] = lengthOverlay (step, len);
+            continue;
+        }
+        if (step >= len) continue;
+
+        const auto& st = a.steps[(size_t) step];
+        const Note* n = nullptr;
+        for (const auto& x : st.notes)
+            if (filter < 0 || x.pitch == filter) { n = &x; break; }
+
+        switch (noteParam)
+        {
+            case NoteParam::Velocity:
+            case NoteParam::Gate:
+            case NoteParam::Chance:
+                if (n == nullptr) { for (int r = 1; r <= 7; ++r) f[(size_t) padId (r, c)] = step % 4 == 0 ? kEmpty : kFaint; break; }
+                bar (f, c, noteValueLevel (noteParam, noteParam == NoteParam::Velocity ? n->velocity
+                                                    : noteParam == NoteParam::Gate ? n->gate : n->probability), pc);
+                break;
+            case NoteParam::Nudge:   bar (f, c, noteValueLevel (noteParam, st.timingNudge), pc, true); break;
+            case NoteParam::Ratchet: bar (f, c, noteValueLevel (noteParam, (float) st.ratchetCount), pc); break;
+            case NoteParam::Cond:
+            {
+                const int lvl = levelForCond (st.trig);
+                for (int r = 1; r <= 7; ++r)
+                    f[(size_t) padId (r, c)] = r == lvl ? (lvl == 1 ? dim (pc, 0.35f) : pc) : kFaint;
+                if (lvl == 0) f[(size_t) padId (7, c)] = Rgb { 60, 20, 60 };   // a condition with no pad
+                break;
+            }
+            case NoteParam::Slide:
+            {
+                bool any = false;
+                for (const auto& x : st.notes) any |= x.slide;
+                for (int r = 1; r <= 7; ++r)
+                    f[(size_t) padId (r, c)] = st.notes.empty() ? kFaint : any ? pc : dim (pc, 0.08f);
+                break;
+            }
+            case NoteParam::Mute:
+                for (int r = 1; r <= 7; ++r)
+                    f[(size_t) padId (r, c)] = st.muted ? pc : (st.notes.empty() ? kFaint : dim (pc, 0.08f));
+                break;
+        }
+        if (ctx.playStep == step) playheadColumn (f, c);
+    }
+    for (int c = 0; c < kNumNoteParams; ++c)
+    {
+        const bool avail = (NoteParam) c != NoteParam::Slide || a.mode == Mode::Mono;
+        f[(size_t) padId (0, c)] = ! avail ? kOff : c == (int) noteParam ? kParamCols[c] : dim (kParamCols[c], 0.12f);
+    }
+}
+
+void Surface::renderMod (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const auto& a = proj.acts[(size_t) ctx.focusAct];
+    const int len = actLength (a);
+
+    for (int c = 0; c < 4; ++c)
+    {
+        const auto& l = a.lfos[(size_t) c];
+        const bool active = std::abs (l.depth) > 0.001f;
+        f[(size_t) padId (0, c)] = c == modTarget ? (lfoDraw ? mix (kLfoCols[c], kWhite, 0.35f) : kLfoCols[c])
+                                                  : dim (kLfoCols[c], active ? 0.3f : 0.08f);
+        const bool used = a.ccLanes[(size_t) c].hasAny();
+        f[(size_t) padId (0, c + 4)] = c + 4 == modTarget ? kColCc : dim (kColCc, used ? 0.3f : 0.08f);
+    }
+
+    if (modTarget >= 4)
+    {
+        const auto& lane = a.ccLanes[(size_t) (modTarget - 4)];
+        for (int c = 0; c < 8; ++c)
+        {
+            const int step = page * 8 + c;
+            if (lengthHeld)
+            {
+                for (int r = 1; r <= 7; ++r) f[(size_t) padId (r, c)] = lengthOverlay (step, len);
+                continue;
+            }
+            if (step >= len) continue;
+            const int v = lane.values[(size_t) step];
+            if (v < 0) { for (int r = 1; r <= 7; ++r) f[(size_t) padId (r, c)] = step % 4 == 0 ? kEmpty : kFaint; }
+            else bar (f, c, ccValueLevel (v), kColCc);
+            if (ctx.playStep == step) playheadColumn (f, c);
+        }
+        return;
+    }
+
+    const int slot = modTarget;
+    const auto& l = a.lfos[(size_t) slot];
+    const Rgb sc = kLfoCols[slot];
+
+    if (lfoDraw)
+    {
+        const int livePoint = ctx.lfoLive ? juce::jlimit (0, kLfoDrawPoints - 1, (int) (ctx.lfoPhase[(size_t) slot] * kLfoDrawPoints)) : -1;
+        for (int c = 0; c < 8; ++c)
+        {
+            const int p = lfoHalf * 8 + c;
+            bar (f, c, lfoValueLevel (l.drawn[(size_t) p]), sc, true);
+            if (p == livePoint) playheadColumn (f, c);
+        }
+        return;
+    }
+
+    // Settings page.
+    for (int c = 0; c < 8; ++c)
+    {
+        const Rgb shapeCol = c == (int) LFOShape::Drawn ? Rgb { 127, 20, 70 } : Rgb { 60, 60, 60 };
+        f[(size_t) padId (7, c)] = c == (int) l.shape ? sc : dim (shapeCol, 0.25f);
+    }
+    for (int c = 0; c < (int) kLfoRates.size(); ++c)
+        f[(size_t) padId (6, c)] = (l.synced && l.rateDivision == kLfoRates[(size_t) c]) ? sc : dim (sc, l.synced ? 0.12f : 0.04f);
+    f[(size_t) padId (6, 7)] = l.synced ? Rgb { 0, 100, 20 } : Rgb { 60, 10, 0 };
+    {
+        const int sel = nearestIndex (kLfoDepths.data(), (int) kLfoDepths.size(), l.depth);
+        for (int c = 0; c < 8; ++c)
+        {
+            const float v = kLfoDepths[(size_t) c];
+            const bool between = (l.depth > 0 && v > 0 && v <= l.depth + 1e-4f) || (l.depth < 0 && v < 0 && v >= l.depth - 1e-4f);
+            f[(size_t) padId (5, c)] = c == sel ? sc : between ? dim (sc, 0.3f) : c == 3 ? dim (kWhite, 0.06f) : kFaint;
+        }
+    }
+    {
+        int tgt = 0;
+        if      (l.internalTargetParamID == lfo_target::velocity)    tgt = 1;
+        else if (l.internalTargetParamID == lfo_target::gate)        tgt = 2;
+        else if (l.internalTargetParamID == lfo_target::probability) tgt = 3;
+        const Rgb tc[4] { { 40, 40, 40 }, kParamCols[0], kParamCols[1], kParamCols[2] };
+        for (int c = 0; c < 4; ++c)
+            f[(size_t) padId (4, c)] = c == tgt ? tc[c] : dim (tc[c], 0.12f);
+        for (int c = 0; c < 4; ++c)
+            f[(size_t) padId (4, c + 4)] = l.midiCCNumber == kLfoCcs[(size_t) c] ? kColCc : dim (kColCc, 0.1f);
+    }
+    f[(size_t) padId (3, 0)] = l.resetOnSwitch ? Rgb { 0, 90, 30 } : Rgb { 0, 10, 3 };
+    f[(size_t) padId (3, 1)] = l.drawnSmooth ? Rgb { 90, 90, 90 } : Rgb { 10, 10, 10 };
+    f[(size_t) padId (3, 7)] = Rgb { 127, 20, 70 };
+    // Live phase meter on row 1.
+    if (ctx.lfoLive && std::abs (l.depth) > 0.001f)
+    {
+        const int pcol = juce::jlimit (0, 7, (int) (ctx.lfoPhase[(size_t) slot] * 8.0f));
+        const float b = 0.25f + 0.75f * (ctx.lfoValue[(size_t) slot] * 0.5f + 0.5f);
+        for (int c = 0; c < 8; ++c) f[(size_t) padId (1, c)] = c == pcol ? dim (sc, b) : kFaint;
+    }
+    else
+        for (int c = 0; c < 8; ++c) f[(size_t) padId (1, c)] = kFaint;
+}
+
+void Surface::renderGen (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const auto& a = proj.acts[(size_t) ctx.focusAct];
+    const auto& g = a.gen;
+    const float pulse = 0.5f + 0.5f * std::sin (ctx.pulse * juce::MathConstants<float>::twoPi);
+
+    // Row 0: actions.
+    const Rgb dice = mix (kColGen, kWhite, 0.2f + 0.3f * pulse);
+    const Rgb act0[8] { dice, kColGen,
+                        a.mode == Mode::Drum ? Rgb { 0, 40, 127 } : Rgb { 30, 30, 110 },
+                        a.mode == Mode::Drum ? Rgb { 0, 120, 30 } : Rgb { 30, 30, 110 },
+                        Rgb { 110, 0, 90 }, Rgb { 0, 100, 110 }, Rgb { 50, 50, 50 }, Rgb { 50, 50, 50 } };
+    for (int c = 0; c < 8; ++c)
+    {
+        bool avail = canGenerate (a.mode) || c >= 4;
+        if (a.mode == Mode::Chord) avail = c >= 6;
+        Rgb col = avail ? act0[c] : kOff;
+        if (avail && pressed[(size_t) padId (0, c)]) col = kWhite;
+        f[(size_t) padId (0, c)] = col;
+    }
+    if (! canGenerate (a.mode)) return;
+
+    if (a.mode == Mode::Drum)
+    {
+        for (int i = 0; i < 16; ++i)
+        {
+            const int r = 7 - i / 8, c = i % 8;
+            f[(size_t) padId (r, c)] = i >= numDrumStyles() ? kOff : i == g.drumStyle ? mix (kColGen, kWhite, 0.25f) : dim (kColGen, 0.15f);
+        }
+        fader (f, 5, g.drumDensity, Rgb { 127, 90, 0 });
+        fader (f, 4, g.drumSync,    Rgb { 110, 0, 90 });
+        fader (f, 3, g.drumGhosts,  Rgb { 0, 90, 110 });
+        fader (f, 2, g.drumHats,    Rgb { 110, 110, 0 });
+        fader (f, 1, g.drumFills,   Rgb { 0, 120, 30 });
+        return;
+    }
+
+    const Rgb roleCol[3] { rgbFromARGB (palette::kMono), Rgb { 0, 40, 127 }, rgbFromARGB (palette::kPoly) };
+    for (int c = 0; c < 3; ++c)
+    {
+        const bool avail = c < 2 || a.mode == Mode::Poly;
+        f[(size_t) padId (7, c)] = ! avail ? kOff : g.melRole == c ? roleCol[c] : dim (roleCol[c], 0.12f);
+    }
+    f[(size_t) padId (7, 4)] = g.melFollowAct >= 0 ? Rgb { 0, 120, 60 } : Rgb { 0, 12, 6 };
+    for (int c = 5; c < 8; ++c)
+        f[(size_t) padId (7, c)] = c - 4 <= g.melRange ? (c - 4 == g.melRange ? kColGen : dim (kColGen, 0.3f)) : kFaint;
+    fader (f, 6, g.melDensity, Rgb { 127, 90, 0 });
+    fader (f, 5, g.melChange,  Rgb { 110, 0, 90 });
+    fader (f, 4, g.melSmooth,  Rgb { 0, 90, 110 });
+    for (int c = 0; c < 8; ++c)
+        f[(size_t) padId (3, c)] = kGenLengths[(size_t) c] == g.melLength ? Rgb { 110, 110, 0 } : dim (Rgb { 110, 110, 0 }, 0.1f);
+    for (int c = 0; c < 7; ++c)
+        f[(size_t) padId (2, c)] = c + 1 == g.melOctave ? kColLength : dim (kColLength, 0.12f);
+}
+
+void Surface::renderKeys (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const int actIdx = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
+    const auto& a = proj.acts[(size_t) actIdx];
+    const Rgb modeCol = rgbFromARGB (palette::modeARGB (a.mode));
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c)
+        {
+            const int p = keysPitch (proj, actIdx, r, c);
+            Rgb col = kOff;
+            if (p >= 0)
+            {
+                if (a.mode == Mode::Drum)
+                    col = dim (rgbFromARGB (palette::drumLaneARGB (a, r * 4 + c)), 0.35f);
+                else
+                {
+                    const int pc = ((p % 12) + 12) % 12;
+                    col = { 10, 10, 10 };
+                    if (ctx.chordValid && ctx.chordPcs[(size_t) pc]) col = { 0, 45, 28 };
+                    if (pc == a.key) col = dim (modeCol, 0.9f);
+                }
+            }
+            if (pressed[(size_t) padId (r, c)] && p >= 0) col = { 0, 127, 0 };
+            f[(size_t) padId (r, c)] = col;
+        }
+}
+
+void Surface::renderScale (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const auto& a = proj.acts[(size_t) ctx.focusAct];
+    const Rgb modeCol = rgbFromARGB (palette::modeARGB (a.mode));
+    const auto def = scaleDefinition (a.scale);
+    auto inScale = [&] (int pc)
+    {
+        const int rel = ((pc - a.key) % 12 + 12) % 12;
+        for (int i = 0; i < def.count; ++i) if (def.steps[i] == rel) return true;
+        return false;
+    };
+    auto keyCol = [&] (int pc, bool white)
+    {
+        if (pc == a.key) return modeCol;
+        if (inScale (pc)) return white ? Rgb { 40, 40, 40 } : Rgb { 18, 18, 40 };
+        return white ? Rgb { 5, 5, 5 } : Rgb { 2, 2, 6 };
+    };
+    for (int c = 0; c < 7; ++c) f[(size_t) padId (6, c)] = keyCol (kWhiteKeys[c], true);
+    for (int c = 0; c < 8; ++c)
+        if (const int pc = blackKeyPc (c); pc >= 0) f[(size_t) padId (7, c)] = keyCol (pc, false);
+
+    for (int i = 0; i < (int) kScalePads.size(); ++i)
+    {
+        const int r = 4 - i / 8, c = i % 8;
+        f[(size_t) padId (r, c)] = kScalePads[(size_t) i] == a.scale ? kColScale : dim (kColScale, 0.12f);
+    }
+
+    const Rgb asCol { 120, 100, 0 };
+    const float onK = proj.chordAssistOn ? 1.0f : 0.45f;
+    for (int c = 0; c < 5; ++c)
+        f[(size_t) padId (2, c)] = c == proj.chordAssistVoicing ? dim (asCol, onK) : dim (asCol, 0.08f);
+    for (int c = 0; c < 3; ++c)
+        f[(size_t) padId (2, c + 5)] = c == proj.chordAssistInversion ? dim (Rgb { 127, 60, 0 }, onK) : dim (Rgb { 127, 60, 0 }, 0.08f);
+    f[(size_t) padId (1, 0)] = proj.chordAssistOn ? asCol : dim (asCol, 0.1f);
+    if (a.mode != Mode::Drum)
+        for (int c = 0; c < 3; ++c)
+            f[(size_t) padId (1, c + 2)] = c == a.chordFollow ? Rgb { 0, 120, 60 } : Rgb { 0, 12, 6 };
+    if (a.mode == Mode::Poly)
+        f[(size_t) padId (1, 6)] = proj.chordTrackAct == ctx.focusAct ? Rgb { 127, 100, 0 } : Rgb { 14, 10, 0 };
+    for (int c = 0; c < 7; ++c)
+        f[(size_t) padId (0, c)] = c - 3 == a.octaveTranspose ? kColLength : c == 3 ? dim (kColLength, 0.25f) : dim (kColLength, 0.08f);
+}
+
+void Surface::renderActs (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const int actIdx = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
+    const auto& a = proj.acts[(size_t) actIdx];
+    const int len = actLength (a);
+    const float pulse = 0.5f + 0.5f * std::sin (ctx.pulse * juce::MathConstants<float>::twoPi);
+
+    for (int i = 0; i < 16; ++i)
+    {
+        const auto& ai = proj.acts[(size_t) i];
+        Rgb col = dim (rgbFromARGB (palette::modeARGB (ai.mode)), actHasNotes (ai) ? 0.35f : 0.06f);
+        if (i == actIdx) col = mix (rgbFromARGB (palette::modeARGB (ai.mode)), kWhite, 0.25f);
+        if (ctx.playing && i == ctx.playingAct) col = mix (col, Rgb { 0, 127, 0 }, 0.3f + 0.6f * pulse);
+        const int id = padId (7 - i / 8, i % 8);
+        if (pressed[(size_t) id]) col = kWhite;
+        f[(size_t) id] = col;
+    }
+    for (int i = 0; i < 16; ++i)
+    {
+        const Rgb purple { 60, 0, 100 };
+        Rgb col = dim (purple, blockHasCells (proj.blocks[(size_t) i]) ? 0.4f : 0.08f);
+        if (i == ctx.focusBlock) col = mix (purple, kWhite, 0.3f);
+        if (ctx.playing && ctx.seqOn && i == ctx.playingBlock) col = mix (col, Rgb { 0, 127, 0 }, 0.3f + 0.6f * pulse);
+        f[(size_t) padId (5 - i / 8, i % 8)] = col;
+    }
+    for (int c = 0; c < 4; ++c)
+    {
+        const Rgb mc = rgbFromARGB (palette::modeARGB (kModePads[c]));
+        f[(size_t) padId (3, c)] = a.mode == kModePads[c] ? mc : dim (mc, 0.15f);
+        f[(size_t) padId (3, c + 4)] = len == kLengthPads[c] ? kColLength : dim (kColLength, 0.15f);
+    }
+    f[(size_t) padId (2, 0)] = ctx.seqOn  ? Rgb { 0, 110, 30 } : Rgb { 0, 12, 3 };
+    f[(size_t) padId (2, 1)] = ctx.songOn ? Rgb { 110, 0, 90 } : Rgb { 12, 0, 10 };
+    {
+        // START: pulsing while the focused Act is empty (the obvious move).
+        const Rgb startCol[4] { rgbFromARGB (palette::kDrum), Rgb { 0, 40, 127 },
+                                rgbFromARGB (palette::kPoly), rgbFromARGB (palette::kMono) };
+        const float k = actHasNotes (a) ? 0.18f : 0.5f + 0.5f * pulse;
+        for (int c = 0; c < 4; ++c)
+            f[(size_t) padId (2, c + 4)] = pressed[(size_t) padId (2, c + 4)] ? kWhite : dim (startCol[c], k);
+    }
+    const Rgb launch[5] { kColGen, kColNote, kColMod, kColScale, kColArrange };
+    for (int c = 0; c < 5; ++c) f[(size_t) padId (1, c)] = dim (launch[c], 0.5f);
+    for (int c = 0; c < (int) kActRates.size(); ++c)
+        f[(size_t) padId (0, c)] = juce::jlimit (1, 64, a.seqRateDivision) == kActRates[(size_t) c]
+                                       ? Rgb { 90, 90, 90 } : Rgb { 8, 8, 8 };
+}
+
+void Surface::renderArrange (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const int blk = juce::jlimit (0, (int) proj.blocks.size() - 1, ctx.focusBlock);
+    const auto& b = proj.blocks[(size_t) blk];
+    const int len = juce::jlimit (1, 64, b.length);
+    const int paint = brushFor (ctx);
+
+    for (int i = 0; i < 32; ++i)
+    {
+        const int cell = arrPage * 32 + i;
+        const int r = 7 - i / 8, c = i % 8;
+        Rgb col = kOff;
+        if (lengthHeld)
+            col = lengthOverlay (cell, len);
+        else if (cell < len)
+        {
+            const int ai = b.cells[(size_t) cell].actIndex;
+            if (ai >= 0 && ai < (int) proj.acts.size())
+                col = dim (rgbFromARGB (palette::modeARGB (proj.acts[(size_t) ai].mode)), actHasNotes (proj.acts[(size_t) ai]) ? 0.7f : 0.3f);
+            else if (ai == kBlockCellBlank)
+                col = { 25, 0, 0 };
+            else
+            {
+                const int carried = blockCellAct (b, cell);
+                col = carried >= 0 ? dim (rgbFromARGB (palette::modeARGB (proj.acts[(size_t) carried].mode)), 0.07f) : kFaint;
+            }
+            if (cell == ctx.playBlockCell) col = mix (col, kWhite, 0.55f);
+        }
+        if (pressed[(size_t) padId (r, c)]) col = kWhite;
+        f[(size_t) padId (r, c)] = col;
+    }
+    f[(size_t) padId (3, 0)] = paint == kBlockCellBlank ? Rgb { 127, 0, 0 } : Rgb { 20, 0, 0 };
+    f[(size_t) padId (3, 1)] = paint == kBlockCellEmpty ? Rgb { 90, 90, 90 } : Rgb { 10, 10, 10 };
+    for (int c = 0; c < 4; ++c)
+        f[(size_t) padId (3, c + 4)] = len == kBlockLengths[(size_t) c] ? kColLength : dim (kColLength, 0.12f);
+    f[(size_t) padId (2, 0)] = ctx.seqOn ? Rgb { 0, 110, 30 } : Rgb { 0, 12, 3 };
+    for (int i = 0; i < 16; ++i)
+    {
+        const auto& ai = proj.acts[(size_t) i];
+        const Rgb mc = rgbFromARGB (palette::modeARGB (ai.mode));
+        f[(size_t) padId (1 - i / 8, i % 8)] = i == paint ? mix (mc, kWhite, 0.4f) : dim (mc, actHasNotes (ai) ? 0.3f : 0.06f);
+    }
 }
 
 void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
@@ -427,106 +1539,19 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
     f.fill (kOff);
     const int actIdx = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
     const auto& a = proj.acts[(size_t) actIdx];
-    const int len = actLength (a);
     const Rgb modeCol = rgbFromARGB (palette::modeARGB (a.mode));
     const float pulse = 0.5f + 0.5f * std::sin (ctx.pulse * juce::MathConstants<float>::twoPi);
 
-    // ---- Grid ----
-    if (view == View::Step)
+    switch (view)
     {
-        for (int r = 0; r < 8; ++r)
-        {
-            const int pitch = stepRowPitch (a, actIdx, r);
-            const Rgb rowCol = a.mode == Mode::Drum
-                ? rgbFromARGB (palette::drumLaneARGB (a, (rowBase[(size_t) actIdx] == kUnset ? 0 : rowBase[(size_t) actIdx]) + r))
-                : modeCol;
-            const bool rootRow = isPitched (a.mode) && pitch >= 0 && ((pitch - a.key) % 12 + 12) % 12 == 0;
-            for (int c = 0; c < 8; ++c)
-            {
-                const int step = page * 8 + c;
-                Rgb col = kPastEnd;
-                if (lengthHeld)
-                {
-                    col = step < len ? Rgb { 0, 40, 40 } : Rgb { 6, 0, 0 };
-                    if (step == len - 1) col = { 0, 115, 115 };
-                }
-                else if (step < len && pitch >= 0)
-                {
-                    const bool beat = step % 4 == 0;
-                    col = rootRow ? (beat ? kRootBeat : kRootTint) : (beat ? kBeat : kEmpty);
-                    if (a.mode == Mode::Drum) col = dim (rowCol, beat ? 0.07f : 0.035f);
-
-                    const int origin = coveringOrigin (a, step, pitch);
-                    if (origin == step)
-                    {
-                        float v = 0.8f;
-                        for (const auto& n : a.steps[(size_t) step].notes)
-                            if (n.pitch == pitch) { v = n.velocity; break; }
-                        col = dim (rowCol, 0.3f + 0.7f * juce::jlimit (0.0f, 1.0f, v));
-                    }
-                    else if (origin >= 0)
-                        col = dim (rowCol, 0.16f);
-
-                    if (ctx.playStep == step)
-                        col = origin >= 0 ? mix (col, kWhite, 0.6f) : kPlayEmpty;
-                }
-                if (pressed[(size_t) padId (r, c)]) col = kWhite;
-                f[(size_t) padId (r, c)] = col;
-            }
-        }
-    }
-    else if (view == View::Keys)
-    {
-        for (int r = 0; r < 8; ++r)
-            for (int c = 0; c < 8; ++c)
-            {
-                const int p = keysPitch (proj, actIdx, r, c);
-                Rgb col = kOff;
-                if (p >= 0)
-                {
-                    if (a.mode == Mode::Drum)
-                        col = dim (rgbFromARGB (palette::drumLaneARGB (a, r * 4 + c)), 0.35f);
-                    else
-                    {
-                        const int pc = ((p % 12) + 12) % 12;
-                        col = { 10, 10, 10 };
-                        if (ctx.chordValid && ctx.chordPcs[(size_t) pc]) col = { 0, 45, 28 };
-                        if (pc == a.key) col = dim (modeCol, 0.9f);
-                    }
-                }
-                if (pressed[(size_t) padId (r, c)] && p >= 0) col = { 0, 127, 0 };
-                f[(size_t) padId (r, c)] = col;
-            }
-    }
-    else   // Acts
-    {
-        for (int i = 0; i < 16; ++i)
-        {
-            const auto& ai = proj.acts[(size_t) i];
-            Rgb col = dim (rgbFromARGB (palette::modeARGB (ai.mode)), actHasNotes (ai) ? 0.35f : 0.06f);
-            if (i == actIdx) col = mix (rgbFromARGB (palette::modeARGB (ai.mode)), kWhite, 0.25f);
-            if (ctx.playing && i == ctx.playingAct) col = mix (col, Rgb { 0, 127, 0 }, 0.3f + 0.6f * pulse);
-            const int id = padId (7 - i / 8, i % 8);
-            if (pressed[(size_t) id]) col = kWhite;
-            f[(size_t) id] = col;
-        }
-        for (int i = 0; i < 16; ++i)
-        {
-            const Rgb purple { 60, 0, 100 };
-            Rgb col = dim (purple, blockHasCells (proj.blocks[(size_t) i]) ? 0.4f : 0.08f);
-            if (i == ctx.focusBlock) col = mix (purple, kWhite, 0.3f);
-            if (ctx.playing && ctx.seqOn && i == ctx.playingBlock) col = mix (col, Rgb { 0, 127, 0 }, 0.3f + 0.6f * pulse);
-            f[(size_t) padId (5 - i / 8, i % 8)] = col;
-        }
-        for (int c = 0; c < 4; ++c)
-        {
-            const Rgb mc = rgbFromARGB (palette::modeARGB (kModePads[c]));
-            f[(size_t) padId (3, c)] = a.mode == kModePads[c] ? mc : dim (mc, 0.15f);
-            const Rgb lc { 0, 90, 110 };
-            f[(size_t) padId (3, c + 4)] = len == kLengthPads[c] ? lc : dim (lc, 0.15f);
-        }
-        f[(size_t) padId (2, 0)] = ctx.seqOn  ? Rgb { 0, 110, 30 } : Rgb { 0, 12, 3 };
-        f[(size_t) padId (2, 1)] = ctx.songOn ? Rgb { 110, 0, 90 } : Rgb { 12, 0, 10 };
+        case View::Step:    renderStep    (proj, ctx, f); break;
+        case View::Note:    renderNote    (proj, ctx, f); break;
+        case View::Mod:     renderMod     (proj, ctx, f); break;
+        case View::Gen:     renderGen     (proj, ctx, f); break;
+        case View::Keys:    renderKeys    (proj, ctx, f); break;
+        case View::Scale:   renderScale   (proj, ctx, f); break;
+        case View::Acts:    renderActs    (proj, ctx, f); break;
+        case View::Arrange: renderArrange (proj, ctx, f); break;
     }
 
     // ---- Buttons ----
@@ -539,15 +1564,29 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
                 f[(size_t) e.id] = pressed[(size_t) e.id] ? mix (col, kWhite, 0.5f) : col;
     };
 
-    const bool canScroll = view != View::Acts;
-    const bool canPage   = view == View::Keys || (view == View::Step && pageCount (a) > 1);
-    light (Button::Up,    canScroll ? Rgb { 30, 30, 30 } : Rgb { 3, 3, 3 });
-    light (Button::Down,  canScroll ? Rgb { 30, 30, 30 } : Rgb { 3, 3, 3 });
-    light (Button::Left,  canPage && (view == View::Keys || page > 0) ? Rgb { 30, 30, 30 } : Rgb { 3, 3, 3 });
-    light (Button::Right, canPage && (view == View::Keys || page < pageCount (a) - 1) ? Rgb { 30, 30, 30 } : Rgb { 3, 3, 3 });
-    light (Button::ViewActs, view == View::Acts ? Rgb { 60, 0, 110 } : Rgb { 8, 0, 14 });
-    light (Button::ViewStep, view == View::Step ? dim (modeCol, 1.0f) : dim (modeCol, 0.12f));
-    light (Button::ViewKeys, view == View::Keys ? Rgb { 0, 110, 40 } : Rgb { 0, 12, 4 });
+    const auto& blk = proj.blocks[(size_t) juce::jlimit (0, (int) proj.blocks.size() - 1, ctx.focusBlock)];
+    const bool pagedView = view == View::Step || view == View::Note || (view == View::Mod && modTarget >= 4);
+    const bool canUp     = view == View::Step || view == View::Keys || (view == View::Note && a.mode == Mode::Drum);
+    bool leftOk = false, rightOk = false;
+    if (view == View::Keys)        { leftOk = rightOk = true; }
+    else if (pagedView)            { leftOk = page > 0; rightOk = page < pageCount (a) - 1; }
+    else if (view == View::Mod && lfoDraw) { leftOk = lfoHalf > 0; rightOk = lfoHalf < 1; }
+    else if (view == View::Arrange) { leftOk = arrPage > 0; rightOk = arrPage < (juce::jlimit (1, 64, blk.length) - 1) / 32; }
+    const Rgb on { 30, 30, 30 }, offc { 3, 3, 3 };
+    light (Button::Up,    canUp ? on : offc);
+    light (Button::Down,  canUp ? on : offc);
+    light (Button::Left,  leftOk  ? on : offc);
+    light (Button::Right, rightOk ? on : offc);
+
+    // View buttons: lit in the colour of whichever of their views is showing.
+    light (Button::ViewActs, view == View::Acts ? kColActs : view == View::Arrange ? kColArrange
+                           : view == View::Gen  ? kColGen  : dim (kColActs, 0.13f));
+    light (Button::ViewStep, view == View::Step ? modeCol  : view == View::Note ? kColNote
+                           : view == View::Mod  ? kColMod  : dim (modeCol, 0.12f));
+    light (Button::ViewKeys, view == View::Keys ? kColKeys : view == View::Scale ? kColScale : dim (kColKeys, 0.11f));
+    light (Button::ViewGen,     view == View::Gen     ? kColGen     : dim (kColGen, 0.12f));
+    light (Button::ViewMod,     view == View::Mod     ? kColMod     : dim (kColMod, 0.12f));
+    light (Button::ViewArrange, view == View::Arrange ? kColArrange : dim (kColArrange, 0.12f));
     light (Button::Shift,  shiftHeld ? kWhite : Rgb { 14, 14, 14 });
 
     light (Button::Rec,    ctx.recArmed ? Rgb { 127, 0, 0 } : Rgb { 20, 0, 0 });

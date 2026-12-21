@@ -194,7 +194,10 @@ enum class Button
     None, Up, Down, Left, Right,
     ViewActs, ViewStep, ViewKeys, Shift,
     Rec, Undo, Clear, Duplicate, Length, Follow, Fill, Mute,
-    ActSelect   // Pro MK3 Track Select row (CC 101..108): arg = column
+    ActSelect,  // Pro MK3 Track Select row (CC 101..108): arg = column
+    // Direct view buttons on the models that have spare labelled buttons
+    // (every model reaches these views from the view buttons too).
+    ViewGen, ViewMod, ViewArrange
 };
 
 struct ButtonHit { Button button = Button::None; int arg = 0; };
@@ -226,6 +229,9 @@ inline const std::vector<ButtonEntry>& buttonTable (Model m)
         { 93, Button::ViewActs },   // Session
         { 94, Button::ViewKeys },   // Note
         { 97, Button::ViewStep },   // Sequencer
+        { 95, Button::ViewGen },    // Chord
+        { 96, Button::ViewMod },    // Custom
+        { 98, Button::ViewArrange },// Projects
         { 80, Button::Up }, { 70, Button::Down },
         { 60, Button::Clear }, { 50, Button::Duplicate }, { 30, Button::Length },   // Fixed Length
         { 10, Button::Rec },        // Record
@@ -236,6 +242,7 @@ inline const std::vector<ButtonEntry>& buttonTable (Model m)
         { 95, Button::ViewActs },   // Session
         { 96, Button::ViewKeys },   // Note
         { 97, Button::ViewStep },   // Device
+        { 98, Button::ViewGen },    // User
         { 80, Button::Shift }, { 60, Button::Undo },
         { 50, Button::Clear },      // Delete
         { 30, Button::Duplicate },

@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "GridTheoryTypes.h"
 #include <array>
 
@@ -108,6 +110,32 @@ inline int rowForPitch (Scale s, int key, int pitch, int baseOctave)
         if (d < bestDist) { bestDist = d; best = i; }
     }
     return octave * def.count + best;
+}
+
+// Chord assist (Poly): the scale-row offsets of the stack a click stamps.
+// Rows are scale degrees, so a triad is +0/+2/+4 rows and the scale gives
+// the right major / minor / diminished quality. Inversions move the lowest
+// tone(s) up an octave. Shared by the grid and the Launchpad.
+//   voicing 0 triad, 1 seventh, 2 ninth, 3 sus2, 4 sus4; inversion 0..2
+inline std::vector<int> chordAssistRowOffsets (int voicing, int inversion, Scale scale)
+{
+    std::vector<int> offs;
+    switch (juce::jlimit (0, 4, voicing))
+    {
+        default:
+        case 0: offs = { 0, 2, 4 };          break;
+        case 1: offs = { 0, 2, 4, 6 };       break;
+        case 2: offs = { 0, 2, 4, 6, 8 };    break;
+        case 3: offs = { 0, 1, 4 };          break;
+        case 4: offs = { 0, 3, 4 };          break;
+    }
+    const int degsPerOct = scaleDegreesPerOctave (scale);
+    for (int inv = juce::jlimit (0, 2, inversion); inv > 0; --inv)
+    {
+        offs.push_back (offs.front() + degsPerOct);
+        offs.erase (offs.begin());
+    }
+    return offs;
 }
 
 } // namespace gridtheory

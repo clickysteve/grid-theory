@@ -1473,7 +1473,8 @@ void ActGridComponent::paintControllerWindow (juce::Graphics& g)
     // Window rows -> grid rows. Pitched grid row r shows absolute scale row
     // r + rowScrollOffset + baseOctave * (notes per octave).
     int r0 = w.rowLo, r1 = w.rowLo + w.rowCount - 1;
-    if (! w.drum)
+    if (w.columnsOnly) { r0 = 0; r1 = rowCount() - 1; }
+    else if (! w.drum)
     {
         const int shift = rowScrollOffset + baseOctave * scaleDefinition (act.scale).count;
         r0 -= shift;
@@ -1752,27 +1753,9 @@ void ActGridComponent::mouseWheelMove (const juce::MouseEvent& e,
 
 std::vector<int> ActGridComponent::chordAssistRowOffsets() const
 {
-    // Diatonic stacking in ROW space: rows are already scale degrees, so a
-    // triad is just +0/+2/+4 rows and the scale hands us the correct
-    // major/minor/diminished quality for free.
-    std::vector<int> offs;
-    switch (juce::jlimit (0, 4, project.chordAssistVoicing))
-    {
-        default:
-        case 0: offs = { 0, 2, 4 };          break;   // triad
-        case 1: offs = { 0, 2, 4, 6 };       break;   // seventh
-        case 2: offs = { 0, 2, 4, 6, 8 };    break;   // ninth
-        case 3: offs = { 0, 1, 4 };          break;   // sus2
-        case 4: offs = { 0, 3, 4 };          break;   // sus4
-    }
-    // Inversions rotate the lowest tone(s) up an octave (in scale rows).
-    const int degsPerOct = scaleDegreesPerOctave (project.acts[(size_t) currentActIndex].scale);
-    for (int inv = juce::jlimit (0, 2, project.chordAssistInversion); inv > 0; --inv)
-    {
-        offs.push_back (offs.front() + degsPerOct);
-        offs.erase (offs.begin());
-    }
-    return offs;
+    // Shared with the Launchpad (ScaleUtil.h) so both stamp the same chord.
+    return gridtheory::chordAssistRowOffsets (project.chordAssistVoicing, project.chordAssistInversion,
+                                              project.acts[(size_t) currentActIndex].scale);
 }
 
 void ActGridComponent::mouseDown (const juce::MouseEvent& e)

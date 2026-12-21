@@ -17,6 +17,7 @@
 // unit-test target buildable — tests link only juce_core.
 #include <juce_core/juce_core.h>
 #include <array>
+#include <cmath>
 #include <optional>
 #include <vector>
 
@@ -144,8 +145,12 @@ enum class LFOShape
     Square,
     SampleHold,
     AHDEnvelope,
-    VelocityFollower
+    VelocityFollower,
+    Drawn             // appended (serialised as an int): LFOConfig::drawn, 16 points
 };
+
+// A hand-drawn LFO cycle: this many points, evenly spaced across one cycle.
+constexpr int kLfoDrawPoints = 16;
 
 struct LFOConfig
 {
@@ -163,7 +168,31 @@ struct LFOConfig
     juce::String internalTargetParamID;   // empty = no internal target (see lfo_target)
     int          midiCCNumber   = -1;     // -1 = no CC output, else 0..127
     int          midiCCChannel  = 1;      // 1..16
+
+    // Drawn shape: one value per point (-1..1), drawn in the MOD panel or on
+    // a Launchpad. Stepped by default (each point holds for 1/16 of the
+    // cycle); smooth glides linearly to the next point, wrapping round.
+    std::array<float, kLfoDrawPoints> drawn {};
+    bool         drawnSmooth    = false;
 };
+
+// Value of a drawn cycle at phase 0..1 (bipolar, before depth).
+inline float drawnLfoValue (const LFOConfig& cfg, double phase01)
+{
+    phase01 -= std::floor (phase01);
+    const double pos = phase01 * kLfoDrawPoints;
+    const int    i   = juce::jlimit (0, kLfoDrawPoints - 1, (int) pos);
+    const float  a   = juce::jlimit (-1.0f, 1.0f, cfg.drawn[(size_t) i]);
+    if (! cfg.drawnSmooth) return a;
+    const float  b   = juce::jlimit (-1.0f, 1.0f, cfg.drawn[(size_t) ((i + 1) % kLfoDrawPoints)]);
+    return a + (b - a) * (float) (pos - i);
+}
+
+inline bool drawnLfoIsEmpty (const LFOConfig& cfg)
+{
+    for (auto v : cfg.drawn) if (std::abs (v) > 1.0e-4f) return false;
+    return true;
+}
 
 // Well-known internal LFO destination IDs. The Sequencer consumes these at
 // step-fire time: velocity and gate are additive bipolar offsets on the final

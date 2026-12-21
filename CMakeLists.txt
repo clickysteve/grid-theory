@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.22)
 #   0.3.1  README split into usage guide (README.md) + build instructions
 #          (BUILDING.md), local paths scrubbed
 # -----------------------------------------------------------------------------
-project(GridTheory VERSION 0.10.0 LANGUAGES C CXX)
+project(GridTheory VERSION 0.11.0 LANGUAGES C CXX)
 # NB: C is required alongside CXX because juce_graphics pulls in SheenBidi,
 # which is a C library. Without `C` here, CMake never generates a C compile
 # rule and the linker chokes on the missing juce_graphics_Sheenbidi.c.o.
@@ -258,6 +258,7 @@ endif()
 add_executable(LaunchpadTests EXCLUDE_FROM_ALL
     Tests/LaunchpadTests.cpp
     Source/Controllers/LaunchpadSurface.cpp
+    Source/Generators.cpp
 )
 target_compile_features(LaunchpadTests PRIVATE cxx_std_17)
 target_compile_definitions(LaunchpadTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)

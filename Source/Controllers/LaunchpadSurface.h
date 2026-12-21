@@ -4,22 +4,64 @@
 // button events into Commands and renders the Project into a Frame of LED
 // colours. It never touches devices, locks or the processor, so every
 // behaviour here is unit tested (Tests/LaunchpadTests.cpp); ControllerHub
-// owns the devices and applies the Commands with undo.
+// owns the devices and applies the Commands with undo. The on-screen virtual
+// Launchpad drives the very same Surface.
 //
-// Three views, picked with the view buttons:
-//   STEP  8 steps x 8 rows of the focused Act. Pitched modes show 8 scale
-//         rows, Drum shows 8 lanes. Tap to add (pad velocity = note
-//         velocity), tap a note to remove it, hold a note and tap further
-//         right on its row to set its length. Arrows page and scroll; the
-//         page follows the playhead while FOLLOW is lit.
-//   KEYS  Play the Act's scale on an in-key grid (rows a fourth apart), or a
-//         4x4 drum pad block in Drum mode. Notes go into the plugin like a
-//         keyboard, so REC records them and Arp mode arpeggiates them. The
-//         pads themselves are handled on the MIDI thread by ControllerHub
-//         (keysPitch below) so they play without waiting for the UI.
-//   ACTS  Top two rows pick the Act (hold one and tap another to copy it),
-//         the next two pick the Block, then a row of mode + length pads and
-//         SEQ / SONG toggles.
+// Eight views. Rows are counted from the bottom (row 0) to the top (row 7).
+// The three view buttons each hold two views, plus one more with Shift:
+//
+//            tap        tap again   with Shift
+//   ACTS     ACTS       ARRANGE     GEN
+//   STEP     STEP       NOTE        MOD
+//   KEYS     KEYS       SCALE       SCALE
+//
+// Row 1 of ACTS also launches every view, and the Pro models have direct
+// buttons for GEN / MOD / ARRANGE (see LaunchpadProtocol.h).
+//
+//   STEP     8 steps x 8 rows of the focused Act. Pitched modes show 8 scale
+//            rows, Drum shows 8 lanes. Tap to add (pad velocity = note
+//            velocity), tap a note to remove it, hold a note and tap further
+//            right on its row to set its length. In Poly with chord assist
+//            on, a tap stamps the whole chord and a tap on a note clears the
+//            step, like the grid. Arrows page and scroll; the page follows
+//            the playhead while FOLLOW is lit.
+//   NOTE     The same 8 steps as faders. Row 0 picks the parameter:
+//            VEL GATE CHANCE NUDGE RATCHET COND SLIDE MUTE. Rows 1-7 set
+//            the value (7 levels). Hold one column and tap another to ramp
+//            VEL / GATE / CHANCE / NUDGE across the steps between. In Drum
+//            the per-note parameters edit one lane (the last one tapped in
+//            STEP; Up / Down change it), elsewhere every note on the step.
+//   MOD      Row 0 picks the target: LFO 1-4, CC lane 1-4. A CC lane draws
+//            per-step values over the STEP page (7 levels, hold + tap ramps
+//            at full resolution, tap the top of a bar to clear the step).
+//            An LFO shows its settings (shape / rate / depth / destination /
+//            reset / smooth, and a live phase meter); tap its target pad
+//            again to DRAW a 16-point cycle (switches the shape to Drawn;
+//            Left / Right show points 1-8 and 9-16).
+//   GEN      The pattern generators on pads. Drum: 11 styles, density /
+//            syncopation / ghosts / hats / fills faders. Mono / Poly: role
+//            (melody / bass / chords), follow the chord track, range,
+//            density / change / smooth faders, loop length, octave. Row 0:
+//            DICE (new seed), NEXT (next generation), then thin / thicken or
+//            octave down / up, mutate, humanize, rotate left / right. Fader
+//            moves re-render with the same seed; Undo / Redo browse takes.
+//   KEYS     Play the Act's scale on an in-key grid (rows a fourth apart), or a
+//            4x4 drum pad block in Drum mode. Notes go into the plugin like a
+//            keyboard, so REC records them and Arp mode arpeggiates them. The
+//            pads themselves are handled on the MIDI thread by ControllerHub
+//            (keysPitch below) so they play without waiting for the UI.
+//   SCALE    Key (a piano octave on rows 6-7, scale tones lit), scale (rows
+//            3-4), chord assist voicing + inversion (row 2), chord assist on,
+//            chord follow and chord-track (row 1), octave transpose (row 0).
+//   ACTS     Top two rows pick the Act (hold one and tap another to copy it),
+//            the next two pick the Block, then a row of mode + length pads,
+//            SEQ / SONG + START (beat / bass / chords / melody), the view
+//            launcher, and the Act's step rate.
+//   ARRANGE  The focused Block's cells on rows 4-7 (32 per page, Left /
+//            Right), the 16 Acts as brushes on rows 0-1, a BLANK and an
+//            ERASE brush plus Block length on row 3, SEQ on row 2. Tap a cell
+//            to paint it (tap again to empty it), hold one and tap another to
+//            paint the range.
 // The right column is REC, UNDO, CLEAR, DUPLICATE, LENGTH, FOLLOW, FILL,
 // MUTE on every model (see LaunchpadProtocol.h for the button map).
 
@@ -33,7 +75,58 @@
 namespace gridtheory::launchpad
 {
 
-enum class View { Step, Keys, Acts };
+enum class View { Step, Keys, Acts, Note, Mod, Gen, Scale, Arrange };
+
+const char* viewName (View);
+// One line on what the view does, for the on-screen Launchpad.
+const char* viewHint (View);
+
+// NOTE view parameters (row 0, left to right).
+enum class NoteParam { Velocity, Gate, Chance, Nudge, Ratchet, Cond, Slide, Mute };
+constexpr int kNumNoteParams = 8;
+const char* noteParamName (NoteParam);
+
+// GEN fields a fader or pad sets.
+enum class GenField { Role, Density, Change, Smooth, Length, Range, Octave, Follow,
+                      Style, Sync, Ghosts, Hats, Fills };
+
+// GEN one-shot actions (row 0, and START in ACTS).
+enum class GenAction { Dice, Next, Thin, Thicken, OctDown, OctUp, Mutate, Humanize, RotLeft, RotRight };
+
+// LFO fields the MOD view sets.
+enum class LfoField { Shape, Rate, Synced, Depth, Target, Cc, Reset, Smooth, Point, Draw };
+
+// SCALE view chord-assist fields.
+enum class AssistField { On, Voicing, Inversion };
+
+// START pads: what a new idea starts as.
+enum class StartKind { Beat, Bass, Chords, Melody };
+
+// The values behind the pads, shared with the hub and the tests.
+constexpr std::array<int, 8>   kGenLengths   { 2, 3, 4, 5, 6, 8, 12, 16 };
+constexpr std::array<int, 7>   kLfoRates     { 1, 2, 4, 8, 16, 32, 64 };     // rateDivision ids
+constexpr std::array<float, 8> kLfoDepths    { -1.0f, -0.5f, -0.25f, 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+constexpr std::array<int, 4>   kLfoCcs       { 1, 11, 71, 74 };              // CC out pads (toggle)
+constexpr std::array<int, 6>   kRatchets     { 1, 2, 3, 4, 6, 8 };
+constexpr std::array<int, 6>   kActRates     { 4, 8, 16, 32, 12, 24 };       // 1/4 1/8 1/16 1/32 1/8T 1/16T
+constexpr std::array<int, 4>   kBlockLengths { 4, 8, 16, 32 };
+// Scale pads in musical order (rows 4 then 3).
+constexpr std::array<Scale, 13> kScalePads {
+    Scale::Major, Scale::NaturalMinor, Scale::Dorian, Scale::Mixolydian,
+    Scale::PentatonicMajor, Scale::PentatonicMinor, Scale::Blues, Scale::HarmonicMinor,
+    Scale::MelodicMinor, Scale::Phrygian, Scale::Lydian, Scale::Locrian, Scale::Chromatic };
+
+// COND levels (rows 1..7 of the NOTE view's COND page).
+TrigCondition condForLevel (int level);   // level 1..7
+int           levelForCond (const TrigCondition&);   // 1..7, 0 = something else
+
+// Level (1..7) <-> value for the NOTE view and CC drawing.
+float noteLevelValue (NoteParam, int level);
+int   noteValueLevel (NoteParam, float value);
+int   ccLevelValue (int level);       // 0..127
+int   ccValueLevel (int value);       // 1..7 (0 = no value)
+float lfoLevelValue (int level);      // -1..1, row 4 = 0
+int   lfoValueLevel (float value);    // 1..7
 
 struct Command
 {
@@ -58,13 +151,33 @@ struct Command
         ToggleRec,
         ToggleMute,
         SetFill,        // flag
-        Audition        // pitch, velocity (on the Act's channel)
+        Audition,       // pitch, velocity (on the Act's channel)
+
+        StampChord,     // act, step, value = absolute scale row of the root, velocity
+        SetStepParam,   // act, step, pitch (-1 = every note), value = (int) NoteParam, f = value, flag = toggle
+        SetCc,          // act, value = lane, step, arg = 0..127 or -1 to clear
+        ClearCcLane,    // act, value = lane
+        SetLfo,         // act, value = slot, arg = (int) LfoField, step = point / int value, f = float value
+        SetGen,         // act, arg = (int) GenField, value = int value, f = float value
+        Gen,            // act, value = (int) GenAction
+        StartFrom,      // act, value = (int) StartKind
+        SetKey,         // act, value = 0..11
+        SetScale,       // act, value = (int) Scale
+        SetAssist,      // arg = (int) AssistField, value
+        SetChordFollow, // act, value = 0 off, 1 transpose, 2 snap
+        ToggleChordTrack, // act
+        SetOctave,      // act, value = octaveTranspose
+        SetActRate,     // act, value = seqRateDivision
+        SetBlockCell,   // value = block, step = cell, arg = Act index / kBlockCellEmpty / kBlockCellBlank
+        SetBlockLength  // value = block, arg = cells
     };
 
     Type  type = Type::AddNote;
     int   act = 0, step = 0, pitch = 0, value = 0;
     float velocity = 0.8f;
     bool  flag = false;
+    int   arg = 0;
+    float f = 0.0f;
 };
 
 // Everything the surface reads besides the Project. Filled by the hub each
@@ -77,11 +190,15 @@ struct Context
     int  playStep   = -1;    // focused Act's current step while it is the one playing, else -1
     int  playingAct = -1;
     int  playingBlock = -1;
+    int  playBlockCell = -1; // focused Block's current cell while it is the one playing, else -1
     bool recArmed = false, muted = false, fill = false;
     bool canUndo  = false, canRedo = false;
     bool seqOn    = false, songOn = false;
     bool chordValid = false;             // chord-track chord at the playhead, for KEYS
     std::array<bool, 12> chordPcs {};
+    // The focused Act's LFO slots (UI mirrors), live while it is playing.
+    bool lfoLive = false;
+    std::array<float, 4> lfoPhase {}, lfoValue {};
     float pulse = 0.0f;                  // 0..1, drives pulsing LEDs
 };
 
@@ -95,6 +212,7 @@ public:
     View  getView() const    { return view; }
     void  setView (View v)   { view = v; holds.clear(); }
     bool  isFollowing() const { return follow; }
+    bool  isShiftHeld() const { return shiftHeld; }
 
     // Per tick, before handle/render: recentres on Act changes, applies
     // playhead follow, clamps the page.
@@ -110,7 +228,8 @@ public:
     // KEYS view: the pitch a grid pad plays for the focused Act, -1 = none.
     int keysPitch (const Project&, int act, int row, int col) const;
 
-    // The STEP view's window, so the editor can outline it on the grid.
+    // The STEP-page window, so the editor can outline it on the grid (STEP,
+    // NOTE and the CC lanes of MOD).
     struct Window
     {
         bool valid = false;
@@ -118,6 +237,7 @@ public:
         int  stepBegin = 0, stepCount = 8;
         int  rowLo = 0, rowCount = 8;   // absolute scale rows (base octave 0), or drum lanes
         bool drum = false;
+        bool columnsOnly = false;       // NOTE / MOD: outline the steps, not the rows
     };
     Window window (const Project&, const Context&) const;
 
@@ -125,18 +245,30 @@ public:
     int stepRowPitch (const Act&, int actIdx, int row) const;
 
     int getPage() const { return page; }
+    NoteParam getNoteParam() const { return noteParam; }
+    int  getModTarget() const { return modTarget; }
+    bool isLfoDrawing() const { return lfoDraw; }
+    int  getNoteLane() const { return noteLane; }
+    // The ARRANGE brush: an Act index, kBlockCellBlank or kBlockCellEmpty (erase).
+    int  brushFor (const Context&) const;
+
+    // Hold a button or pad without a second finger (the virtual Launchpad's
+    // right-click). Latched ids stay pressed until latched again.
+    bool isPressed (int id) const { return id >= 0 && id < kNumIds && pressed[(size_t) id]; }
 
 private:
     static constexpr int kUnset = -100000;
+    static constexpr int kBrushFocus = -100;   // brush = whatever Act is focused
 
     struct Hold
     {
         int  id = -1;
-        int  step = -1;          // absolute step (STEP) or Act index (ACTS)
+        int  step = -1;          // absolute step (STEP / NOTE / MOD), Act index (ACTS), cell (ARRANGE)
         int  pitch = -1;
+        int  level = 0;          // NOTE / MOD: the level pressed
         bool pendingRemove = false;
         int  removeStep = -1;    // origin of the note a release would remove
-        bool used = false;       // consumed by a tie / copy: the release does nothing
+        bool used = false;       // consumed by a tie / copy / ramp: the release does nothing
     };
 
     Model model;
@@ -150,21 +282,49 @@ private:
     std::vector<Hold> holds;
     std::array<bool, kNumIds> pressed {};   // lit while held (KEYS pads, buttons)
 
+    NoteParam noteParam = NoteParam::Velocity;
+    int   noteLane  = 0;         // Drum: lane the NOTE view's per-note params edit
+    int   modTarget = 4;         // 0..3 LFO slots, 4..7 CC lanes
+    bool  lfoDraw   = false;     // LFO target: drawing page (else settings)
+    int   lfoHalf   = 0;         // drawing page: points 0-7 or 8-15
+    int   arrPage   = 0;         // ARRANGE: cells 0-31 or 32-63
+    int   brush     = kBrushFocus;
+
     Hold* findHold (int id);
     void  dropHold (int id);
     void  recentre (const Project&, int act);
     void  clampRowBase (const Project&, int act);
-    void  handleStep (const Project&, const Context&, int id, bool pressed, float vel, std::vector<Command>&);
-    void  handleActs (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
-    void  handleButton (const Project&, const Context&, ButtonHit, bool pressed, std::vector<Command>&);
+    void  handleStep    (const Project&, const Context&, int id, bool pressed, float vel, std::vector<Command>&);
+    void  handleNote    (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
+    void  handleMod     (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
+    void  handleGen     (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
+    void  handleScale   (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
+    void  handleActs    (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
+    void  handleArrange (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
+    void  handleButton  (const Project&, const Context&, ButtonHit, bool pressed, std::vector<Command>&);
+    void  pressViewButton (View primary, View again, View shifted);
     void  scroll (const Project&, const Context&, int rows);
     int   pageCount (const Act&) const;
     int   rowsPerScroll (const Act&) const;
+    int   notePitchFilter (const Act&) const;   // NOTE: lane note in Drum, -1 elsewhere
+
+    void  renderStep    (const Project&, const Context&, Frame&) const;
+    void  renderNote    (const Project&, const Context&, Frame&) const;
+    void  renderMod     (const Project&, const Context&, Frame&) const;
+    void  renderGen     (const Project&, const Context&, Frame&) const;
+    void  renderKeys    (const Project&, const Context&, Frame&) const;
+    void  renderScale   (const Project&, const Context&, Frame&) const;
+    void  renderActs    (const Project&, const Context&, Frame&) const;
+    void  renderArrange (const Project&, const Context&, Frame&) const;
 };
 
 // A note's origin step covering (step, pitch): the note itself when it starts
 // there, else the nearest earlier note of that pitch long enough to reach it.
 // Returns -1 when the cell is empty.
 int coveringOrigin (const Act&, int step, int pitch);
+
+// The Act a Block cell plays (stamped, or carried forward from an earlier
+// cell, wrapping round), -1 = nothing / BLANK.
+int blockCellAct (const Block&, int cell);
 
 } // namespace gridtheory::launchpad

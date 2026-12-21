@@ -500,6 +500,49 @@ dropped when all 8 strings are busy. So it works today as a sound module
 or as a note source for Rec; a Launchpad-style integration is not possible.
 **Next:** plug in a Launchpad in Logic; untick it in Settings > MIDI >
 Inputs; check programmer mode engages, STEP entry, KEYS + Rec, ACTS copy.
+Controller views batch (2026-12-21, v0.11.0): the Launchpad grew from 3
+views to 8, plus on-screen pads. **VIEWS** (`LaunchpadSurface`): view
+buttons cycle (STEP -> NOTE, Shift+STEP = MOD; ACTS -> ARRANGE, Shift+ACTS
+= GEN; KEYS -> SCALE); Pro MK3 Chord/Custom/Projects (95/96/98) and 2015
+Pro User (98) are direct GEN/MOD/ARRANGE buttons (`Button::ViewGen` etc.,
+labels from the manuals' layout figures as before). NOTE = per-step
+VEL/GATE/CHANCE/NUDGE/RATCHET/COND/SLIDE/MUTE bars (levels 1..7 via
+`noteLevelValue`, hold+tap ramps, Drum edits `noteLane`). MOD = CC lanes
+(7 levels, ramps at full res) and LFO settings + a 16-point DRAW page.
+GEN = generator faders/styles/roles + DICE/NEXT/THIN/THICKEN/OCT/MUTATE/
+HUMANIZE/ROTATE. SCALE = key/scale/chord assist/follow/chord track/octave.
+ACTS gained START pads, a view launcher and the step rate. ARRANGE paints
+Act brushes into Block cells (BLANK/ERASE brushes, lengths, playhead from
+`Context::playBlockCell`). STEP + chord assist stamps chords
+(`chordAssistRowOffsets` moved to ScaleUtil.h, shared with the grid).
+**HUB** (`ControllerHub::apply`): every new Command goes through the usual
+snapshot-outside / mutate-inside discipline; tags `lp-note` / `lp-cc` /
+`lp-lfo` / `lp-gen` / `lp-scale` / `lp-block` coalesce drags.
+`transformSteps` = the editor's transformAct (heap Act, steps swapped back,
+gen stored with the result); `regenerate` / `startFrom` / `chordSourceFor`
+port the editor's generator + START logic. Hardware generation does NOT
+join the editor's KEEP/REVERT run (the run just ends when the steps change);
+UNDO steps back through takes. **DRAWN LFO**: `LFOShape::Drawn` (appended),
+`LFOConfig::drawn[16]` + `drawnSmooth` (serialised as `drawn` / `drawnSmooth`
+on `<LFO>` when set), `LFOEngine::evaluateShape` / `seedDrawnFrom` (picking
+Drawn starts from the old shape). LfoPanel previews are drawable with the
+mouse (crosshair; right-click menu: Smooth, Draw from, Clear).
+**PADS** (`UI/VirtualLaunchpad.h`, rail Pads button, 250px dock right of the
+grid, mutually exclusive with the Inspector): drives the same Surface via
+`ControllerHub::virtualPad` / `setVirtualActive`; the hub renders whenever
+hardware OR the panel is active (any instance, not just the owner).
+Right/Cmd-click latches a pad (hold gestures with a mouse). Layout
+(Mini MK3 / X / Pro MK3) is a machine-level pref (`virtualModel`); with
+hardware connected it mirrors that model. `injectLiveNote` now has a
+producer SpinLock (two producers: MIDI thread + message thread). Rail TOOLS
+buttons shrank to 20px so five fit in the old 128px. Grid outline gained
+`columnsOnly` (NOTE / MOD outline the steps, every row).
+Headless render tip: `createComponentSnapshot` of the whole editor crashes
+in JUCE text shaping in the cloud container; snapshotting a child component
+(e.g. the pads panel) works.
+**Next:** check in Logic with the Pads panel before buying hardware: GEN
+DICE/faders on a Drum and a Mono Act, NOTE ramps, MOD drawing an LFO into a
+CC, ARRANGE painting a Block with SEQ on.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
@@ -613,7 +656,7 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Sequencer layers:** Song > Block > Act
 - **Modes:** Mono / Poly / Drum / Arp / Chord
 - **Settings modal tabs:** Presets / MIDI / Clock / Display / Controllers
-- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Inspect, MOD)
+- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Inspect, MOD, Pads)
 - **LFOs:** rail MOD button, not a Settings tab (moved out 2026-07-30)
 - **LFOs:** 4 per Act
 

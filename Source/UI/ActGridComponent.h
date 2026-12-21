@@ -117,10 +117,11 @@ public:
         bool valid = false;
         int  act = 0, stepBegin = 0, stepCount = 8, rowLo = 0, rowCount = 8;
         bool drum = false;
+        bool columnsOnly = false;   // NOTE / MOD views: the steps, every row
         bool operator== (const ControllerWindow& o) const
         {
             return valid == o.valid && act == o.act && stepBegin == o.stepBegin && stepCount == o.stepCount
-                && rowLo == o.rowLo && rowCount == o.rowCount && drum == o.drum;
+                && rowLo == o.rowLo && rowCount == o.rowCount && drum == o.drum && columnsOnly == o.columnsOnly;
         }
     };
     void setControllerWindow (const ControllerWindow& w) { if (! (w == controllerWindow)) { controllerWindow = w; repaint(); } }

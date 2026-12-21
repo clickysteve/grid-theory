@@ -237,6 +237,7 @@ private:
     struct LiveNote { juce::uint8 channel = 1, pitch = 60, velocity = 0; bool on = false; };
     std::array<LiveNote, 256> liveNoteBuf {};
     juce::AbstractFifo        liveNoteFifo { 256 };
+    juce::SpinLock            liveNoteProducerLock;   // two producers: MIDI thread + on-screen pads
     juce::MidiBuffer          liveScratch;
 
     // External MIDI output

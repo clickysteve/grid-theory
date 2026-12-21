@@ -817,6 +817,14 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         if (f.step >= 0) actGrid.showConditionMenu (f.step, pos);
     };
     inspector.onClose     = [this] { toggleInspector(); };
+
+    stylise (padsBtn, false);
+    addAndMakeVisible (padsBtn);
+    padsBtn.setTooltip ("Pads: an on-screen Launchpad. Mirrors a connected one, or stands in "
+                        "for it so every view works with a mouse. Right-click a pad to hold it.");
+    padsBtn.onClick = [this] { togglePads(); };
+    addChildComponent (padsPanel);
+    padsPanel.onClose = [this] { togglePads(); };
     actGrid.onFocusChanged = [this] { refreshInspector(); };
 
     addChildComponent (startCard);
@@ -995,7 +1003,7 @@ GridTheoryEditor::~GridTheoryEditor()
                      &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
                      &modeConfigBtn, &clearBtn, &ccBtn, &followBtn, &recButton, &arpLatchBtn, &chordAssistBtn,
-                     &eraseBtn, &genBtn, &inspectBtn, &lfoBtn,
+                     &eraseBtn, &genBtn, &inspectBtn, &lfoBtn, &padsBtn,
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
@@ -2430,9 +2438,24 @@ void GridTheoryEditor::drainRecording()
     refreshInspector();
 }
 
+void GridTheoryEditor::togglePads()
+{
+    const bool show = ! padsPanel.isVisible();
+    if (show && inspector.isVisible()) toggleInspector();
+    padsPanel.setVisible (show);
+    padsBtn.setToggleState (show, juce::dontSendNotification);
+    layoutContent();
+    content.repaint();
+}
+
 void GridTheoryEditor::toggleInspector()
 {
     const bool show = ! inspector.isVisible();
+    if (show && padsPanel.isVisible())
+    {
+        padsPanel.setVisible (false);
+        padsBtn.setToggleState (false, juce::dontSendNotification);
+    }
     inspector.setVisible (show);
     inspectBtn.setToggleState (show, juce::dontSendNotification);
     actGrid.setShowFocus (show);
@@ -2892,7 +2915,7 @@ void GridTheoryEditor::timerCallback()
     {
         auto& hub = processor.getControllers();
         ActGridComponent::ControllerWindow w;
-        if (hub.isOwner() && hub.isLaunchpadConnected())
+        if ((hub.isOwner() && hub.isLaunchpadConnected()) || padsPanel.isVisible())
         {
             const auto lw = hub.getLaunchpadWindow();
             w.valid = lw.valid;
@@ -2902,6 +2925,7 @@ void GridTheoryEditor::timerCallback()
             w.rowLo = lw.rowLo;
             w.rowCount = lw.rowCount;
             w.drum = lw.drum;
+            w.columnsOnly = lw.columnsOnly;
         }
         actGrid.setControllerWindow (w);
     }
@@ -3205,13 +3229,17 @@ void GridTheoryEditor::layoutContent()
         {
             auto t = tools;
             railToolsCapR = t.removeFromTop (16);
-            eraseBtn.setBounds (t.removeFromTop (24));
-            t.removeFromTop (4);
-            genBtn  .setBounds (t.removeFromTop (24));
-            t.removeFromTop (4);
-            inspectBtn.setBounds (t.removeFromTop (24));
-            t.removeFromTop (4);
-            lfoBtn  .setBounds (t.removeFromTop (24));
+            // Five 20px buttons with 3px gaps: the same 112px the four 24px
+            // ones took, so the Acts panel above keeps its height.
+            eraseBtn.setBounds (t.removeFromTop (20));
+            t.removeFromTop (3);
+            genBtn  .setBounds (t.removeFromTop (20));
+            t.removeFromTop (3);
+            inspectBtn.setBounds (t.removeFromTop (20));
+            t.removeFromTop (3);
+            lfoBtn  .setBounds (t.removeFromTop (20));
+            t.removeFromTop (3);
+            padsBtn .setBounds (t.removeFromTop (20));
         }
 
         // VIEW 2x2 cluster, sitting directly above TOOLS: scroll pair over
@@ -3327,6 +3355,8 @@ void GridTheoryEditor::layoutContent()
     // Inspector docks to the right of the grid when open.
     if (inspector.isVisible())
         inspector.setBounds (mainArea.removeFromRight (190).reduced (0, 6).withTrimmedRight (6));
+    if (padsPanel.isVisible())
+        padsPanel.setBounds (mainArea.removeFromRight (250).reduced (0, 6).withTrimmedRight (6));
 
     actGrid.setBounds (mainArea.reduced (6, 6));
 

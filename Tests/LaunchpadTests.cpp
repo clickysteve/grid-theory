@@ -495,6 +495,182 @@ int main()
         }
     }
 
+
+    // --- v0.11 views: view buttons ---
+    {
+        Rig r;   // X: 95 ACTS (Session), 96 STEP, 97 KEYS, 98 SHIFT
+        CHECK (r.s.getView() == View::Step, "starts in STEP");
+        r.tap (96); CHECK (r.s.getView() == View::Note, "STEP again = NOTE");
+        r.tap (96); CHECK (r.s.getView() == View::Step, "and back to STEP");
+        r.press (98); r.tap (96); r.release (98);
+        CHECK (r.s.getView() == View::Mod, "SHIFT + STEP = MOD");
+        r.tap (95); CHECK (r.s.getView() == View::Acts, "ACTS");
+        r.tap (95); CHECK (r.s.getView() == View::Arrange, "ACTS again = ARRANGE");
+        r.press (98); r.tap (95); r.release (98);
+        CHECK (r.s.getView() == View::Gen, "SHIFT + ACTS = GEN");
+        r.tap (97); r.tap (97);
+        CHECK (r.s.getView() == View::Scale, "KEYS again = SCALE");
+
+        Rig pro; pro.s.setModel (Model::ProMk3);
+        pro.tap (95); CHECK (pro.s.getView() == View::Gen, "Pro MK3 Chord button = GEN");
+        pro.tap (96); CHECK (pro.s.getView() == View::Mod, "Pro MK3 Custom button = MOD");
+        pro.tap (98); CHECK (pro.s.getView() == View::Arrange, "Pro MK3 Projects button = ARRANGE");
+    }
+
+    // --- NOTE view: per-step levels, per-note targets, ramps ---
+    {
+        Rig r;
+        auto& a = r.proj.acts[0];
+        for (int s = 0; s < 5; ++s) { Note n; n.pitch = 60; a.steps[(size_t) s].notes.push_back (n); }
+        r.s.setView (View::Note);
+        r.tap (padId (7, 2));
+        auto* c = r.first (Command::Type::SetStepParam);
+        CHECK (c != nullptr && c->step == 2 && c->value == (int) NoteParam::Velocity && std::abs (c->f - 1.0f) < 1e-4f,
+               "NOTE: top row = full velocity on that step");
+        r.tap (padId (3, 6));
+        CHECK (! r.has (Command::Type::SetStepParam), "NOTE: velocity needs a note on the step");
+
+        r.tap (padId (0, 3));   // NUDGE
+        CHECK (r.s.getNoteParam() == NoteParam::Nudge, "bottom row picks the parameter");
+        r.tap (padId (4, 6));
+        c = r.first (Command::Type::SetStepParam);
+        CHECK (c != nullptr && c->step == 6 && std::abs (c->f) < 1e-4f, "NUDGE row 4 = centre, no note needed");
+
+        r.tap (padId (0, 0));   // back to VEL, then hold step 0 low and tap step 4 high
+        r.press (padId (1, 0));
+        r.press (padId (7, 4));
+        int n = 0; float lo = 2.0f, hi = -1.0f;
+        for (auto& cc : r.cmds)
+            if (cc.type == Command::Type::SetStepParam) { ++n; lo = juce::jmin (lo, cc.f); hi = juce::jmax (hi, cc.f); }
+        CHECK (n == 5 && std::abs (lo - 1.0f / 7.0f) < 1e-4f && std::abs (hi - 1.0f) < 1e-4f, "hold + tap ramps velocity across the steps");
+        r.release (padId (7, 4)); r.release (padId (1, 0));
+
+        r.tap (padId (0, 6));   // SLIDE is Mono only
+        CHECK (r.s.getNoteParam() != NoteParam::Slide, "SLIDE cannot be picked outside Mono");
+    }
+
+    // --- GEN view ---
+    {
+        Rig r;
+        auto& a = r.proj.acts[0];
+        a.mode = Mode::Drum;
+        addDrumLanes (a);
+        r.s.setView (View::Gen);
+        r.tap (padId (0, 0));
+        auto* c = r.first (Command::Type::Gen);
+        CHECK (c != nullptr && c->value == (int) GenAction::Dice, "GEN: bottom-left = DICE");
+        r.tap (padId (0, 2));
+        CHECK (r.first (Command::Type::Gen) && r.first (Command::Type::Gen)->value == (int) GenAction::Thin, "Drum: THIN");
+        r.tap (padId (5, 7));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Density && std::abs (c->f - 1.0f) < 1e-4f, "Drum: density fader");
+        r.tap (padId (7, 1));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Style && c->value == 1, "Drum: style pads");
+
+        a.mode = Mode::Arp;
+        r.tap (padId (0, 0));
+        CHECK (! r.has (Command::Type::Gen), "Arp: no generator");
+        r.tap (padId (0, 4));
+        CHECK (r.first (Command::Type::Gen) && r.first (Command::Type::Gen)->value == (int) GenAction::Mutate, "Arp: transforms still work");
+
+        a.mode = Mode::Mono;
+        r.tap (padId (7, 2));
+        CHECK (! r.has (Command::Type::SetGen), "Mono: no CHORDS role");
+        r.tap (padId (3, 7));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Length && c->value == 16, "pitched: register length row");
+    }
+
+    // --- MOD view: CC lane values, LFO settings, drawing ---
+    {
+        Rig r;
+        r.s.setView (View::Mod);
+        CHECK (r.s.getModTarget() == 4, "MOD starts on CC lane 1");
+        r.tap (padId (7, 2));
+        auto* c = r.first (Command::Type::SetCc);
+        CHECK (c != nullptr && c->step == 2 && c->value == 0 && c->arg == 127, "CC: top row = 127");
+
+        r.tap (padId (0, 0));
+        CHECK (r.s.getModTarget() == 0 && ! r.s.isLfoDrawing(), "LFO 1 settings");
+        r.tap (padId (7, 3));
+        c = r.first (Command::Type::SetLfo);
+        CHECK (c != nullptr && c->value == 0 && c->arg == (int) LfoField::Shape && c->step == 3, "LFO shape row");
+        r.tap (padId (4, 1));
+        c = r.first (Command::Type::SetLfo);
+        CHECK (c != nullptr && c->arg == (int) LfoField::Target && c->step == 1, "LFO target: velocity");
+
+        r.tap (padId (0, 0));   // again: draw
+        CHECK (r.s.isLfoDrawing() && r.has (Command::Type::SetLfo), "tap the LFO again to draw (turns the shape to Drawn)");
+        r.tap (padId (7, 5));
+        c = r.first (Command::Type::SetLfo);
+        CHECK (c != nullptr && c->arg == (int) LfoField::Point && c->step == 5 && std::abs (c->f - 1.0f) < 1e-4f,
+               "drawing: top row = +1 at that point");
+        r.tap (padId (1, 5));
+        CHECK (r.first (Command::Type::SetLfo) && std::abs (r.first (Command::Type::SetLfo)->f + 1.0f) < 1e-4f,
+               "drawing: bottom row = -1");
+        CHECK (std::abs (lfoLevelValue (4)) < 1e-6f, "row 4 is the centre line");
+    }
+
+    // --- SCALE view ---
+    {
+        Rig r;
+        r.s.setView (View::Scale);
+        r.tap (padId (6, 4));
+        CHECK (r.first (Command::Type::SetKey) && r.first (Command::Type::SetKey)->value == 7, "white keys: G");
+        r.tap (padId (7, 1));
+        CHECK (r.first (Command::Type::SetKey) && r.first (Command::Type::SetKey)->value == 1, "black keys: C#");
+        r.tap (padId (3, 0));
+        CHECK (r.first (Command::Type::SetScale) && r.first (Command::Type::SetScale)->value == (int) kScalePads[8],
+               "second scale row");
+        r.tap (padId (1, 0));
+        auto* c = r.first (Command::Type::SetAssist);
+        CHECK (c != nullptr && c->arg == (int) AssistField::On && c->value == 1, "chord assist on");
+    }
+
+    // --- STEP with chord assist: a tap stamps a chord and auditions it ---
+    {
+        Rig r;
+        r.proj.chordAssistOn = true;
+        r.tap (padId (0, 0));
+        int auditions = 0;
+        for (auto& c : r.cmds) auditions += c.type == Command::Type::Audition ? 1 : 0;
+        CHECK (r.has (Command::Type::StampChord) && auditions == 3, "chord assist stamps a triad");
+        CHECK (chordAssistRowOffsets (1, 0, Scale::Major) == std::vector<int> ({ 0, 2, 4, 6 }), "7th offsets");
+        CHECK (chordAssistRowOffsets (0, 1, Scale::Major) == std::vector<int> ({ 2, 4, 7 }), "first inversion lifts the root an octave");
+    }
+
+    // --- ARRANGE: paint Acts into Block cells ---
+    {
+        Rig r;
+        r.ctx.focusAct = 2;
+        r.s.setView (View::Arrange);
+        r.tap (padId (7, 0));
+        auto* c = r.first (Command::Type::SetBlockCell);
+        CHECK (c != nullptr && c->step == 0 && c->arg == 2, "the focused Act is the default brush");
+        r.tap (padId (0, 3));   // brush = Act L (row 0 = Acts I..P)
+        r.tap (padId (6, 1));
+        c = r.first (Command::Type::SetBlockCell);
+        CHECK (c != nullptr && c->step == 9 && c->arg == 11, "brush pads pick the Act");
+        r.proj.blocks[0].cells[9].actIndex = 11;
+        r.tap (padId (6, 1));
+        c = r.first (Command::Type::SetBlockCell);
+        CHECK (c != nullptr && c->arg == kBlockCellEmpty, "tapping the same Act again empties the cell");
+        r.tap (padId (3, 0));   // BLANK brush
+        r.tap (padId (7, 2));
+        c = r.first (Command::Type::SetBlockCell);
+        CHECK (c != nullptr && c->arg == kBlockCellBlank, "BLANK brush");
+    }
+
+    // --- ACTS: START pads on an empty Act ---
+    {
+        Rig r;
+        r.s.setView (View::Acts);
+        r.tap (padId (2, 6));
+        auto* c = r.first (Command::Type::StartFrom);
+        CHECK (c != nullptr && c->value == (int) StartKind::Chords, "START: Beat / Bass / Chords / Melody");
+    }
+
     if (failures == 0) { std::cout << "all launchpad tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

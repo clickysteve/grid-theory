@@ -68,7 +68,20 @@ public:
     // Launchpad outputs found on the system (name, identifier).
     static juce::Array<juce::MidiDeviceInfo> findLaunchpadOutputs();
 
+    // ---- Virtual Launchpad (the editor's on-screen pads) ----
+    // Drives the same Surface as the hardware, so both always agree. Works in
+    // any instance, owner or not; with a Launchpad connected it mirrors it.
+    void setVirtualActive (bool on);
+    void virtualPad (int id, bool pressed, float velocity);   // message thread
+    const gridtheory::launchpad::Frame& getFrame() const { return lastFrame; }
+    const gridtheory::launchpad::Surface& getSurface() const { return surface; }
+    gridtheory::launchpad::Model getSurfaceModel() const { return surface.getModel(); }
+    // The layout the virtual pads show when no Launchpad is connected.
+    static gridtheory::launchpad::Model getVirtualModel();
+    static void setVirtualModel (gridtheory::launchpad::Model);
+
 private:
+    struct PadEventV { int id = 0; bool pressed = false; float velocity = 0.0f; };
     void timerCallback() override;
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
 
@@ -81,6 +94,14 @@ private:
 
     gridtheory::launchpad::Context buildContext();   // call under the state lock
     void apply (const gridtheory::launchpad::Command&);
+    // Copy the Act's steps out, run fn on them unlocked, swap them back, with
+    // an undo snapshot first (coalesced when tag is given). Like the editor's
+    // transformAct. `gen` (optional) is stored with the result.
+    void transformSteps (int act, const std::function<void (gridtheory::Act&)>& fn,
+                         const char* coalesceTag, const gridtheory::GenSettings* gen = nullptr);
+    void regenerate (int act, const gridtheory::GenSettings& g, const char* coalesceTag);
+    void startFrom (int act, gridtheory::launchpad::StartKind);
+    int  chordSourceFor (int act) const;   // chord track, else the first Poly Act with notes; -1 = none
     void updateLaunchpad();
     void updateLinn();
     void sendRaw (const std::vector<uint8_t>& bytes);   // SysEx (F0..F7) or a 3-byte message
@@ -97,6 +118,13 @@ private:
     gridtheory::launchpad::Frame   sentFrame {};
     bool forceFullFrame = true;
     gridtheory::launchpad::Surface::Window lastWindow;
+    gridtheory::launchpad::Frame   lastFrame {};
+    juce::Random                   rng;   // message thread: generator seeds, mutate, humanize
+
+    // Virtual pads (message thread only).
+    bool virtualActive = false;
+    std::vector<PadEventV> virtualEvents;
+    std::array<int, gridtheory::launchpad::kNumIds> virtualSounding;
 
     // MIDI thread -> message thread
     struct PadEvent { int id = 0; bool pressed = false; float velocity = 0.0f; };

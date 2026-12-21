@@ -4,6 +4,10 @@
 #include "../PluginProcessor.h"
 #include "../ChordTrack.h"
 #include "../SeqHelpers.h"
+#include "../ScaleUtil.h"
+#include "../Generators.h"
+#include "../PatternHelpers.h"
+#include "../LFOEngine.h"
 
 using namespace gridtheory;
 using launchpad::Command;
@@ -22,6 +26,7 @@ namespace
         bool linnEnabled      = false;
         bool linnChordAccent  = true;
         juce::String launchpadChoice;
+        launchpad::Model virtualModel = launchpad::Model::MiniMk3;
         std::unique_ptr<juce::PropertiesFile> props;
 
         Registry()
@@ -36,6 +41,9 @@ namespace
             linnEnabled      = props->getBoolValue ("linnLights", false);
             linnChordAccent  = props->getBoolValue ("linnChordAccent", true);
             launchpadChoice  = props->getValue ("launchpadDevice", {});
+            const int vm     = props->getIntValue ("virtualModel", (int) launchpad::Model::MiniMk3);
+            virtualModel     = (vm == (int) launchpad::Model::X || vm == (int) launchpad::Model::ProMk3)
+                                   ? (launchpad::Model) vm : launchpad::Model::MiniMk3;
         }
 
         void save()
@@ -44,6 +52,7 @@ namespace
             props->setValue ("linnLights",       linnEnabled);
             props->setValue ("linnChordAccent",  linnChordAccent);
             props->setValue ("launchpadDevice",  launchpadChoice);
+            props->setValue ("virtualModel",     (int) virtualModel);
             props->saveIfNeeded();
         }
     };
@@ -108,6 +117,17 @@ void ControllerHub::setLinnChordAccent (bool on)
     r.save();
 }
 
+launchpad::Model ControllerHub::getVirtualModel() { return registry().virtualModel; }
+
+void ControllerHub::setVirtualModel (launchpad::Model m)
+{
+    auto& r = registry();
+    r.virtualModel = m;
+    r.save();
+    for (auto* h : r.hubs)
+        if (h->lpOut == nullptr) { h->surface.setModel (m); h->forceFullFrame = true; }
+}
+
 // ---------------------------------------------------------------------------
 // Lifetime and ownership
 // ---------------------------------------------------------------------------
@@ -116,6 +136,9 @@ ControllerHub::ControllerHub (GridTheoryProcessor& p) : processor (p)
 {
     for (auto& k : keysPitch) k.store (-1);
     keysSounding.fill (-1);
+    virtualSounding.fill (-1);
+    virtualEvents.reserve (64);
+    surface.setModel (registry().virtualModel);
     cmds.reserve (1024);   // surface.handle appends under the state lock: never grow there
 
     auto& r = registry();
@@ -293,7 +316,8 @@ void ControllerHub::closeLaunchpad()
     lpModelAtomic.store (launchpad::Model::None);
     lpName.clear();
     sentFrame = {};
-    lastWindow = {};
+    surface.setModel (registry().virtualModel);   // the virtual pads carry on
+    if (! virtualActive) lastWindow = {};
 }
 
 void ControllerHub::openLinn (const juce::MidiDeviceInfo& outInfo)
@@ -376,10 +400,53 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput*, const juce::Mid
 
 void ControllerHub::timerCallback()
 {
-    if (! isOwner()) return;
-    if (tick++ % 45 == 0) housekeeping();   // ~1.5 s: plug / unplug detection
-    if (lpOut != nullptr)   updateLaunchpad();
-    if (linnOut != nullptr && tick % 6 == 0) updateLinn();
+    const bool owner = isOwner();
+    if (owner && tick % 45 == 0) housekeeping();   // ~1.5 s: plug / unplug detection
+    ++tick;
+    if (lpOut != nullptr || virtualActive) updateLaunchpad();
+    if (owner && linnOut != nullptr && tick % 6 == 0) updateLinn();
+}
+
+void ControllerHub::setVirtualActive (bool on)
+{
+    if (virtualActive == on) return;
+    virtualActive = on;
+    if (! on)
+    {
+        // End anything the mouse was holding in KEYS.
+        for (auto& k : virtualSounding)
+            if (k >= 0) { processor.injectLiveNote ((k >> 8) & 0x1F, k & 0x7F, 0.0f, false); k = -1; }
+        // Deliver what is queued (the panel releases its latched pads just
+        // before this): dropping it would leave SHIFT / CLEAR / a hold stuck
+        // in the surface, which the hardware shares.
+        if (! virtualEvents.empty()) updateLaunchpad();
+        if (lpOut == nullptr) lastWindow = {};
+    }
+}
+
+void ControllerHub::virtualPad (int id, bool down, float vel)
+{
+    if (id < 0 || id >= launchpad::kNumIds) return;
+    if (launchpad::isGridPad (id))
+    {
+        auto& sounding = virtualSounding[(size_t) id];
+        if (sounding >= 0)
+        {
+            processor.injectLiveNote ((sounding >> 8) & 0x1F, sounding & 0x7F, 0.0f, false);
+            sounding = -1;
+        }
+        if (down && keysActive.load())
+        {
+            const int pitch = keysPitch[(size_t) id].load();
+            const int ch    = keysChannel.load();
+            if (pitch >= 0)
+            {
+                processor.injectLiveNote (ch, pitch, vel, true);
+                sounding = (ch << 8) | pitch;
+            }
+        }
+    }
+    if (virtualEvents.size() < 256) virtualEvents.push_back ({ id, down, vel });
 }
 
 launchpad::Context ControllerHub::buildContext()
@@ -400,6 +467,13 @@ launchpad::Context ControllerHub::buildContext()
     c.canRedo      = processor.canRedo();
     c.seqOn        = proj.blockSequencerEnabled;
     c.songOn       = proj.songModeEnabled;
+    c.playBlockCell = (c.playing && c.seqOn && c.playingBlock == c.focusBlock) ? seq.getCurrentBlockCell() : -1;
+    c.lfoLive      = c.playing && c.playingAct == c.focusAct;
+    for (int i = 0; i < 4; ++i)
+    {
+        c.lfoPhase[(size_t) i] = seq.getLFOEngine().displayPhase (c.focusAct, i);
+        c.lfoValue[(size_t) i] = seq.getLFOEngine().displayValue (c.focusAct, i);
+    }
 
     const int track = proj.chordTrackAct;
     if (c.playing && track >= 0 && track < (int) proj.acts.size())
@@ -425,6 +499,9 @@ void ControllerHub::updateLaunchpad()
         for (int i = 0; i < scope.blockSize1; ++i) evs[n++] = padBuf[(size_t) (scope.startIndex1 + i)];
         for (int i = 0; i < scope.blockSize2; ++i) evs[n++] = padBuf[(size_t) (scope.startIndex2 + i)];
     }
+    for (const auto& v : virtualEvents)
+        if (n < 256) evs[n++] = { v.id, v.pressed, v.velocity };
+    virtualEvents.clear();
     cmds.clear();
     if (n > 0)
     {
@@ -453,6 +530,8 @@ void ControllerHub::updateLaunchpad()
         keysChannel.store (juce::jlimit (1, 16, proj.acts[(size_t) ctx.focusAct].midiChannel));
         keysActive.store (keys);
     }
+    lastFrame = frame;
+    if (lpOut == nullptr) return;
     for (const auto& msg : launchpad::ledUpdateMessages (lpModel, sentFrame, frame, forceFullFrame))
         sendRaw (msg);
     sentFrame = frame;
@@ -505,6 +584,17 @@ void ControllerHub::apply (const Command& c)
         {
             ScopedStateLock sl (lock);
             fn (proj.acts[(size_t) act]);
+        }
+        processor.markStateDirty();
+        processor.bumpControllerEdit();
+    };
+    auto editProject = [&] (const char* coalesceTag, auto&& fn)
+    {
+        if (coalesceTag != nullptr) processor.pushUndoSnapshotCoalesced (coalesceTag);
+        else                        processor.pushUndoSnapshot();
+        {
+            ScopedStateLock sl (lock);
+            fn (proj);
         }
         processor.markStateDirty();
         processor.bumpControllerEdit();
@@ -673,7 +763,425 @@ void ControllerHub::apply (const Command& c)
             processor.auditionNote (juce::jlimit (1, 16, proj.acts[(size_t) act].midiChannel),
                                     c.pitch, c.velocity);
             break;
+
+        case T::StampChord:
+        {
+            // Same rules as the grid's chord assist: every tone is a real
+            // Poly note, overflowing tones are skipped, no duplicates, and a
+            // stamp that adds nothing clears the step instead. Pitches are
+            // worked out here, outside the lock (the offsets allocate).
+            const auto& a0 = proj.acts[(size_t) act];
+            if (a0.mode != Mode::Poly) break;
+            std::vector<int> pitches;
+            for (int off : chordAssistRowOffsets (proj.chordAssistVoicing, proj.chordAssistInversion, a0.scale))
+            {
+                const int p = rawSemitoneForRow (a0.scale, a0.key, c.value + off, 0);
+                if (p >= 0 && p <= 127) pitches.push_back (p);
+            }
+            edit (nullptr, [&] (Act& a)
+            {
+                auto& notes = a.steps[(size_t) step].notes;
+                bool placed = false;
+                for (int p : pitches)
+                {
+                    bool dupe = false;
+                    for (const auto& n : notes) dupe = dupe || n.pitch == p;
+                    if (dupe) continue;
+                    Note n;
+                    n.pitch = p;
+                    n.velocity = juce::jlimit (0.01f, 1.0f, c.velocity);
+                    n.gate = 0.95f;
+                    n.lengthSteps = 1;
+                    notes.push_back (n);
+                    placed = true;
+                }
+                if (! placed) notes.clear();
+                proj.hasInteracted = true;
+            });
+            break;
+        }
+
+        case T::SetStepParam:
+            edit ("lp-note", [&] (Act& a)
+            {
+                auto& st = a.steps[(size_t) step];
+                const int filter = c.pitch;
+                auto forNotes = [&] (auto&& fn) { for (auto& n : st.notes) if (filter < 0 || n.pitch == filter) fn (n); };
+                switch ((launchpad::NoteParam) c.value)
+                {
+                    case launchpad::NoteParam::Velocity: forNotes ([&] (Note& n) { n.velocity    = juce::jlimit (0.01f, 1.0f, c.f); }); break;
+                    case launchpad::NoteParam::Gate:     forNotes ([&] (Note& n) { n.gate        = juce::jlimit (0.05f, 1.0f, c.f); }); break;
+                    case launchpad::NoteParam::Chance:   forNotes ([&] (Note& n) { n.probability = juce::jlimit (0.0f, 1.0f, c.f); }); break;
+                    case launchpad::NoteParam::Nudge:    st.timingNudge  = juce::jlimit (-0.5f, 0.5f, c.f); break;
+                    case launchpad::NoteParam::Ratchet:  st.ratchetCount = juce::jlimit (1, 8, (int) std::lround (c.f)); break;
+                    case launchpad::NoteParam::Cond:     st.trig = launchpad::condForLevel ((int) std::lround (c.f)); break;
+                    case launchpad::NoteParam::Slide:
+                    {
+                        bool any = false;
+                        forNotes ([&] (Note& n) { any = any || n.slide; });
+                        const bool on = c.flag ? ! any : c.f > 0.5f;
+                        forNotes ([&] (Note& n) { n.slide = on; });
+                        break;
+                    }
+                    case launchpad::NoteParam::Mute:     st.muted = c.flag ? ! st.muted : c.f > 0.5f; break;
+                }
+            });
+            break;
+
+        case T::SetCc:
+            edit ("lp-cc", [&] (Act& a)
+            {
+                const int laneIdx = juce::jlimit (0, kNumCcLanes - 1, c.value);
+                auto& lane = a.ccLanes[(size_t) laneIdx];
+                const int v = c.arg < 0 ? -1 : juce::jlimit (0, 127, c.arg);
+                lane.values[(size_t) step] = (juce::int16) v;
+                if (v >= 0 && lane.cc < 0) lane.cc = defaultCcForLane (laneIdx);
+            });
+            break;
+
+        case T::ClearCcLane:
+            edit (nullptr, [&] (Act& a)
+            {
+                a.ccLanes[(size_t) juce::jlimit (0, kNumCcLanes - 1, c.value)].values.fill (-1);
+            });
+            break;
+
+        case T::SetLfo:
+            edit ("lp-lfo", [&] (Act& a)
+            {
+                auto& l = a.lfos[(size_t) juce::jlimit (0, 3, c.value)];
+                auto makeDrawn = [&]
+                {
+                    if (l.shape == LFOShape::Drawn) return;
+                    if (drawnLfoIsEmpty (l)) LFOEngine::seedDrawnFrom (l, l.shape);
+                    l.shape = LFOShape::Drawn;
+                };
+                switch ((launchpad::LfoField) c.arg)
+                {
+                    case launchpad::LfoField::Shape:
+                    {
+                        const auto shape = (LFOShape) juce::jlimit (0, (int) LFOShape::Drawn, c.step);
+                        if (shape == LFOShape::Drawn) makeDrawn();
+                        else                          l.shape = shape;
+                        break;
+                    }
+                    case launchpad::LfoField::Rate:
+                        l.rateDivision = juce::jlimit (1, 64, c.step);
+                        l.synced = true;
+                        break;
+                    case launchpad::LfoField::Synced: l.synced = c.step != 0; break;
+                    case launchpad::LfoField::Depth:  l.depth  = juce::jlimit (-1.0f, 1.0f, c.f); break;
+                    case launchpad::LfoField::Target:
+                    {
+                        static const char* ids[] { "", lfo_target::velocity, lfo_target::gate, lfo_target::probability };
+                        l.internalTargetParamID = ids[juce::jlimit (0, 3, c.step)];
+                        // A target with no depth does nothing: give it some.
+                        if (l.internalTargetParamID.isNotEmpty() && std::abs (l.depth) < 1.0e-4f) l.depth = 0.5f;
+                        break;
+                    }
+                    case launchpad::LfoField::Cc:
+                    {
+                        const int cc = juce::jlimit (0, 127, c.step);
+                        if (l.midiCCNumber == cc) { l.midiCCNumber = -1; break; }
+                        l.midiCCNumber  = cc;
+                        l.midiCCChannel = juce::jlimit (1, 16, a.midiChannel);
+                        if (std::abs (l.depth) < 1.0e-4f) l.depth = 1.0f;
+                        break;
+                    }
+                    case launchpad::LfoField::Reset:  l.resetOnSwitch = c.step != 0; break;
+                    case launchpad::LfoField::Smooth: l.drawnSmooth   = c.step != 0; break;
+                    case launchpad::LfoField::Point:
+                        makeDrawn();
+                        if (c.step < 0) l.drawn.fill (0.0f);
+                        else l.drawn[(size_t) juce::jlimit (0, kLfoDrawPoints - 1, c.step)]
+                                 = std::round (juce::jlimit (-1.0f, 1.0f, c.f) * 100.0f) / 100.0f;
+                        break;
+                    case launchpad::LfoField::Draw: makeDrawn(); break;
+                }
+            });
+            break;
+
+        case T::SetGen:
+        {
+            const auto& a0 = proj.acts[(size_t) act];
+            GenSettings g = a0.gen;
+            const bool drum = a0.mode == Mode::Drum;
+            const float f = juce::jlimit (0.0f, 1.0f, c.f);
+            switch ((launchpad::GenField) c.arg)
+            {
+                case launchpad::GenField::Role:    g.melRole = juce::jlimit (0, a0.mode == Mode::Poly ? 2 : 1, c.value); break;
+                case launchpad::GenField::Density: (drum ? g.drumDensity : g.melDensity) = f; break;
+                case launchpad::GenField::Change:  g.melChange = f; break;
+                case launchpad::GenField::Smooth:  g.melSmooth = f; break;
+                case launchpad::GenField::Length:  g.melLength = juce::jlimit (2, 16, c.value); break;
+                case launchpad::GenField::Range:   g.melRange  = juce::jlimit (1, 3, c.value); break;
+                case launchpad::GenField::Octave:  g.melOctave = juce::jlimit (1, 7, c.value); break;
+                case launchpad::GenField::Follow:  g.melFollowAct = c.value != 0 ? chordSourceFor (act) : -1; break;
+                case launchpad::GenField::Style:   g.drumStyle  = juce::jlimit (0, numDrumStyles() - 1, c.value); break;
+                case launchpad::GenField::Sync:    g.drumSync   = f; break;
+                case launchpad::GenField::Ghosts:  g.drumGhosts = f; break;
+                case launchpad::GenField::Hats:    g.drumHats   = f; break;
+                case launchpad::GenField::Fills:   g.drumFills  = f; break;
+            }
+            regenerate (act, g, "lp-gen");
+            break;
+        }
+
+        case T::Gen:
+        {
+            const auto& a0 = proj.acts[(size_t) act];
+            GenSettings g = a0.gen;
+            switch ((launchpad::GenAction) c.value)
+            {
+                case launchpad::GenAction::Dice:
+                    g.seed = (juce::uint32) rng.nextInt() | 1u;
+                    g.generation = 0;
+                    regenerate (act, g, nullptr);
+                    break;
+                case launchpad::GenAction::Next:
+                    g.generation = juce::jmin (100000, g.generation + 1);
+                    regenerate (act, g, nullptr);
+                    break;
+                case launchpad::GenAction::Thin:
+                case launchpad::GenAction::Thicken:
+                {
+                    if (a0.mode != Mode::Drum) break;
+                    const bool thin = (launchpad::GenAction) c.value == launchpad::GenAction::Thin;
+                    const auto seed = (juce::uint32) rng.nextInt();
+                    transformSteps (act, [thin, seed] (Act& a)
+                    {
+                        if (thin) thinDrums (a, 0.35f, seed);
+                        else      fillDrums (a, 0.35f, seed);
+                    }, nullptr);
+                    break;
+                }
+                case launchpad::GenAction::OctDown:
+                case launchpad::GenAction::OctUp:
+                {
+                    if (! (a0.mode == Mode::Mono || a0.mode == Mode::Poly)) break;
+                    const int semis = (launchpad::GenAction) c.value == launchpad::GenAction::OctUp ? 12 : -12;
+                    transformSteps (act, [semis] (Act& a) { transposeGrid (a, semis); }, nullptr);
+                    break;
+                }
+                case launchpad::GenAction::Mutate:
+                    transformSteps (act, [this] (Act& a) { mutateGrid (a, 0.35f, rng); }, nullptr);
+                    break;
+                case launchpad::GenAction::Humanize:
+                    transformSteps (act, [this] (Act& a) { humanizeGrid (a, 0.6f, 0.6f, rng); }, nullptr);
+                    break;
+                case launchpad::GenAction::RotLeft:
+                    transformSteps (act, [] (Act& a) { rotateGrid (a, -1); }, nullptr);
+                    break;
+                case launchpad::GenAction::RotRight:
+                    transformSteps (act, [] (Act& a) { rotateGrid (a, 1); }, nullptr);
+                    break;
+            }
+            break;
+        }
+
+        case T::StartFrom:
+            startFrom (act, (launchpad::StartKind) juce::jlimit (0, 3, c.value));
+            break;
+
+        case T::SetKey:
+            edit ("lp-scale", [&] (Act& a) { a.key = juce::jlimit (0, 11, c.value); });
+            break;
+
+        case T::SetScale:
+            edit ("lp-scale", [&] (Act& a) { a.scale = (Scale) juce::jlimit (0, (int) Scale::Blues, c.value); });
+            break;
+
+        case T::SetAssist:
+        {
+            {
+                ScopedStateLock sl (lock);   // a tool pref, like the editor's CHORD bar: no undo
+                switch ((launchpad::AssistField) c.arg)
+                {
+                    case launchpad::AssistField::On:        proj.chordAssistOn        = c.value != 0; break;
+                    case launchpad::AssistField::Voicing:   proj.chordAssistVoicing   = juce::jlimit (0, 4, c.value); break;
+                    case launchpad::AssistField::Inversion: proj.chordAssistInversion = juce::jlimit (0, 2, c.value); break;
+                }
+            }
+            processor.markStateDirty();
+            processor.bumpControllerEdit();
+            break;
+        }
+
+        case T::SetChordFollow:
+            edit ("lp-follow", [&] (Act& a) { a.chordFollow = juce::jlimit (0, 2, c.value); });
+            break;
+
+        case T::ToggleChordTrack:
+            if (proj.acts[(size_t) act].mode != Mode::Poly && proj.chordTrackAct != act) break;
+            editProject (nullptr, [&] (Project& p) { p.chordTrackAct = p.chordTrackAct == act ? -1 : act; });
+            break;
+
+        case T::SetOctave:
+            edit ("lp-octave", [&] (Act& a) { a.octaveTranspose = juce::jlimit (-3, 3, c.value); });
+            break;
+
+        case T::SetActRate:
+            edit ("lp-rate", [&] (Act& a) { a.seqRateDivision = juce::jlimit (1, 64, c.value); });
+            break;
+
+        case T::SetBlockCell:
+        {
+            const int b    = juce::jlimit (0, (int) proj.blocks.size() - 1, c.value);
+            const int cell = juce::jlimit (0, 63, c.step);
+            const int to   = juce::jlimit (kBlockCellBlank, (int) proj.acts.size() - 1, c.arg);
+            editProject ("lp-block", [&] (Project& p) { p.blocks[(size_t) b].cells[(size_t) cell].actIndex = to; });
+            break;
+        }
+
+        case T::SetBlockLength:
+        {
+            const int b = juce::jlimit (0, (int) proj.blocks.size() - 1, c.value);
+            const int n = juce::jlimit (1, 64, c.arg);
+            editProject ("lp-block", [&] (Project& p)
+            {
+                p.blocks[(size_t) b].length    = n;
+                p.blocks[(size_t) b].pageCount = juce::jmax (1, (n + 15) / 16);
+            });
+            break;
+        }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Generators and transforms from the pads
+// ---------------------------------------------------------------------------
+
+void ControllerHub::transformSteps (int actIdx, const std::function<void (Act&)>& fn,
+                                    const char* coalesceTag, const GenSettings* gen)
+{
+    auto& proj = processor.getProject();
+    if (actIdx < 0 || actIdx >= (int) proj.acts.size()) return;
+
+    // takes the lock itself: must stay outside ours
+    if (coalesceTag != nullptr) processor.pushUndoSnapshotCoalesced (coalesceTag);
+    else                        processor.pushUndoSnapshot();
+
+    // Copy out, transform UNLOCKED, swap back (the editor's transformAct).
+    // Only the fields the helpers read; never the modeStash.
+    auto work = std::make_unique<Act>();
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        const auto& src = proj.acts[(size_t) actIdx];
+        work->mode            = src.mode;
+        work->scale           = src.scale;
+        work->key             = src.key;
+        work->length          = src.length;
+        work->seqRateDivision = src.seqRateDivision;
+        work->octaveTranspose = src.octaveTranspose;
+        work->midiChannel     = src.midiChannel;
+        work->drum            = src.drum;
+        work->chord           = src.chord;
+        work->steps           = src.steps;
+    }
+
+    fn (*work);
+
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        std::swap (proj.acts[(size_t) actIdx].steps, work->steps);
+        if (gen != nullptr) proj.acts[(size_t) actIdx].gen = *gen;
+        proj.hasInteracted = true;
+    }
+    work.reset();   // frees the old note vectors, outside the lock
+    processor.markStateDirty();
+    processor.bumpControllerEdit();
+}
+
+void ControllerHub::regenerate (int actIdx, const GenSettings& g, const char* coalesceTag)
+{
+    auto& acts = processor.getProject().acts;
+    if (actIdx < 0 || actIdx >= (int) acts.size()) return;
+    const Mode mode = acts[(size_t) actIdx].mode;
+    if (! (mode == Mode::Drum || mode == Mode::Mono || mode == Mode::Poly)) return;
+
+    // Chords to follow, read now, so the generator never touches another Act.
+    std::shared_ptr<ChordMap> chords;
+    if (mode != Mode::Drum && g.melFollowAct >= 0 && g.melFollowAct < (int) acts.size()
+        && g.melFollowAct != actIdx)
+    {
+        chords = std::make_shared<ChordMap>();
+        ScopedStateLock sl (processor.getStateLock());
+        *chords = chordMapFromAct (acts[(size_t) g.melFollowAct], acts[(size_t) actIdx].seqRateDivision);
+    }
+
+    transformSteps (actIdx, [&g, chords] (Act& a)
+    {
+        if (a.mode == Mode::Drum)                          generateDrums (a, g);
+        else if (a.mode == Mode::Poly && g.melRole == 2)   generateChords (a, g);
+        else                                               generateMelody (a, g, chords.get());
+    }, coalesceTag, &g);
+}
+
+int ControllerHub::chordSourceFor (int actIdx) const
+{
+    const auto& proj = processor.getProject();
+    auto hasNotes = [] (const Act& a)
+    {
+        for (int s = 0; s < actLength (a); ++s)
+            if (! a.steps[(size_t) s].notes.empty()) return true;
+        return false;
+    };
+    if (const int ct = proj.chordTrackAct; ct >= 0 && ct < (int) proj.acts.size() && ct != actIdx
+        && proj.acts[(size_t) ct].mode == Mode::Poly && hasNotes (proj.acts[(size_t) ct]))
+        return ct;
+    for (int i = 0; i < (int) proj.acts.size(); ++i)
+        if (i != actIdx && proj.acts[(size_t) i].mode == Mode::Poly && hasNotes (proj.acts[(size_t) i]))
+            return i;
+    return -1;
+}
+
+void ControllerHub::startFrom (int actIdx, launchpad::StartKind what)
+{
+    // The START card's four buttons, from the pads (the editor's startFrom).
+    using SK = launchpad::StartKind;
+    auto& proj = processor.getProject();
+    auto& acts = proj.acts;
+    if (actIdx < 0 || actIdx >= (int) acts.size()) return;
+
+    const Mode mode = what == SK::Beat ? Mode::Drum : what == SK::Chords ? Mode::Poly : Mode::Mono;
+    if (acts[(size_t) actIdx].mode != mode) processor.setActMode (actIdx, mode);
+
+    GenSettings g = acts[(size_t) actIdx].gen;
+    g.melRole = what == SK::Bass ? 1 : what == SK::Chords ? 2 : 0;
+    g.melFollowAct = -1;
+
+    // A bassline or melody follows the chord track (or the first Poly Act
+    // with chords) and takes its length in time, so the two loop together.
+    int newLen = acts[(size_t) actIdx].length;
+    if (what == SK::Bass || what == SK::Melody)
+    {
+        g.melFollowAct = chordSourceFor (actIdx);
+        if (g.melFollowAct >= 0)
+        {
+            const auto& src = acts[(size_t) g.melFollowAct];
+            const int tgtRate = juce::jlimit (1, 64, acts[(size_t) actIdx].seqRateDivision);
+            const int srcRate = juce::jlimit (1, 64, src.seqRateDivision);
+            newLen = juce::jlimit (1, 64, juce::jlimit (1, 64, src.length) * tgtRate / srcRate);
+        }
+    }
+    else if (what == SK::Chords && acts[(size_t) actIdx].length == 16)
+    {
+        newLen = 64;   // four bars, a chord per bar
+    }
+
+    // The first chords started become the song's chord track.
+    const bool makeTrack = what == SK::Chords && proj.chordTrackAct < 0;
+    if (newLen != acts[(size_t) actIdx].length || makeTrack)
+    {
+        processor.pushUndoSnapshot();
+        ScopedStateLock sl (processor.getStateLock());
+        acts[(size_t) actIdx].length = newLen;
+        if (makeTrack) proj.chordTrackAct = actIdx;
+    }
+
+    g.seed = (juce::uint32) rng.nextInt() | 1u;
+    g.generation = 0;
+    regenerate (actIdx, g, nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -684,7 +1192,7 @@ juce::String ControllerHub::getLaunchpadStatus() const
 {
     if (! isLaunchpadEnabled()) return "Off";
     if (! isOwner())            return "In use by another Grid Theory window (open this one's Settings > Controllers and press Use here)";
-    if (lpOut == nullptr)       return "Not found. Plug in a Launchpad Pro MK3, X or Mini MK3.";
+    if (lpOut == nullptr)       return "Not found. Plug in a Launchpad (Pro MK3, X, Mini MK3, Pro 2015, MK2, S, Mini or the original).";
     juce::String s = juce::String (launchpad::modelName (lpModel)) + " on " + lpName;
     if (lpIn == nullptr) s << " (lights only: no input port found)";
     return s;

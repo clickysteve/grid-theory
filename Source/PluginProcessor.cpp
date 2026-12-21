@@ -264,6 +264,13 @@ namespace
             le->setAttribute ("internalTarget", L.internalTargetParamID);
             le->setAttribute ("ccNumber",       L.midiCCNumber);
             le->setAttribute ("ccChannel",      L.midiCCChannel);
+            if (! drawnLfoIsEmpty (L))
+            {
+                juce::StringArray pts;
+                for (auto v : L.drawn) pts.add (juce::String (v, 3));
+                le->setAttribute ("drawn", pts.joinIntoString (","));
+            }
+            if (L.drawnSmooth) le->setAttribute ("drawnSmooth", true);
             lfosXml->addChildElement (le);
         }
         xml->addChildElement (lfosXml);
@@ -401,7 +408,7 @@ namespace
                 int li = le->getIntAttribute ("i", -1);
                 if (li < 0 || li >= 4) continue;
                 auto& L = act.lfos[li];
-                L.shape          = (LFOShape) juce::jlimit (0, (int) LFOShape::VelocityFollower,
+                L.shape          = (LFOShape) juce::jlimit (0, (int) LFOShape::Drawn,
                                                             le->getIntAttribute ("shape", 0));
                 L.synced         = le->getBoolAttribute   ("synced", true);
                 L.rateHz         = (float) le->getDoubleAttribute ("rateHz", 1.0);
@@ -420,6 +427,11 @@ namespace
                 // still emitted. Normalise a hand-edited 0 to off.
                 if (L.midiCCNumber == 0) L.midiCCNumber = -1;
                 L.midiCCChannel  = juce::jlimit (1, 16,   le->getIntAttribute ("ccChannel", 1));
+                L.drawn.fill (0.0f);
+                const auto pts = juce::StringArray::fromTokens (le->getStringAttribute ("drawn"), ",", {});
+                for (int pi = 0; pi < juce::jmin (kLfoDrawPoints, pts.size()); ++pi)
+                    L.drawn[(size_t) pi] = juce::jlimit (-1.0f, 1.0f, pts[pi].getFloatValue());
+                L.drawnSmooth    = le->getBoolAttribute ("drawnSmooth", false);
             }
         }
 
@@ -1088,6 +1100,10 @@ void GridTheoryProcessor::auditionNote (int channel, int pitch, float velocity)
 
 void GridTheoryProcessor::injectLiveNote (int channel, int pitch, float velocity, bool noteOn)
 {
+    // Two producers (the Launchpad's MIDI thread and the on-screen pads on
+    // the message thread); AbstractFifo is single-producer. Never the audio
+    // thread, which only reads, so a short spin here cannot glitch audio.
+    const juce::SpinLock::ScopedLockType pl (liveNoteProducerLock);
     const auto scope = liveNoteFifo.write (1);
     if (scope.blockSize1 + scope.blockSize2 == 0) return;   // full: drop rather than block
     auto& n = liveNoteBuf[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)];

@@ -13,13 +13,15 @@ double LFOEngine::cyclesPerQuarter (int rateDivision)
     return (double) juce::jmax (1, rateDivision) / 4.0;
 }
 
-float LFOEngine::evaluate (LFOShape shape, double phase01, float followerLevel) const
+float LFOEngine::evaluateShape (const LFOConfig& cfg, double phase01, float followerLevel)
 {
     // phase01 in [0, 1); return bipolar -1..1
     phase01 = phase01 - std::floor (phase01);
 
-    switch (shape)
+    switch (cfg.shape)
     {
+        case LFOShape::Drawn:
+            return drawnLfoValue (cfg, phase01);
         case LFOShape::Sine:
             return (float) std::sin (phase01 * 2.0 * juce::MathConstants<double>::pi);
         case LFOShape::Triangle:
@@ -48,6 +50,19 @@ float LFOEngine::evaluate (LFOShape shape, double phase01, float followerLevel) 
             return followerLevel * 2.0f - 1.0f;
     }
     return 0.0f;
+}
+
+void LFOEngine::seedDrawnFrom (LFOConfig& cfg, LFOShape from)
+{
+    if (from == LFOShape::Drawn) return;
+    LFOConfig src = cfg;
+    src.shape = from == LFOShape::VelocityFollower ? LFOShape::Sine : from;   // no waveform to copy
+    for (int i = 0; i < kLfoDrawPoints; ++i)
+    {
+        // Sample the middle of each point's slot, rounded to a tidy grid.
+        const float v = evaluateShape (src, (i + 0.5) / kLfoDrawPoints);
+        cfg.drawn[(size_t) i] = std::round (v * 100.0f) / 100.0f;
+    }
 }
 
 void LFOEngine::resetAll()
@@ -84,7 +99,7 @@ void LFOEngine::noteActSwitch (const Act& act, int actIndex)
         // the Act's previous activation. Base depth only — cross-mod catches
         // up on the next advance.
         rt.lastValue = (std::abs (cfg.depth) >= 0.001f)
-                           ? evaluate (cfg.shape, rt.phase, rt.followerLevel) * cfg.depth
+                           ? evaluate (cfg, rt.phase, rt.followerLevel) * cfg.depth
                            : 0.0f;
         rt.uiPhase.store ((float) rt.phase, std::memory_order_relaxed);
         rt.uiValue.store (rt.lastValue,     std::memory_order_relaxed);
@@ -173,7 +188,7 @@ void LFOEngine::advance (const Act& act,
         // be a cross-mod source for another slot.
         float v = 0.0f;
         if (std::abs (effDepth) >= 0.001f)
-            v = evaluate (cfg.shape, rt.phase, rt.followerLevel) * effDepth;
+            v = evaluate (cfg, rt.phase, rt.followerLevel) * effDepth;
 
         rt.lastValue = v;
         rt.uiPhase.store ((float) rt.phase, std::memory_order_relaxed);
