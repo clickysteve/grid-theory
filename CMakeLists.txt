@@ -113,6 +113,7 @@ function(grid_theory_configure_target T)
             Source/LFOEngine.cpp
             Source/PatternHelpers.cpp
             Source/Generators.cpp
+            Source/Breakery.cpp
             Source/MidiExport.cpp
             Source/Controllers/ControllerHub.cpp
             Source/Controllers/LaunchpadSurface.cpp
@@ -242,6 +243,7 @@ endif()
 add_executable(GeneratorTests EXCLUDE_FROM_ALL
     Tests/GeneratorTests.cpp
     Source/Generators.cpp
+    Source/Breakery.cpp
 )
 target_compile_features(GeneratorTests PRIVATE cxx_std_17)
 target_compile_definitions(GeneratorTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)

@@ -417,6 +417,20 @@ struct GenSettings
     float drumGhosts   = 0.4f;
     float drumHats     = 0.5f;
     float drumFills    = 0.4f;
+
+    // Drum engine: 0 = BEAT (above), 1 = BREAKERY (The Breakery's break
+    // generator, Breakery.h). Each keeps its own knobs, so switching back
+    // and forth loses nothing.
+    int   drumEngine    = 0;
+    int   brkRecipe     = 0;         // index into Breakery's recipe table
+    float brkDensity    = 0.6f;      // Funk's defaults
+    float brkComplexity = 0.45f;
+    float brkSync       = 0.55f;
+    float brkGhosts     = 0.65f;
+    float brkVariation  = 0.45f;
+    float brkFills      = 0.35f;
+    float brkToms       = 0.35f;
+    int   brkLayers     = 0x1F;      // BreakeryLayer bits: which drums it writes
 };
 
 struct Act

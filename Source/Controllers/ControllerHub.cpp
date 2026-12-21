@@ -6,6 +6,7 @@
 #include "../SeqHelpers.h"
 #include "../ScaleUtil.h"
 #include "../Generators.h"
+#include "../Breakery.h"
 #include "../PatternHelpers.h"
 #include "../LFOEngine.h"
 
@@ -1036,7 +1037,10 @@ void ControllerHub::apply (const Command& c)
                 case launchpad::GenField::Range:   g.melRange  = juce::jlimit (1, 3, c.value); break;
                 case launchpad::GenField::Octave:  g.melOctave = juce::jlimit (1, 7, c.value); break;
                 case launchpad::GenField::Follow:  g.melFollowAct = c.value != 0 ? chordSourceFor (act) : -1; break;
-                case launchpad::GenField::Style:   g.drumStyle  = juce::jlimit (0, numDrumStyles() - 1, c.value); break;
+                case launchpad::GenField::Style:   // a BEAT style pad: back to the BEAT engine
+                    g.drumStyle  = juce::jlimit (0, numDrumStyles() - 1, c.value);
+                    g.drumEngine = 0;
+                    break;
                 case launchpad::GenField::Sync:    g.drumSync   = f; break;
                 case launchpad::GenField::Ghosts:  g.drumGhosts = f; break;
                 case launchpad::GenField::Hats:    g.drumHats   = f; break;
@@ -1233,7 +1237,8 @@ void ControllerHub::regenerate (int actIdx, const GenSettings& g, const char* co
 
     transformSteps (actIdx, [&g, chords] (Act& a)
     {
-        if (a.mode == Mode::Drum)                          generateDrums (a, g);
+        if (a.mode == Mode::Drum && g.drumEngine == 1)     generateBreakery (a, g);   // as the editor's GEN panel
+        else if (a.mode == Mode::Drum)                     generateDrums (a, g);
         else if (a.mode == Mode::Poly && g.melRole == 2)   generateChords (a, g);
         else                                               generateMelody (a, g, chords.get());
     }, coalesceTag, &g);

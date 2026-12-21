@@ -438,6 +438,29 @@ SequencerSongTests 24-26, MidiExportTests 14-15.
 **Next:** check in Logic: start an empty Act from each card button; Rec a
 riff while playing and step-record a few chords while stopped; draw a CC 74
 ramp into a synth; make A the chord track and set a Mono riff to Transpose.
+Breakery batch (2026-12-21, v0.9.0): **BREAKERY** = second Drum engine in
+the GEN panel (`GenSettings::drumEngine` 1; 0 = BEAT). `Source/Breakery.h/
+.cpp` ports The Breakery's (MIT) groove engine from TS: foundation
+(backbeat displacement, kick generate-and-test vs LHL syncopation, floor
+kick), support (hat/ride timekeeper, accent cycles, open lifts, ghosts,
+32nd drags, perc), phrase plan A / A2 / B / T (chop recipes), fills (run,
+displace, drop, stutter, chop, roll), toms, velocity performance. Own RNG
+(Mulberry32 + FNV-named streams), so it is deterministic per seed. 11
+recipes (`brkRecipe`) with knobs brkDensity/Complexity/Sync/Ghosts/
+Variation/Fills/Toms, all in `<Gen>`. Recipe picks live in the Beat role
+box under a "Breakery" heading (ids 100+); picking one loads its default
+knobs. **Doesn't take over**: `brkLayers` bitmask (kick/snare/cymbals/
+toms/perc, Drums button menu, at least one stays on); writes only owned
+lanes the kit has, never lane 48 unless named Tom, never touches length,
+lane length/rate/swing or unknown lanes. Sub-step strokes become a ratchet
+(2..4) only when that drum is the step's only note, otherwise dropped
+(ratchet is per step, not per lane). Bars = (len+15)/16 clamped 1..4,
+laneLength respected. Tests in GeneratorTests (determinism, every recipe x
+24 seeds, phrase plans, fills, layers, ratchet rule, short lanes).
+Grid Theory stays MIDI only; drum SOUNDS = a separate Breakery/Clatter
+instrument plugin later (Steve, 2026-12-21).
+**Next:** check in Logic: pick a Breakery recipe on a Drum Act, Dice a few,
+turn Drums to cymbals only over a hand-played kick, try Breakcore rolls.
 
 Hardware controllers batch (2026-12-20, v0.9.0): **LAUNCHPAD** (Pro MK3,
 X, Mini MK3) driven directly in programmer mode, no DAW routing. Layers:

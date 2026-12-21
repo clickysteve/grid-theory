@@ -247,6 +247,25 @@ writes to the kit's own lanes and leaves lanes it does not know alone.
 hits where each drum suggests. The beat ideas come from The Breakery,
 DOWNBEAT and Clatter.
 
+**Breakery (Drum)** is a second drum engine in the same style menu, under
+its own **Breakery** heading. It is a port of the groove engine from
+[The Breakery](https://github.com/clickysteve/the-breakery) and writes
+whole breaks: a kick and snare foundation scored for syncopation, a hat or
+ride timekeeper with accent cycles and open lifts, ghost figures and drags,
+and a phrase plan (groove, variation, answer, turnaround) with fills,
+stutters, chops, snare rolls and tom runs. Pick a recipe (Funk, Hip-hop,
+Jungle, Broken, Boom bap, Hardcore, D&B, Half-time, Garage, Electro,
+Breakcore) and steer it with **Density**, **Complexity**, **Syncopation**,
+**Ghosts**, **Variation**, **Fills** and **Toms**.
+It is a helper, not a takeover. The **Drums** button picks which parts it
+may write (kick, snare, cymbals, toms, perc); everything else in the Act is
+left exactly as you had it, so you can keep a hand-played kick and let
+Breakery write the hats. It never changes the Act length, lane loop lengths,
+swing or rate, never touches lanes it does not recognise (the default kit's
+FX lane included), and only turns a stroke into a ratchet when that drum is
+alone on its step. Dice, Next and Keep / Revert work as for every other
+generator. The Breakery is MIT licensed.
+
 Right-click **Gen** (or press **Tools** in the panel) for the transforms
 below.
 
