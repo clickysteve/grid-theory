@@ -2,6 +2,7 @@
 
 #include <juce_core/juce_core.h>
 #include "Generators.h"
+#include "Breakery.h"
 #include "ChordTrack.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
@@ -415,6 +416,152 @@ int main()
         CHECK (followPitch (62, riff, am, kFollowOff) == 62, "chord track: off leaves the pitch");
         Act empty = pitchedAct (16);
         CHECK (! chordTrackAt (empty, 0.0).valid, "chord track: an empty track has no chord");
+    }
+
+    // --- Breakery (The Breakery's break generator) ---------------------------
+    {
+        auto brk = [] (int recipe, juce::uint32 seed)
+        {
+            GenSettings g;
+            g.drumEngine = 1;
+            applyBreakeryRecipeDefaults (g, recipe);
+            g.seed = seed;
+            return g;
+        };
+
+        // Deterministic: the same knobs and seed write the same notes.
+        {
+            Act a = drumAct (32), b = drumAct (32);
+            generateBreakery (a, brk (0, 7));
+            generateBreakery (b, brk (0, 7));
+            bool same = true;
+            for (int s = 0; s < 32; ++s)
+            {
+                const auto& x = a.steps[(size_t) s]; const auto& y = b.steps[(size_t) s];
+                same = same && x.notes.size() == y.notes.size() && x.ratchetCount == y.ratchetCount;
+                for (size_t i = 0; same && i < x.notes.size(); ++i)
+                    same = x.notes[i].pitch == y.notes[i].pitch && x.notes[i].velocity == y.notes[i].velocity;
+            }
+            CHECK (same, "breakery: same seed and knobs write the same pattern");
+            Act c = drumAct (32);
+            generateBreakery (c, brk (0, 8));
+            bool differs = false;
+            for (int s = 0; s < 32 && ! differs; ++s) differs = a.steps[(size_t) s].notes.size() != c.steps[(size_t) s].notes.size();
+            for (int s = 0; s < 32 && ! differs; ++s)
+                for (size_t i = 0; i < a.steps[(size_t) s].notes.size() && ! differs; ++i)
+                    differs = a.steps[(size_t) s].notes[i].pitch != c.steps[(size_t) s].notes[i].pitch;
+            CHECK (differs, "breakery: another seed writes another pattern");
+        }
+
+        // Every recipe, many seeds: a downbeat kick, backbeats, timekeeping, and
+        // only lanes the kit has, never past the Act.
+        for (int r = 0; r < numBreakeryRecipes(); ++r)
+        {
+            int downbeat = 0, backbeat = 0, timed = 0, runs = 0;
+            for (juce::uint32 seed = 1; seed <= 24; ++seed)
+            {
+                Act a = drumAct (64);
+                generateBreakery (a, brk (r, seed));
+                ++runs;
+                if (hitsOf (a, 36, 0, 1) > 0) ++downbeat;
+                const bool halfTime = juce::String (breakeryRecipeName (r)) == "Half-time";
+                const int bbHits = halfTime ? hitsOf (a, 38, 7, 11) : hitsOf (a, 38, 3, 6) + hitsOf (a, 38, 11, 15);
+                if (bbHits > 0) ++backbeat;
+                if (hitsOf (a, 42) + hitsOf (a, 51) >= 8) ++timed;
+                for (int s = 0; s < 64; ++s)
+                    for (const auto& n : a.steps[(size_t) s].notes)
+                        CHECK (drumLaneIndexForPitch (a, n.pitch) >= 0 && n.pitch != 48,
+                               "breakery: writes only the kit's lanes (and never the FX lane), recipe " << r);
+            }
+            CHECK (downbeat == runs, "breakery: the downbeat kick is always there, recipe " << breakeryRecipeName (r));
+            CHECK (backbeat == runs, "breakery: a backbeat in the first bar, recipe " << breakeryRecipeName (r));
+            CHECK (timed >= runs * 3 / 4, "breakery: hats or ride keep time, recipe " << breakeryRecipeName (r));
+        }
+
+        // Phrase plans: A A2 A T, or A A2 B T in the chop recipes.
+        {
+            const auto funk = breakeryPlan (0, 4), jungle = breakeryPlan (2, 4);
+            CHECK (funk.size() == 4 && funk[2] == 0 && funk[3] == 3, "breakery: funk plays A A2 A T");
+            CHECK (jungle.size() == 4 && jungle[2] == 2, "breakery: jungle develops the third bar");
+            CHECK (breakeryPlan (0, 1).size() == 1 && breakeryPlan (0, 2)[1] == 3, "breakery: 1 and 2 bar plans");
+        }
+
+        // The answer and turnaround differ from the groove (fills on).
+        {
+            int differ = 0;
+            for (juce::uint32 seed = 1; seed <= 12; ++seed)
+            {
+                auto g = brk (0, seed);
+                g.brkFills = 0.8f;
+                const auto hits = breakeryPhrase (g, 2);
+                std::set<std::pair<int,int>> b0, b1;
+                for (const auto& h : hits) (h.bar == 0 ? b0 : b1).insert ({ (int) h.cat, h.step * 12 + h.sub });
+                if (b0 != b1) ++differ;
+            }
+            CHECK (differ == 12, "breakery: the turnaround bar is not a copy of the groove");
+        }
+
+        // Layers: a drum switched off is left exactly as it was.
+        {
+            Act a = drumAct (32);
+            for (int s : { 0, 3, 6, 9, 12 }) { Note n; n.pitch = 36; n.velocity = 0.5f; a.steps[(size_t) s].notes.push_back (n); }
+            Note fx; fx.pitch = 48; a.steps[5].notes.push_back (fx);
+            auto g = brk (5, 3);
+            g.brkLayers = kBrkAll & ~kBrkKick;
+            generateBreakery (a, g);
+            int kicks = 0; bool untouched = true;
+            for (int s = 0; s < 32; ++s)
+                for (const auto& n : a.steps[(size_t) s].notes)
+                    if (n.pitch == 36) { ++kicks; untouched = untouched && n.velocity == 0.5f && (s % 3 == 0) && s <= 12; }
+            CHECK (kicks == 5 && untouched, "breakery: kick layer off keeps the hand-written kick exactly");
+            CHECK (hitsOf (a, 48) == 1, "breakery: a lane it does not know is left alone");
+            CHECK (hitsOf (a, 38) > 0, "breakery: the other layers are still written");
+
+            Act b = drumAct (32);
+            auto onlyHats = brk (0, 3);
+            onlyHats.brkLayers = kBrkCymbals;
+            generateBreakery (b, onlyHats);
+            CHECK (hitsOf (b, 36) == 0 && hitsOf (b, 38) == 0 && hitsOf (b, 42) + hitsOf (b, 51) > 0,
+                   "breakery: cymbals only writes only cymbals");
+        }
+
+        // Ratchets only where one drum plays alone (a ratchet retriggers the whole step).
+        {
+            int rolls = 0;
+            for (juce::uint32 seed = 1; seed <= 40; ++seed)
+            {
+                Act a = drumAct (64);
+                auto g = brk (10, seed);   // Breakcore: rolls and stutters
+                generateBreakery (a, g);
+                for (int s = 0; s < 64; ++s)
+                {
+                    const auto& st = a.steps[(size_t) s];
+                    if (st.ratchetCount > 1)
+                    {
+                        ++rolls;
+                        CHECK (st.notes.size() == 1, "breakery: a ratchet sits on a step with one drum only");
+                        CHECK (st.ratchetCount >= 2 && st.ratchetCount <= 4, "breakery: ratchet 2..4");
+                    }
+                }
+            }
+            CHECK (rolls > 0, "breakery: breakcore produces some rolls");
+        }
+
+        // A short Act and a short lane are respected.
+        {
+            Act a = drumAct (12);
+            a.drum.lanes[2].length = 6;   // hats loop over 6 steps
+            generateBreakery (a, brk (0, 5));
+            CHECK (hitsOf (a, 42, 6, 64) == 0, "breakery: nothing past a lane's own length");
+            for (int s = 12; s < 64; ++s) CHECK (a.steps[(size_t) s].notes.empty(), "breakery: nothing past the Act");
+        }
+
+        // Recipe defaults land in the settings.
+        {
+            GenSettings g;
+            applyBreakeryRecipeDefaults (g, 9);   // Electro: no ghosts
+            CHECK (g.brkRecipe == 9 && g.brkGhosts == 0.0f, "breakery: recipe defaults (electro has no ghosts)");
+        }
     }
 
     if (failures == 0) { std::cout << "all generator tests passed\n"; return 0; }
