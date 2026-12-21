@@ -718,6 +718,17 @@ in Global Settings and check that Grid Theory lets go.
 - CI = `.github/workflows/build.yml`: 3 platforms, tests on mac+linux,
   pluginval strictness 5. JUCE_REF pinned 8.0.4 (matches local checkout).
 - `JUCE` (local symlink) is gitignored — CI clones it fresh.
+- RELEASE = `.github/workflows/release.yml` (2026-12-21): tag `vX.Y.Z[-beta.N]`
+  (numbers must match CMake VERSION) -> notarised universal
+  `Grid_Theory_<ver>.pkg` (all four plugins, one installer choice each) +
+  Windows/Linux VST3/CLAP zips -> GitHub (pre-)release. Manual run with no
+  tag = pkg artifact only. Pipeline lives in `tools/package-macos.sh` (same
+  script runs locally with `GT_NOTARY_PROFILE=GRIDTHEORY_NOTARY`). Secrets
+  are listed in the workflow header. Component pkgs are forced
+  non-relocatable (else Installer "upgrades" a dev copy in ~/Library).
+- CI was red on every push until 2026-12-21: `macos-14` runners are gone
+  (now `macos-15`) and Linux `--parallel` with no N = unlimited make jobs =
+  OOM kill (now `--parallel 2`).
 
 ### Performance invariants (established 2026-07-31 — do not regress)
 - **A Project is ~538 KB.** Never copy one under `stateLock`, never put one on
@@ -834,7 +845,7 @@ Catches before build:
 3. Run `_local/clean-build.sh` — verify both AU components load cleanly in Logic
 4. `auval` on aumu: failures on aumi are cosmetic, ignore them
 5. Set up GitHub Actions workflows for Windows + Linux CI (copy from Loop-Saboteur)
-6. Run `_local/release.sh` for macOS pkg (signs + notarises, uses LOOPSAB_NOTARY)
+6. Push the tag: `release.yml` builds + notarises the macOS pkg and publishes the release (or locally: `tools/package-macos.sh`)
 7. Test on clean macOS — check both aumi (MIDI FX) and aumu (Instrument) slots in Logic
 8. Tag: `git tag vX.Y.Z && git push origin vX.Y.Z`
 9. Download Windows/Linux artefacts, attach to GitHub Release

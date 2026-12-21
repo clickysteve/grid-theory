@@ -22,7 +22,7 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -109,20 +109,22 @@ jobs:
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
+      # --parallel 2: at full width the runner runs out of memory and is
+      # killed mid-compile ("runner has received a shutdown signal").
       - name: Build VST3 + CLAP
         run: |
-          cmake --build build --target GridTheoryInst_VST3 --parallel
-          cmake --build build --target GridTheoryInst_CLAP --parallel
+          cmake --build build --target GridTheoryInst_VST3 --parallel 2
+          cmake --build build --target GridTheoryInst_CLAP --parallel 2
 
       - name: Build + run unit tests
         run: |
-          cmake --build build --target GridTheoryTests --parallel
-          cmake --build build --target LFOEngineTests --parallel
-          cmake --build build --target SequencerSongTests --parallel
-          cmake --build build --target MidiExportTests --parallel
-          cmake --build build --target GeneratorTests --parallel
-          cmake --build build --target LaunchpadTests --parallel
-          cmake --build build --target LinnStrumentTests --parallel
+          cmake --build build --target GridTheoryTests --parallel 2
+          cmake --build build --target LFOEngineTests --parallel 2
+          cmake --build build --target SequencerSongTests --parallel 2
+          cmake --build build --target MidiExportTests --parallel 2
+          cmake --build build --target GeneratorTests --parallel 2
+          cmake --build build --target LaunchpadTests --parallel 2
+          cmake --build build --target LinnStrumentTests --parallel 2
           ./build/GridTheoryTests
           ./build/LFOEngineTests
           ./build/SequencerSongTests

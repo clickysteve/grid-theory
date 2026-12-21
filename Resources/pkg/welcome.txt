@@ -1,12 +1,22 @@
-Grid Theory — a step sequencer that sequences step sequencers
+Grid Theory: a step sequencer that sequences step sequencers.
 
-This installer places one plugin format on your Mac:
+This installer puts four plugins on your Mac (untick any you don't want
+under Customize):
 
-  • Audio Unit MIDI Effect (.component)  — for Logic Pro's MIDI FX slot
+  * Grid Theory (AU MIDI Effect): for Logic Pro's MIDI FX slot
+  * Grid Theory Capture (AU Instrument): an instrument-slot version, for
+    recording the generated MIDI as regions
+  * Grid Theory Capture (VST3): Ableton Live, Bitwig, Reaper, Cubase...
+  * Grid Theory Capture (CLAP): Bitwig, Reaper...
 
-After install, open Logic, add a Software Instrument track with any synth,
-click the MIDI FX slot, and pick Grid Theory from the AMFAS menu.
+In Logic: add a Software Instrument track with any synth, click the MIDI FX
+slot and pick Grid Theory from the AMFAS menu.
 
-VST3 and Windows support are planned for later versions.
+If you have built Grid Theory yourself before, delete any copies in
+~/Library/Audio/Plug-Ins (Components, VST3, CLAP) first, so your host
+doesn't load the old one.
 
-For support, updates, and more: https://allmyfriendsaresynths.com
+This is a beta. Please send bugs and ideas to the person who sent you this
+installer.
+
+More: https://allmyfriendsaresynths.com

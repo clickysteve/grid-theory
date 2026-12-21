@@ -1,0 +1,5 @@
+#!/bin/sh
+# Make Logic / GarageBand re-scan Audio Units so the new version shows up
+# without a restart. The registrar restarts itself on demand.
+/usr/bin/killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+exit 0

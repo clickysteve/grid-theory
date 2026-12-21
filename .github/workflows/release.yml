@@ -1,0 +1,293 @@
+# Grid Theory: release
+#
+# Push a tag like v0.13.0-beta.1 (the numbers must match project VERSION in
+# CMakeLists.txt) and this builds:
+#   macOS    signed + notarised Grid_Theory_<version>.pkg (AU MIDI FX,
+#            Capture AU, VST3, CLAP; universal arm64 + x86_64)
+#   Windows  zip of the Capture VST3 + CLAP (unsigned)
+#   Linux    zip of the Capture VST3 + CLAP
+# and publishes them as a GitHub release (marked pre-release when the tag
+# has a suffix such as -beta.1).
+#
+# Run it by hand (Actions > release > Run workflow) with no tag to get a
+# notarised pkg as a workflow artifact without publishing anything.
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   MACOS_CERTS_P12          base64 .p12 holding "Developer ID Application"
+#                            AND "Developer ID Installer" (cert + private key)
+#   MACOS_CERTS_PASSWORD     the .p12's export password
+#   Notarisation, either an App Store Connect API key:
+#     NOTARY_KEY_P8          base64 of the AuthKey_XXXX.p8 file
+#     NOTARY_KEY_ID
+#     NOTARY_ISSUER_ID
+#   or an Apple ID:
+#     NOTARY_APPLE_ID
+#     NOTARY_APP_PASSWORD    app-specific password (appleid.apple.com)
+#     NOTARY_TEAM_ID
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish (empty = build only, no release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  JUCE_REF: "8.0.12"
+
+# Explicit bash = -eo pipefail, so "script | tee log" still fails the step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.v.outputs.ref }}
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Work out the version
+        id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          CMAKE_VERSION=$(sed -nE 's/^project\(GridTheory VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          TAG="${{ inputs.tag }}"
+          if [[ -z "$TAG" && "$GITHUB_REF" == refs/tags/* ]]; then TAG="${GITHUB_REF#refs/tags/}"; fi
+          if [[ -n "$TAG" ]]; then
+            VERSION="${TAG#v}"
+            if [[ "${VERSION%%-*}" != "$CMAKE_VERSION" ]]; then
+              echo "::error::Tag $TAG does not match project VERSION $CMAKE_VERSION in CMakeLists.txt"
+              exit 1
+            fi
+            REF="$TAG"
+          else
+            VERSION="${CMAKE_VERSION}-dev.${GITHUB_RUN_NUMBER}"
+            REF="$GITHUB_SHA"
+          fi
+          PRE=false; [[ "$VERSION" == *-* ]] && PRE=true
+          echo "ref=$REF"          >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION"  >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG"          >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE"   >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION (tag: ${TAG:-none}, pre-release: $PRE)"
+
+  macos:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+
+      - name: Clone JUCE
+        run: git clone --depth 1 --branch "${JUCE_REF}" https://github.com/juce-framework/JUCE.git JUCE
+
+      - name: Import signing certificates
+        env:
+          MACOS_CERTS_P12: ${{ secrets.MACOS_CERTS_P12 }}
+          MACOS_CERTS_PASSWORD: ${{ secrets.MACOS_CERTS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$MACOS_CERTS_P12" ]]; then
+            echo "::error::MACOS_CERTS_P12 secret is not set (see the header of release.yml)"
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KC_PASS="$(uuidgen)"
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+          echo "$MACOS_CERTS_P12" | base64 --decode > "$RUNNER_TEMP/certs.p12"
+          security import "$RUNNER_TEMP/certs.p12" -k "$KEYCHAIN" -P "$MACOS_CERTS_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/pkgbuild -T /usr/bin/productsign
+          rm -f "$RUNNER_TEMP/certs.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN" >/dev/null
+          # shellcheck disable=SC2046  # one argument per existing keychain
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          echo "Identities found (names only):"
+          security find-identity -v -p basic "$KEYCHAIN" | sed -E 's/^ *[0-9]+\) [0-9A-F]+ //'
+
+      - name: Write notary key
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          if [[ -n "$NOTARY_KEY_P8" ]]; then
+            echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+            echo "GT_NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build, sign, package, notarise
+        env:
+          GT_VERSION: ${{ needs.version.outputs.version }}
+          GT_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          GT_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+          GT_NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          GT_NOTARY_PASSWORD: ${{ secrets.NOTARY_APP_PASSWORD }}
+          GT_NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+        run: bash tools/package-macos.sh 2>&1 | tee package.log
+
+      - name: Upload pkg
+        uses: actions/upload-artifact@v4
+        with:
+          name: GridTheory-macOS-pkg
+          path: dist/
+          retention-days: 90
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-package-log
+          path: package.log
+
+      - name: Clean up keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+
+      - name: Clone JUCE
+        shell: bash
+        run: git clone --depth 1 --branch "${JUCE_REF}" https://github.com/juce-framework/JUCE.git JUCE
+
+      - name: Configure
+        run: cmake -B build -A x64
+
+      - name: Build VST3 + CLAP
+        run: |
+          cmake --build build --config Release --target GridTheoryInst_VST3
+          cmake --build build --config Release --target GridTheoryInst_CLAP
+
+      - name: Zip
+        shell: bash
+        run: |
+          mkdir -p staging dist
+          cp -r "build/GridTheoryInst_artefacts/Release/VST3/Grid Theory Capture.vst3" staging/
+          cp -r "build/GridTheoryInst_artefacts/Release/CLAP/Grid Theory Capture.clap" staging/
+          cd staging && 7z a -tzip "../dist/Grid_Theory_${{ needs.version.outputs.version }}_Windows.zip" . > /dev/null
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: GridTheory-Windows-zip
+          path: dist/
+          retention-days: 90
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+
+      - name: Install JUCE dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libjack-jackd2-dev libfreetype6-dev libx11-dev \
+            libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev \
+            libxrandr-dev libxrender-dev libwebkit2gtk-4.1-dev \
+            libcurl4-openssl-dev libgl1-mesa-dev mesa-common-dev
+
+      - name: Clone JUCE
+        run: git clone --depth 1 --branch "${JUCE_REF}" https://github.com/juce-framework/JUCE.git JUCE
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      # --parallel 2: the hosted runner has 16 GB, and JUCE + the big plugin
+      # translation units at full width get the job killed mid-compile.
+      - name: Build VST3 + CLAP
+        run: |
+          cmake --build build --target GridTheoryInst_VST3 --parallel 2
+          cmake --build build --target GridTheoryInst_CLAP --parallel 2
+
+      - name: Zip
+        run: |
+          mkdir -p staging dist
+          cp -r "build/GridTheoryInst_artefacts/Release/VST3/Grid Theory Capture.vst3" staging/
+          cp -r "build/GridTheoryInst_artefacts/Release/CLAP/Grid Theory Capture.clap" staging/
+          cd staging && zip -qr "../dist/Grid_Theory_${{ needs.version.outputs.version }}_Linux.zip" .
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: GridTheory-Linux-zip
+          path: dist/
+          retention-days: 90
+
+  publish:
+    needs: [version, macos, windows, linux]
+    if: needs.version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build outputs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: GridTheory-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          cat > notes.md <<EOF
+          Grid Theory ${VERSION}
+
+          **macOS**: download \`Grid_Theory_${VERSION}.pkg\` and double-click it. It is
+          signed and notarised, and installs the AU MIDI FX (for Logic's MIDI FX slot),
+          the Capture AU instrument, VST3 and CLAP for all users. Apple silicon and Intel.
+          If you built Grid Theory yourself before, delete any copies in
+          ~/Library/Audio/Plug-Ins first.
+
+          **Windows / Linux**: unzip and copy \`Grid Theory Capture.vst3\` into your VST3
+          folder and \`Grid Theory Capture.clap\` into your CLAP folder. These builds are
+          not code-signed; Windows SmartScreen may warn.
+          EOF
+          ARGS=(--title "Grid Theory ${VERSION}" --notes-file notes.md)
+          [[ "$PRE" == "true" ]] && ARGS+=(--prerelease)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* --verify-tag "${ARGS[@]}" --repo "$GITHUB_REPOSITORY"
+          fi
