@@ -76,13 +76,35 @@ log "Version:   $VERSION"
 log "Signing:   $APP_ID"
 log "Installer: $INST_ID"
 
+# ---------- notary credentials (checked now, before a long build) ------------
+if [[ $NOTARIZE -eq 1 ]]; then
+    if [[ -n "${GT_NOTARY_PROFILE:-}" ]]; then
+        AUTH=(--keychain-profile "$GT_NOTARY_PROFILE")
+    elif [[ -n "${GT_NOTARY_KEY_PATH:-}" ]]; then
+        AUTH=(--key "$GT_NOTARY_KEY_PATH" --key-id "${GT_NOTARY_KEY_ID:?}" --issuer "${GT_NOTARY_ISSUER:?}")
+    elif [[ -n "${GT_NOTARY_APPLE_ID:-}" ]]; then
+        AUTH=(--apple-id "$GT_NOTARY_APPLE_ID" --password "${GT_NOTARY_PASSWORD:?}" --team-id "${GT_NOTARY_TEAM_ID:?}")
+    else
+        die "no notary credentials (see the header of this script), or pass --no-notarize"
+    fi
+    log "Checking notary credentials"
+    # `history` exits 0 even on an HTTP error, so look at what it printed.
+    NOTARY_CHECK="$(xcrun notarytool history "${AUTH[@]}" 2>&1 || true)"
+    if grep -qiE '^error|status code' <<<"$NOTARY_CHECK"; then
+        printf '%s\n' "$NOTARY_CHECK" >&2
+        die "notary credentials rejected (a 403 'agreement' error means: sign the latest agreement at developer.apple.com/account)"
+    fi
+fi
+
 # ---------- build ------------------------------------------------------------
 if [[ $SKIP_BUILD -eq 0 ]]; then
     [[ -e JUCE ]] || die "JUCE not found at ./JUCE (clone or symlink it first)"
     log "Preflight"
     /usr/bin/python3 tools/preflight.py
     log "Configure (Xcode, universal)"
-    cmake -B "$BUILD_DIR" -G Xcode
+    # No copy into ~/Library/Audio/Plug-Ins: a dev copy there would shadow
+    # the installed plugins.
+    cmake -B "$BUILD_DIR" -G Xcode -DGT_COPY_PLUGIN_AFTER_BUILD=OFF
     log "Build (Release)"
     cmake --build "$BUILD_DIR" --config Release \
         --target GridTheory_AU GridTheoryInst_AU GridTheoryInst_VST3 GridTheoryInst_CLAP \
@@ -120,14 +142,17 @@ component_pkg() {
     local bundle="$1" ident="$2" dest="$3" out="$4" scripts="${5:-}"
     local root="$STAGE/root-$ident" plist="$STAGE/$ident.plist"
     mkdir -p "$root"
-    ditto "$bundle" "$root/$(basename "$bundle")"
+    # Leave quarantine and other extended attributes behind. (macOS re-adds
+    # com.apple.provenance on its own; Installer restores that as an xattr.)
+    ditto --norsrc --noextattr --noqtn "$bundle" "$root/$(basename "$bundle")"
     # Not relocatable: otherwise Installer "upgrades" a copy it finds
     # elsewhere on disk (a dev build in ~/Library, say) instead of
     # installing into /Library.
     pkgbuild --analyze --root "$root" "$plist" >/dev/null
     local i=0
     while /usr/libexec/PlistBuddy -c "Print :$i" "$plist" >/dev/null 2>&1; do
-        /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" "$plist"
+        # replace = add or overwrite: newer pkgbuild omits the key entirely
+        /usr/bin/plutil -replace "$i.BundleIsRelocatable" -bool NO "$plist"
         i=$((i + 1))
     done
     local args=(--root "$root" --component-plist "$plist" --identifier "$ident"
@@ -163,16 +188,6 @@ pkgutil --check-signature "$OUT"
 
 # ---------- notarise ---------------------------------------------------------
 if [[ $NOTARIZE -eq 1 ]]; then
-    if [[ -n "${GT_NOTARY_PROFILE:-}" ]]; then
-        AUTH=(--keychain-profile "$GT_NOTARY_PROFILE")
-    elif [[ -n "${GT_NOTARY_KEY_PATH:-}" ]]; then
-        AUTH=(--key "$GT_NOTARY_KEY_PATH" --key-id "${GT_NOTARY_KEY_ID:?}" --issuer "${GT_NOTARY_ISSUER:?}")
-    elif [[ -n "${GT_NOTARY_APPLE_ID:-}" ]]; then
-        AUTH=(--apple-id "$GT_NOTARY_APPLE_ID" --password "${GT_NOTARY_PASSWORD:?}" --team-id "${GT_NOTARY_TEAM_ID:?}")
-    else
-        die "no notary credentials (see the header of this script), or pass --no-notarize"
-    fi
-
     log "notarytool submit (waits for Apple, usually a few minutes)"
     RESULT="$STAGE/notary.json"
     set +e

@@ -82,7 +82,9 @@ Items, then `base64 -i certs.p12 | pbcopy` and paste into the secret.
 
 Prerequisites: both Developer ID certificates in the login keychain and a
 notarytool profile (one-time:
-`xcrun notarytool store-credentials GRIDTHEORY_NOTARY ...`).
+`xcrun notarytool store-credentials GRIDTHEORY_NOTARY ...`). A profile is
+per team, not per app, so an existing one (e.g. `LOOPSAB_NOTARY`) works too.
+Current Xcode builds for macOS 12.0 and later only.
 
 ```bash
 GT_NOTARY_PROFILE=GRIDTHEORY_NOTARY tools/package-macos.sh   # full pipeline

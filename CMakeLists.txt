@@ -23,8 +23,14 @@ project(GridTheory VERSION 0.13.0 LANGUAGES C CXX)
 # ---------- macOS universal binary (Intel + Apple Silicon) ----------
 if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "" FORCE)
+    # 12.0 is the oldest target current Xcode (27.x) will build for.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "" FORCE)
 endif()
+
+# Dev builds copy each plugin into ~/Library/Audio/Plug-Ins after building.
+# tools/package-macos.sh turns this off so a release build never overwrites
+# (or creates) dev copies that would shadow the installed plugins.
+option(GT_COPY_PLUGIN_AFTER_BUILD "Copy plugins to ~/Library/Audio/Plug-Ins after build" ON)
 
 # ---------- JUCE ----------
 # JUCE is expected as a sibling-level clone (or symlink) at ./JUCE.
@@ -65,7 +71,7 @@ if(APPLE)
         DESCRIPTION              "Probabilistic step sequencer of step sequencers - MIDI FX"
         BUNDLE_ID                "com.amfas.gridtheory"
         AU_MAIN_TYPE             "kAudioUnitType_MIDIProcessor"
-        COPY_PLUGIN_AFTER_BUILD  TRUE
+        COPY_PLUGIN_AFTER_BUILD  ${GT_COPY_PLUGIN_AFTER_BUILD}
     )
 endif()
 
@@ -97,7 +103,7 @@ juce_add_plugin(GridTheoryInst
     DESCRIPTION              "Grid Theory as an instrument - capture its MIDI as regions, or host it in DAWs without a MIDI FX slot"
     BUNDLE_ID                "com.amfas.gridtheory.capture"
     AU_MAIN_TYPE             "kAudioUnitType_MusicDevice"
-    COPY_PLUGIN_AFTER_BUILD  TRUE
+    COPY_PLUGIN_AFTER_BUILD  ${GT_COPY_PLUGIN_AFTER_BUILD}
 )
 
 # ---------- Shared source / config helper ----------
@@ -352,7 +358,8 @@ endif()
 # ad-hoc sign the deployed bundle here. When GRIDTHEORY_CODESIGN_IDENTITY
 # is set above, that block already signed the build-dir bundle; we still
 # ad-hoc-resign the deployed copy if no Developer ID was configured.
-if(APPLE)
+# Off with GT_COPY_PLUGIN_AFTER_BUILD (tools/package-macos.sh turns it off).
+if(APPLE AND GT_COPY_PLUGIN_AFTER_BUILD)
     set(AU_DEST "$ENV{HOME}/Library/Audio/Plug-Ins/Components")
 
     # Install + ad-hoc-sign helper so we don't repeat ourselves for both
