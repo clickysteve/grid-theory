@@ -331,8 +331,8 @@ mod wheel or filter cutoff simultaneously.
 
 ## Hardware controllers
 
-Grid Theory can drive a Novation Launchpad directly and light up a
-LinnStrument's scale. Both are for sketching: tap a pattern in, hear it,
+Grid Theory can drive a Novation Launchpad directly, and can either light up
+a LinnStrument's scale or turn it into a 16 x 8 step grid. Both are for sketching: tap a pattern in, hear it,
 record the result into your DAW. Settings > Controllers turns each one on
 or off and shows whether it is connected. Devices are picked up when you
 plug them in; there is nothing to configure in your DAW.
@@ -461,11 +461,75 @@ is how SHIFT, CLEAR, LENGTH, copy and ramp gestures work with a mouse.
 
 ### LinnStrument
 
-Play it into Grid Theory like any keyboard. Turn on "LinnStrument scale
-lights" and its note lights show the current Act's scale, with the root as
-the accent colour (or, while playing, the chord track's current chord).
-This overwrites the LinnStrument's own note-lights setting, so it is off by
-default.
+Settings > Controllers > LinnStrument has three settings:
+
+- **Off.**
+- **Scale lights.** Play it into Grid Theory like any keyboard. Its note
+  lights show the current Act's scale, with the root as the accent colour
+  (or, while playing, the chord track's current chord). This overwrites the
+  LinnStrument's own note-lights setting.
+- **Grid surface.** Grid Theory puts the LinnStrument in its User Firmware
+  Mode and it becomes a 16 x 8 step sequencer with real strike velocity.
+  This is built for the LinnStrument 128. A 200 uses its left 16 columns
+  for the step views and all 25 in KEYS. Untick the LinnStrument's port in
+  your DAW (Logic: Settings > MIDI > Inputs), or the grid presses reach the
+  track as notes. Turning the setting off, closing the plugin, or holding
+  OS Update in the LinnStrument's Global Settings gives it back.
+
+The grid surface has three views:
+
+- **STEP** shows one bar of 16ths by 8 rows: scale rows, or drum lanes in
+  Drum. Press a cell to add a note at the velocity you played it. Press a
+  note to remove it. Press and slide right to draw the note's length.
+- **NOTE** shows the steps as faders, with rows 1-7 as 7 levels. The top
+  row picks the parameter: VEL, GATE, CHANCE, NUDGE, RATCHET, COND, SLIDE or
+  MUTE. Hold one column and press another to ramp between them.
+- **KEYS** is a chromatic keyboard with rows a fourth apart. Scale tones
+  are blue, the root green, and chord-track tones yellow. REC records it and
+  Arp arpeggiates it. In Drum, each row plays one lane.
+
+The left switches keep their printed order, bottom to top:
+
+| Switch | Grid surface job |
+| --- | --- |
+| Global Settings | Unchanged (the firmware keeps it) |
+| Split | REC |
+| Switch 2 | UNDO (hold it and press a cell to redo) |
+| Switch 1 | CLEAR (hold it and press a cell) |
+| Octave / Transpose | NAV (hold) |
+| Volume | MENU (tap: stays open; hold: open only while held) |
+| Preset | KEYS |
+| Per-Split Settings | STEP / NOTE |
+
+Holding NAV shows, top to bottom:
+
+- pages 1-4 and FOLLOW;
+- scroll up an octave, then up a row;
+- recentre;
+- scroll down a row, then down an octave;
+- the Act length (press a column to set it).
+
+MENU rows, top to bottom:
+
+1. Acts A-P (hold one and press another to copy it).
+2. Blocks.
+3. Mode, length and step rate.
+4. Undo, redo, duplicate, halve, SEQ, SONG, FILL, MUTE, clear Act, and the
+   four START buttons.
+5. GEN (dice, next, thin / thicken or octave, mutate, humanize, rotate),
+   chord follow, chord track, and octave.
+6. The NOTE parameters and chord assist.
+7. Key and scale.
+8. The views and FOLLOW.
+
+The LinnStrument's 10 LED colours have no brightness levels, so a note's
+start and its tail use two different colours.
+
+Every byte comes from Roger Linn Design's firmware repository (release
+2.3.4: `user_firmware_mode.md`, `midi.md` and the firmware source). Firmware
+2.3.4 cannot report whether it is a 128 or a 200, so set the size in
+Settings. Firmware that answers the model query (NRPN 272, in the
+repository's unreleased 2.4.0) sets the size by itself.
 
 ## Transport and global controls
 

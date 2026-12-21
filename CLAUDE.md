@@ -597,6 +597,81 @@ header 08 <b> F7 per the references' general readback rule, parsed on the
 MIDI thread by `parseBrightnessReply`, allocation-free) and restores that
 value on close. Tests use the manuals' "Hello World" example bytes for
 both models.
+LinnStrument grid batch (2026-12-21, v0.13.0): **GRID SURFACE** for the
+LinnStrument (built for the 128), using User Firmware Mode (UFM).
+Settings > Controllers > LinnStrument has three modes: Off, Scale lights
+(the old NRPN 203/215 note lights; the old `linnLights` pref migrates) and
+Grid surface. Size is set in Settings (128 or 200). Prefs `linnMode` and
+`linnSize`.
+SOURCES: rogerlinndesign/linnstrument-firmware tag 2.3.4 (the release).
+Facts taken from `user_firmware_mode.md`, `midi.md` and the source
+(`ls_midi.ino`, `ls_settings.ino`, `ls_handleTouches.ino`):
+- NRPN 245 = 1/0 enters and leaves UFM. Every change is announced as NRPN
+  245 on channel 9. Re-sending the current state is a no-op.
+- Entering clears the LEDs and turns X/Y/Z/slide off.
+- CC 9 per row channel turns slide on.
+- CC 20 / 21 / 22 set an LED on LED_LAYER_CUSTOM2, which is cleared when
+  UFM ends. They work only while no settings panel is showing, and they
+  lose to CC fader assignments that use those numbers.
+- Switches 1-7 report as note 0 on their row's channel. Global Settings
+  keeps its job.
+- A release is a Note Off carrying the strike velocity.
+- A slide is CC 119 (from column), then Note On (to column), then a Note
+  Off of the from column whose velocity is the to column.
+- NUMCOLS is 17 on the 128 and 26 on the 200.
+- NRPN 272 (model) is queryable only in the unreleased 2.4.0. We ask
+  anyway, and a reply sets the size.
+CODE:
+- `Source/Controllers/LinnStrumentGrid.h/.cpp`, all pure:
+  - message builders;
+  - `LedWriter`, which diffs frames, tracks the CC 20/21 cursor
+    (re-sent every update), never writes (0,0), caps cells per update and
+    has `invalidateColumn`;
+  - `InputDecoder`: NRPN state per channel, slide pairing (the slide's
+    Note Off is swallowed), runs on the MIDI thread without allocating;
+  - `GridSurface`, which reuses `launchpad::Command` / `Context`.
+- Views:
+  - STEP: 16 steps x 8 rows. Press = add at the strike velocity.
+    Press-and-slide = length.
+  - NOTE: rows 0-6 = levels, row 7 = parameter.
+  - KEYS: chromatic, +5 per row. The base is C2 + key, which is OUR
+    choice, not the firmware's. Drum = lane per row.
+- Switch column:
+  - Split = REC;
+  - Switch 2 = UNDO (held + cell = REDO);
+  - Switch 1 = CLEAR;
+  - Octave/Transpose = NAV hold overlay (pages / follow / scroll /
+    recentre / length);
+  - Volume = MENU (tap latches, hold is momentary);
+  - Preset = KEYS;
+  - Per-Split = STEP/NOTE.
+  The MENU overlay holds everything else.
+- rowBase recentres when an Act's MODE changes. A test caught Drum
+  inheriting a Poly row offset.
+- LEDs have 10 colours and no brightness, so a note's start and its tail
+  are different colours (`tailFor`). The guide is blue and the playhead
+  white.
+- HUB:
+  - Opens the Linn input too. `handleIncomingMidiMessage` routes by
+    `linnInPtr`.
+  - The MIDI thread tracks held switches (`linnSwitchMask`) so a KEYS
+    press under a modifier never sounds. It plays KEYS through
+    `injectLiveNote` (slides = off + on) and queues events.
+  - `updateLinnGrid` runs at 30 Hz. ModeChanged 0 means the player left
+    UFM, so we go hands off. ModeChanged 1 re-runs the setup. The model
+    reply sets the size.
+  - Render: at most 100 cells per tick, plus a rolling one-column refresh
+    every 4th tick. The refresh repairs LEDs dropped while a panel was
+    open, because nothing reports panels.
+  - `closeLinn` ends held notes and sends 245 = 0.
+  - The editor outline uses the Linn window when the Launchpad has none.
+- Tests: `Tests/LinnStrumentTests.cpp` (CI target LinnStrumentTests) uses
+  the docs' bytes as vectors, including the slide example from
+  user_firmware_mode.md.
+- Untested on hardware.
+**Next:** in Logic, set LinnStrument to Grid surface, untick its port, draw
+a riff with slides, try NOTE > VEL, play KEYS into Rec, then hold OS Update
+in Global Settings and check that Grid Theory lets go.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
@@ -710,6 +785,7 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Sequencer layers:** Song > Block > Act
 - **Modes:** Mono / Poly / Drum / Arp / Chord
 - **Settings modal tabs:** Presets / MIDI / Clock / Display / Controllers
+- **Controllers:** Launchpad (8 views + on-screen Pads), LinnStrument (scale lights or 16x8 UFM grid)
 - **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Inspect, MOD, Pads)
 - **LFOs:** rail MOD button, not a Settings tab (moved out 2026-07-30)
 - **LFOs:** 4 per Act

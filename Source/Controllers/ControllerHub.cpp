@@ -24,7 +24,8 @@ namespace
         ControllerHub* owner = nullptr;
 
         bool launchpadEnabled = true;
-        bool linnEnabled      = false;
+        int  linnMode         = 0;    // ControllerHub::LinnMode
+        int  linnSize         = 0;    // linnstrument::Size
         bool linnChordAccent  = true;
         juce::String launchpadChoice;
         launchpad::Model virtualModel = launchpad::Model::MiniMk3;
@@ -42,7 +43,9 @@ namespace
             o.osxLibrarySubFolder = "Application Support";
             props = std::make_unique<juce::PropertiesFile> (o);
             launchpadEnabled = props->getBoolValue ("launchpadEnabled", true);
-            linnEnabled      = props->getBoolValue ("linnLights", false);
+            // "linnLights" was the on/off switch before the grid surface existed.
+            linnMode         = juce::jlimit (0, 2, props->getIntValue ("linnMode", props->getBoolValue ("linnLights", false) ? 1 : 0));
+            linnSize         = juce::jlimit (0, 1, props->getIntValue ("linnSize", 0));
             linnChordAccent  = props->getBoolValue ("linnChordAccent", true);
             launchpadChoice  = props->getValue ("launchpadDevice", {});
             const int vm     = props->getIntValue ("virtualModel", (int) launchpad::Model::MiniMk3);
@@ -56,7 +59,8 @@ namespace
         void save()
         {
             props->setValue ("launchpadEnabled", launchpadEnabled);
-            props->setValue ("linnLights",       linnEnabled);
+            props->setValue ("linnMode",         linnMode);
+            props->setValue ("linnSize",         linnSize);
             props->setValue ("linnChordAccent",  linnChordAccent);
             props->setValue ("launchpadDevice",  launchpadChoice);
             props->setValue ("virtualModel",     (int) virtualModel);
@@ -92,7 +96,8 @@ namespace
 
 bool ControllerHub::isLaunchpadEnabled()          { return registry().launchpadEnabled; }
 juce::String ControllerHub::getLaunchpadChoice()  { return registry().launchpadChoice; }
-bool ControllerHub::isLinnLightsEnabled()         { return registry().linnEnabled; }
+ControllerHub::LinnMode ControllerHub::getLinnMode() { return (LinnMode) registry().linnMode; }
+linnstrument::Size ControllerHub::getLinnSize()     { return (linnstrument::Size) registry().linnSize; }
 bool ControllerHub::isLinnChordAccent()           { return registry().linnChordAccent; }
 
 void ControllerHub::setLaunchpadEnabled (bool on)
@@ -112,12 +117,27 @@ void ControllerHub::setLaunchpadChoice (const juce::String& id)
     if (r.owner != nullptr) { r.owner->closeLaunchpad(); r.owner->housekeeping(); }
 }
 
-void ControllerHub::setLinnLightsEnabled (bool on)
+void ControllerHub::setLinnMode (LinnMode m)
 {
     auto& r = registry();
-    r.linnEnabled = on;
+    if (r.linnMode == (int) m) return;
+    r.linnMode = (int) m;
     r.save();
-    if (r.owner != nullptr) r.owner->housekeeping();
+    // Reopen in the new mode (closing leaves User Firmware Mode cleanly).
+    if (r.owner != nullptr) { r.owner->closeLinn(); r.owner->housekeeping(); }
+}
+
+void ControllerHub::setLinnSize (linnstrument::Size sz)
+{
+    auto& r = registry();
+    r.linnSize = (int) sz;
+    r.save();
+    for (auto* h : r.hubs)
+        if (h->linnModel == 0)   // a size the firmware reported wins
+        {
+            h->linnSurface.setSize (sz);
+            h->linnWriter.invalidate();
+        }
 }
 
 void ControllerHub::setLinnChordAccent (bool on)
@@ -174,6 +194,8 @@ void ControllerHub::setVirtualModel (launchpad::Model m)
 ControllerHub::ControllerHub (GridTheoryProcessor& p) : processor (p)
 {
     for (auto& k : keysPitch) k.store (-1);
+    for (auto& k : linnKeysPitch) k.store (-1);
+    linnSounding.fill (-1);
     keysSounding.fill (-1);
     virtualSounding.fill (-1);
     virtualEvents.reserve (64);
@@ -268,22 +290,23 @@ void ControllerHub::housekeeping()
     }
 
     // ---- LinnStrument ----
-    if (! r.linnEnabled)
+    if (r.linnMode == (int) LinnMode::Off)
     {
         closeLinn();
     }
     else
     {
+        const bool grid = r.linnMode == (int) LinnMode::Grid;
         const auto outs = juce::MidiOutput::getAvailableDevices();
         if (linnOut != nullptr)
         {
             bool present = false;
             for (const auto& d : outs) present |= d.name == linnName;
-            if (! present) closeLinn();
+            if (! present || linnGrid != grid) closeLinn();
         }
         if (linnOut == nullptr)
             for (const auto& d : outs)
-                if (linnstrument::isLinnStrumentPort (d.name)) { openLinn (d); break; }
+                if (linnstrument::isLinnStrumentPort (d.name)) { openLinn (d, grid); break; }
     }
 }
 
@@ -396,18 +419,94 @@ void ControllerHub::closeLaunchpad()
     if (! virtualActive) lastWindow = {};
 }
 
-void ControllerHub::openLinn (const juce::MidiDeviceInfo& outInfo)
+void ControllerHub::openLinn (const juce::MidiDeviceInfo& outInfo, bool grid)
 {
     linnOut = juce::MidiOutput::openDevice (outInfo.identifier);
     if (linnOut == nullptr) return;
     linnName  = outInfo.name;
     linnForce = true;
+    linnGrid  = grid;
+    if (! grid) return;
+
+    // Grid surface: the input first, so the model reply and the UFM
+    // announcement are heard, then User Firmware Mode.
+    linnDecoder.reset();
+    linnFifo.reset();
+    linnSounding.fill (-1);
+    linnSwitchMask.store (0);
+    linnModel = 0;
+    linnUserLeft = false;
+    linnSurface.setSize (getLinnSize());
+    juce::MidiDeviceInfo inInfo;
+    const auto ins = juce::MidiInput::getAvailableDevices();
+    for (const auto& d : ins)
+        if (d.name == outInfo.name) { inInfo = d; break; }
+    if (inInfo.identifier.isEmpty())
+        for (const auto& d : ins)
+            if (linnstrument::isLinnStrumentPort (d.name)) { inInfo = d; break; }
+    if (inInfo.identifier.isNotEmpty())
+    {
+        linnIn = juce::MidiInput::openDevice (inInfo.identifier, this);
+        if (linnIn != nullptr)
+        {
+            linnInPtr.store (linnIn.get());
+            linnIn->start();
+        }
+    }
+
+    std::vector<linnstrument::Msg> msgs;
+    linnstrument::appendEnterUserFirmware (msgs);
+    sendLinn (msgs);
+    linnInUfm = true;
+    setupLinnGrid();
+}
+
+void ControllerHub::setupLinnGrid()
+{
+    std::vector<linnstrument::Msg> msgs;
+    linnstrument::appendRowSetup (msgs, true);
+    linnstrument::appendQuery (msgs, linnstrument::kNrpnModel);
+    sendLinn (msgs);
+    linnWriter.invalidate();
+}
+
+void ControllerHub::sendLinn (const std::vector<linnstrument::Msg>& msgs)
+{
+    if (linnOut == nullptr) return;
+    for (const auto& m : msgs)
+        linnOut->sendMessageNow (juce::MidiMessage (m[0], m[1], m[2]));
 }
 
 void ControllerHub::closeLinn()
 {
+    if (linnIn != nullptr)
+    {
+        linnInPtr.store (nullptr);
+        linnIn->stop();
+        linnIn.reset();
+    }
+    linnKeysLive.store (false);
+    linnSwitchMask.store (0);
+    // The input is closed, so linnSounding is ours now: end held KEYS notes.
+    for (auto& k : linnSounding)
+        if (k >= 0)
+        {
+            processor.injectLiveNote ((k >> 8) & 0x1F, k & 0x7F, 0.0f, false);
+            k = -1;
+        }
+    if (linnOut != nullptr && linnGrid && linnInUfm)
+    {
+        // Back to the normal firmware: this also clears our LED layer.
+        std::vector<linnstrument::Msg> msgs;
+        linnstrument::appendLeaveUserFirmware (msgs);
+        sendLinn (msgs);
+    }
     linnOut.reset();
     linnName.clear();
+    linnGrid = false;
+    linnInUfm = false;
+    linnUserLeft = false;
+    lastLinnWindow = {};
 }
 
 void ControllerHub::sendRaw (const std::vector<uint8_t>& bytes)
@@ -423,8 +522,13 @@ void ControllerHub::sendRaw (const std::vector<uint8_t>& bytes)
 // MIDI input thread
 // ---------------------------------------------------------------------------
 
-void ControllerHub::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
+void ControllerHub::handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& m)
 {
+    if (source != nullptr && source == linnInPtr.load())
+    {
+        handleLinnMidi (m);
+        return;
+    }
     int id = -1;
     bool down = false;
     float vel = 0.0f;
@@ -480,6 +584,60 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput*, const juce::Mid
     padBuf[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { id, down, vel };
 }
 
+void ControllerHub::handleLinnMidi (const juce::MidiMessage& m)
+{
+    using T = linnstrument::InEvent::Type;
+    if (m.getRawDataSize() != 3) return;
+    const auto e = linnDecoder.decode (m.getRawData(), 3);
+    if (e.type == T::None) return;
+
+    if (e.type == T::Press || e.type == T::Release || e.type == T::Slide)
+    {
+        // Switch column: track what is held, so a KEYS press made while a
+        // modifier (UNDO / CLEAR / NAV / MENU) is down never sounds, even
+        // before the message thread has seen the switch.
+        if (e.col == 0)
+        {
+            const int bit = 1 << e.row;
+            if (e.type == T::Release) linnSwitchMask.fetch_and (~bit);
+            else                      linnSwitchMask.fetch_or (bit);
+        }
+        else
+        {
+            constexpr int kModifiers = (1 << linnstrument::kSwitch2Row) | (1 << linnstrument::kSwitch1Row)
+                                     | (1 << linnstrument::kOctaveRow) | (1 << linnstrument::kVolumeRow);
+            const bool live = linnKeysLive.load() && (linnSwitchMask.load() & kModifiers) == 0;
+            auto end = [this] (int cell)
+            {
+                auto& sd = linnSounding[(size_t) cell];
+                if (sd >= 0) { processor.injectLiveNote ((sd >> 8) & 0x1F, sd & 0x7F, 0.0f, false); sd = -1; }
+            };
+            auto start = [this, live] (int cell, int vel)
+            {
+                if (! live) return;
+                const int pitch = linnKeysPitch[(size_t) cell].load();
+                if (pitch < 0) return;
+                const int ch = linnKeysChannel.load();
+                processor.injectLiveNote (ch, pitch, juce::jlimit (1, 127, vel) / 127.0f, true);
+                linnSounding[(size_t) cell] = (ch << 8) | pitch;
+            };
+            const int cell = linnstrument::cellIndex (e.col, e.row);
+            if (e.type == T::Press)        { end (cell); start (cell, e.velocity); }
+            else if (e.type == T::Release) end (cell);
+            else
+            {
+                if (e.fromCol >= 0 && e.fromCol < linnstrument::kMaxCols) end (linnstrument::cellIndex (e.fromCol, e.row));
+                end (cell);
+                start (cell, e.velocity);
+            }
+        }
+    }
+
+    const auto scope = linnFifo.write (1);
+    if (scope.blockSize1 + scope.blockSize2 == 0) return;
+    linnBuf[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = e;
+}
+
 // ---------------------------------------------------------------------------
 // Message thread
 // ---------------------------------------------------------------------------
@@ -490,7 +648,11 @@ void ControllerHub::timerCallback()
     if (owner && tick % 45 == 0) housekeeping();   // ~1.5 s: plug / unplug detection
     ++tick;
     if (lpOut != nullptr || virtualActive) updateLaunchpad();
-    if (owner && linnOut != nullptr && tick % 6 == 0) updateLinn();
+    if (owner && linnOut != nullptr)
+    {
+        if (linnGrid)           updateLinnGrid();
+        else if (tick % 6 == 0) updateLinn();
+    }
 }
 
 void ControllerHub::setVirtualActive (bool on)
@@ -681,6 +843,100 @@ void ControllerHub::updateLinn()
         linnOut->sendMessageNow (juce::MidiMessage (m[0], m[1], m[2]));
     linnSent  = next;
     linnForce = false;
+}
+
+void ControllerHub::updateLinnGrid()
+{
+    using T = linnstrument::InEvent::Type;
+    linnstrument::InEvent evs[256];
+    int n = 0;
+    {
+        const auto scope = linnFifo.read (linnFifo.getNumReady());
+        for (int i = 0; i < scope.blockSize1; ++i) evs[n++] = linnBuf[(size_t) (scope.startIndex1 + i)];
+        for (int i = 0; i < scope.blockSize2; ++i) evs[n++] = linnBuf[(size_t) (scope.startIndex2 + i)];
+    }
+
+    // Device announcements first.
+    int touches = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        const auto& e = evs[i];
+        if (e.type == T::ModeChanged)
+        {
+            if (e.value == 0)
+            {
+                // The player held OS Update in Global Settings: hands off
+                // until they come back (or the setting is turned off and on).
+                linnInUfm = false;
+                linnUserLeft = true;
+            }
+            else if (! linnInUfm || linnUserLeft)
+            {
+                linnInUfm = true;
+                linnUserLeft = false;
+                setupLinnGrid();   // UFM starts from a clean slate
+            }
+        }
+        else if (e.type == T::ModelReply && (e.value == 128 || e.value == 200))
+        {
+            if (linnModel != e.value)
+            {
+                linnModel = e.value;
+                linnSurface.setSize (linnstrument::sizeForModel (e.value));
+                linnWriter.invalidate();
+            }
+        }
+        else ++touches;
+    }
+    if (! linnInUfm)
+    {
+        linnKeysLive.store (false);
+        lastLinnWindow = {};
+        return;
+    }
+
+    cmds.clear();
+    if (touches > 0)
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        const auto ctx = buildContext();
+        linnSurface.sync (processor.getProject(), ctx);
+        for (int i = 0; i < n; ++i)
+            linnSurface.handle (processor.getProject(), ctx, evs[i], cmds);
+    }
+    for (const auto& c : cmds) apply (c);
+
+    linnstrument::LedFrame frame;
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        const auto& proj = processor.getProject();
+        const auto ctx = buildContext();
+        linnSurface.sync (proj, ctx);
+        linnSurface.render (proj, ctx, frame);
+        lastLinnWindow = linnSurface.window (proj, ctx);
+        const bool keys = linnSurface.getView() == linnstrument::GridView::Keys;
+        for (int r = 0; r < linnstrument::kRows; ++r)
+            for (int col = 0; col < linnstrument::kMaxCols; ++col)
+                linnKeysPitch[(size_t) linnstrument::cellIndex (col, r)].store (keys ? linnSurface.keysPitch (proj, ctx.focusAct, r, col) : -1);
+        linnKeysChannel.store (juce::jlimit (1, 16, proj.acts[(size_t) ctx.focusAct].midiChannel));
+        linnKeysLive.store (linnSurface.keysLive());
+    }
+
+    // A slow rolling refresh (one column every 4th tick, the whole 128 in
+    // ~2 s) repairs LEDs the firmware ignored while a settings panel was
+    // showing: CC 22 only draws in its normal display mode, and nothing
+    // tells us when a panel opens or closes.
+    if (tick % 4 == 0)
+    {
+        linnWriter.invalidateColumn (linnRefreshCol);
+        linnRefreshCol = (linnRefreshCol + 1) % linnstrument::numCols (linnSurface.getSize());
+    }
+    // At most ~100 cells (~250 CCs) per tick: a full redraw spreads over a
+    // couple of ticks rather than flooding the LinnStrument's MIDI input.
+    std::vector<linnstrument::Msg> msgs;
+    msgs.reserve (320);
+    linnWriter.update (frame, linnSurface.getSize(), 100, msgs);
+    sendLinn (msgs);
 }
 
 // ---------------------------------------------------------------------------
@@ -1327,8 +1583,16 @@ juce::String ControllerHub::getLaunchpadStatus() const
 
 juce::String ControllerHub::getLinnStatus() const
 {
-    if (! isLinnLightsEnabled()) return "Off";
-    if (! isOwner())             return "In use by another Grid Theory window";
-    if (linnOut == nullptr)      return "Not found. Connect the LinnStrument over USB.";
-    return "Showing the scale on " + linnName;
+    const auto mode = getLinnMode();
+    if (mode == LinnMode::Off) return "Off";
+    if (! isOwner())           return "In use by another Grid Theory window";
+    if (linnOut == nullptr)    return "Not found. Connect the LinnStrument over USB.";
+    if (mode == LinnMode::ScaleLights) return "Showing the scale on " + linnName;
+    if (linnUserLeft)
+        return "The LinnStrument left User Firmware Mode. Hold OS Update in its Global Settings to come back.";
+    juce::String s = "Grid surface on " + linnName + ": ";
+    if (linnModel != 0) s << "LinnStrument " << linnModel << " (reported by its firmware)";
+    else s << "LinnStrument " << (getLinnSize() == linnstrument::Size::Linn200 ? "200" : "128") << " (from the size setting)";
+    if (linnIn == nullptr) s << ". No input port found: lights only";
+    return s;
 }

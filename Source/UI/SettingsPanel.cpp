@@ -410,7 +410,7 @@ namespace
     public:
         explicit ControllersTab (GridTheoryProcessor& p) : processor (p)
         {
-            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &linnRow, &linnChordRow })
+            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &linnRow, &linnSizeRow, &linnChordRow })
                 addAndMakeVisible (r);
             for (auto* l : { &lpStatus, &linnStatus })
             {
@@ -476,10 +476,45 @@ namespace
                 "the pads are showing.\n"
                 "\n"
                 "LINNSTRUMENT\n"
-                "Play it into Grid Theory as usual. With scale lights on, its\n"
-                "note lights show the current Act's scale with the root (or\n"
-                "the chord track's chord, while playing) as the accent. This\n"
-                "replaces the LinnStrument's current note-lights setting.");
+                "Scale lights: play it into Grid Theory as usual; its note\n"
+                "lights show the current Act's scale with the root (or the\n"
+                "chord track's chord, while playing) as the accent. This\n"
+                "replaces the LinnStrument's current note-lights setting.\n"
+                "\n"
+                "Grid surface: Grid Theory puts it in User Firmware Mode and\n"
+                "it becomes a 16 x 8 step grid (a 200 uses its left 16\n"
+                "columns, and all 25 in KEYS). Untick its port in your DAW\n"
+                "(Logic: Settings > MIDI > Inputs) or the grid presses reach\n"
+                "the track as notes. Turning this off, closing the plugin or\n"
+                "holding OS Update in Global Settings gives the LinnStrument\n"
+                "back.\n"
+                "STEP: one bar of 16ths x 8 scale rows (Drum: 8 lanes). Press\n"
+                "= add a note at the strike velocity, press a note = remove,\n"
+                "press and SLIDE right = draw its length.\n"
+                "NOTE: the steps as faders (rows 1-7 = 7 levels); the top row\n"
+                "picks VEL GATE CHANCE NUDGE RATCHET COND SLIDE MUTE. Hold a\n"
+                "column + press another = ramp.\n"
+                "KEYS: chromatic, rows a fourth apart, scale tones blue, the\n"
+                "root green, chord-track tones yellow. REC records it, Arp\n"
+                "arpeggiates it. Drum: one lane per row.\n"
+                "Left switches, bottom to top: Global Settings (unchanged),\n"
+                "Split = REC, Switch 2 = UNDO (hold + cell = redo), Switch 1\n"
+                "= CLEAR (hold + cell), Octave/Transpose = NAV (hold: top\n"
+                "row pages + FOLLOW, rows below scroll up an octave / a row,\n"
+                "centre recentres, then down a row / an octave, bottom row\n"
+                "sets the Act length), Volume = MENU (tap: stays open, hold:\n"
+                "only while held), Preset = KEYS, Per-Split Settings =\n"
+                "STEP / NOTE.\n"
+                "MENU, top row down: Acts A-P (hold one + press another =\n"
+                "copy); Blocks; Mono Poly Drum Arp | 8 16 32 64 | step rates;\n"
+                "undo redo | dup halve | SEQ SONG FILL MUTE | clear Act |\n"
+                "START beat bass chords melody; GEN dice next thin/oct-\n"
+                "thicken/oct+ mutate humanize rotate | chord follow off /\n"
+                "transpose / snap, chord track, octave -/+; NOTE parameters |\n"
+                "chord assist on, voicing, inversion; key C-B, scale -/+;\n"
+                "STEP NOTE KEYS | FOLLOW.\n"
+                "Size: firmware 2.3.4 does not report it, so set it here;\n"
+                "newer firmware that answers the model query wins.");
             addAndMakeVisible (help);
 
             lpRow.onClick = [this]
@@ -528,7 +563,20 @@ namespace
             };
             linnRow.onClick = [this]
             {
-                ControllerHub::setLinnLightsEnabled (! ControllerHub::isLinnLightsEnabled());
+                using LM = ControllerHub::LinnMode;
+                juce::PopupMenu menu;
+                const auto cur = ControllerHub::getLinnMode();
+                menu.addItem ("Off", true, cur == LM::Off, [this] { ControllerHub::setLinnMode (LM::Off); refresh(); });
+                menu.addItem ("Scale lights", true, cur == LM::ScaleLights,
+                              [this] { ControllerHub::setLinnMode (LM::ScaleLights); refresh(); });
+                menu.addItem ("Grid surface (step sequencer)", true, cur == LM::Grid,
+                              [this] { ControllerHub::setLinnMode (LM::Grid); refresh(); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&linnRow));
+            };
+            linnSizeRow.onClick = [this]
+            {
+                using S = gridtheory::linnstrument::Size;
+                ControllerHub::setLinnSize (ControllerHub::getLinnSize() == S::Linn128 ? S::Linn200 : S::Linn128);
                 refresh();
             };
             linnChordRow.onClick = [this]
@@ -549,17 +597,18 @@ namespace
             help.setBounds (r);
 
             auto row = [&left] (juce::Component& c, int h) { c.setBounds (left.removeFromTop (h)); left.removeFromTop (3); };
-            row (lpRow, 32);
-            row (lpDeviceRow, 32);
-            row (ownerRow, 32);
-            row (velRow, 32);
-            row (scrollRow, 32);
-            row (brightRow, 32);
-            row (lpStatus, 34);
+            row (lpRow, 28);
+            row (lpDeviceRow, 28);
+            row (ownerRow, 28);
+            row (velRow, 28);
+            row (scrollRow, 28);
+            row (brightRow, 28);
+            row (lpStatus, 32);
             left.removeFromTop (10);
-            row (linnRow, 32);
-            row (linnChordRow, 32);
-            row (linnStatus, 34);
+            row (linnRow, 28);
+            row (linnSizeRow, 28);
+            row (linnChordRow, 28);
+            row (linnStatus, 32);
         }
 
     private:
@@ -584,7 +633,10 @@ namespace
             const int bl = ControllerHub::getBrightnessLevel();
             brightRow.setValue (bl == 0 ? juce::String ("Device") : juce::String (bl) + " / 8");
             lpStatus.setText (hub.getLaunchpadStatus(), juce::dontSendNotification);
-            linnRow.setValue (ControllerHub::isLinnLightsEnabled() ? "On" : "Off");
+            using LM = ControllerHub::LinnMode;
+            const auto lm = ControllerHub::getLinnMode();
+            linnRow.setValue (lm == LM::Off ? "Off" : lm == LM::ScaleLights ? "Scale lights" : "Grid surface");
+            linnSizeRow.setValue (ControllerHub::getLinnSize() == gridtheory::linnstrument::Size::Linn200 ? "200" : "128");
             linnChordRow.setValue (ControllerHub::isLinnChordAccent() ? "On" : "Off");
             linnStatus.setText (hub.getLinnStatus(), juce::dontSendNotification);
         }
@@ -596,7 +648,8 @@ namespace
         ClickRow velRow       { "Entry velocity (no-velocity pads)", "100" };
         ClickRow scrollRow    { "Scroll view names (X, Mini MK3)", "On" };
         ClickRow brightRow    { "Brightness (X, Mini MK3)",      "Device" };
-        ClickRow linnRow      { "LinnStrument scale lights",     "Off" };
+        ClickRow linnRow      { "LinnStrument",                  "Off" };
+        ClickRow linnSizeRow  { "LinnStrument size",             "128" };
         ClickRow linnChordRow { "Accent the chord track's chord", "On" };
         juce::Label lpStatus, linnStatus;
         juce::TextEditor help;

@@ -6,7 +6,9 @@
 //
 // Devices are opened DIRECTLY (juce::MidiInput / MidiOutput), not through
 // the host: the Launchpad is put in programmer mode on its "MIDI" port and
-// lit by SysEx; the LinnStrument gets note-light NRPNs on its output. Only
+// lit by SysEx. The LinnStrument either gets note-light NRPNs on its
+// output (scale lights) or is put in User Firmware Mode and becomes a 16x8
+// step grid (grid surface, LinnStrumentGrid.h). Only
 // one Grid Theory instance in the process drives them at a time: the "owner"
 // is the instance whose editor was opened most recently (or the first one
 // loaded). Opening another instance's window hands the Launchpad over.
@@ -30,6 +32,7 @@
 #include <JuceHeader.h>
 #include "LaunchpadSurface.h"
 #include "LinnStrumentLights.h"
+#include "LinnStrumentGrid.h"
 
 class GridTheoryProcessor;
 
@@ -59,8 +62,14 @@ public:
     static int  getBrightnessLevel();
     static void setBrightnessLevel (int);
 
-    static bool isLinnLightsEnabled();
-    static void setLinnLightsEnabled (bool);
+    // LinnStrument: what Grid Theory does with it.
+    enum class LinnMode { Off = 0, ScaleLights = 1, Grid = 2 };
+    static LinnMode getLinnMode();
+    static void setLinnMode (LinnMode);
+    // Grid surface size when the firmware does not report it (2.3.4 does
+    // not; 2.4.0 answers NRPN 272 and that wins).
+    static gridtheory::linnstrument::Size getLinnSize();
+    static void setLinnSize (gridtheory::linnstrument::Size);
     static bool isLinnChordAccent();
     static void setLinnChordAccent (bool);
 
@@ -75,7 +84,8 @@ public:
     juce::String getLinnStatus() const;
     bool isLaunchpadConnected() const    { return lpOut != nullptr; }
     // The STEP view's window on the focused Act, for the grid outline.
-    gridtheory::launchpad::Surface::Window getLaunchpadWindow() const { return lastWindow; }
+    // (or the LinnStrument grid's, when no Launchpad window is showing).
+    gridtheory::launchpad::Surface::Window getLaunchpadWindow() const { return lastWindow.valid ? lastWindow : lastLinnWindow; }
 
     // Launchpad outputs found on the system (name, identifier).
     static juce::Array<juce::MidiDeviceInfo> findLaunchpadOutputs();
@@ -96,11 +106,12 @@ private:
     struct PadEventV { int id = 0; bool pressed = false; float velocity = 0.0f; };
     void timerCallback() override;
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+    void handleLinnMidi (const juce::MidiMessage&);   // MIDI thread
 
     void housekeeping();
     void openLaunchpad (const juce::MidiDeviceInfo& out, gridtheory::launchpad::Model);
     void closeLaunchpad();
-    void openLinn (const juce::MidiDeviceInfo& out);
+    void openLinn (const juce::MidiDeviceInfo& out, bool grid);
     void closeLinn();
     void releaseDevices();
 
@@ -116,6 +127,9 @@ private:
     int  chordSourceFor (int act) const;   // chord track, else the first Poly Act with notes; -1 = none
     void updateLaunchpad();
     void updateLinn();
+    void updateLinnGrid();
+    void sendLinn (const std::vector<gridtheory::linnstrument::Msg>&);
+    void setupLinnGrid();   // row setup + model query + full LED refresh
     void sendRaw (const std::vector<uint8_t>& bytes);   // SysEx (F0..F7) or a 3-byte message
     void applyBrightness();
     void stopTextScroll();
@@ -168,6 +182,30 @@ private:
     juce::String linnName;
     gridtheory::linnstrument::NoteLights linnSent;
     bool linnForce = true;
+
+    // LinnStrument grid surface (User Firmware Mode)
+    std::unique_ptr<juce::MidiInput> linnIn;
+    std::atomic<juce::MidiInput*> linnInPtr { nullptr };   // read on the MIDI thread
+    bool linnGrid = false;        // the open connection is in grid mode
+    bool linnInUfm = false;       // we believe the LinnStrument is in UFM
+    bool linnUserLeft = false;    // the player left UFM on the device
+    int  linnModel = 0;           // 128 / 200 as the firmware reported it, 0 = not reported
+    int  linnRefreshCol = 0;
+    gridtheory::linnstrument::GridSurface linnSurface;
+    gridtheory::linnstrument::LedWriter   linnWriter;
+    gridtheory::launchpad::Surface::Window lastLinnWindow;
+    gridtheory::linnstrument::InputDecoder linnDecoder;           // MIDI thread only
+    std::array<gridtheory::linnstrument::InEvent, 256> linnBuf {};
+    juce::AbstractFifo linnFifo { 256 };
+    // KEYS fast path: written on the message thread, read on the MIDI thread.
+    static constexpr int kLinnCells = gridtheory::linnstrument::kRows * gridtheory::linnstrument::kMaxCols;
+    std::atomic<bool> linnKeysLive { false };
+    std::atomic<int>  linnKeysChannel { 1 };
+    std::array<std::atomic<int>, kLinnCells> linnKeysPitch;
+    // MIDI thread only: switch-column rows held (bit = row), and the note
+    // each cell started, so its release matches.
+    std::atomic<int> linnSwitchMask { 0 };
+    std::array<int, kLinnCells> linnSounding;
 
     int tick = 0;
     std::vector<gridtheory::launchpad::Command> cmds;

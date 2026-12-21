@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.22)
 #   0.3.1  README split into usage guide (README.md) + build instructions
 #          (BUILDING.md), local paths scrubbed
 # -----------------------------------------------------------------------------
-project(GridTheory VERSION 0.12.0 LANGUAGES C CXX)
+project(GridTheory VERSION 0.13.0 LANGUAGES C CXX)
 # NB: C is required alongside CXX because juce_graphics pulls in SheenBidi,
 # which is a C library. Without `C` here, CMake never generates a C compile
 # rule and the linker chokes on the missing juce_graphics_Sheenbidi.c.o.
@@ -117,6 +117,7 @@ function(grid_theory_configure_target T)
             Source/MidiExport.cpp
             Source/Controllers/ControllerHub.cpp
             Source/Controllers/LaunchpadSurface.cpp
+            Source/Controllers/LinnStrumentGrid.cpp
             Source/UI/ActGridComponent.cpp
             Source/UI/BlockComponent.cpp
             Source/UI/ActsPanelComponent.cpp
@@ -270,6 +271,24 @@ target_include_directories(LaunchpadTests PRIVATE
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU")
     target_compile_options(LaunchpadTests PRIVATE -Wno-sign-conversion)
+endif()
+
+# LinnStrument grid surface (User Firmware Mode bytes, decoder, surface):
+# pure, juce_core only.
+add_executable(LinnStrumentTests EXCLUDE_FROM_ALL
+    Tests/LinnStrumentTests.cpp
+    Source/Controllers/LinnStrumentGrid.cpp
+    Source/Controllers/LaunchpadSurface.cpp
+    Source/Generators.cpp
+)
+target_compile_features(LinnStrumentTests PRIVATE cxx_std_17)
+target_compile_definitions(LinnStrumentTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_link_libraries(LinnStrumentTests PRIVATE juce::juce_core)
+target_include_directories(LinnStrumentTests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU")
+    target_compile_options(LinnStrumentTests PRIVATE -Wno-sign-conversion)
 endif()
 
 # LFO engine tests — needs juce_audio_basics (MidiBuffer), so it's a separate
