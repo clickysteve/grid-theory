@@ -316,6 +316,16 @@ namespace
             genXml->setAttribute ("drumGhosts", g.drumGhosts);
             genXml->setAttribute ("drumHats",   g.drumHats);
             genXml->setAttribute ("drumFills",  g.drumFills);
+            genXml->setAttribute ("drumEngine", g.drumEngine);
+            genXml->setAttribute ("brkRecipe",  g.brkRecipe);
+            genXml->setAttribute ("brkDensity", g.brkDensity);
+            genXml->setAttribute ("brkComplexity", g.brkComplexity);
+            genXml->setAttribute ("brkSync",    g.brkSync);
+            genXml->setAttribute ("brkGhosts",  g.brkGhosts);
+            genXml->setAttribute ("brkVariation", g.brkVariation);
+            genXml->setAttribute ("brkFills",   g.brkFills);
+            genXml->setAttribute ("brkToms",    g.brkToms);
+            genXml->setAttribute ("brkLayers",  g.brkLayers);
             xml->addChildElement (genXml);
         }
 
@@ -468,6 +478,16 @@ namespace
             g.drumGhosts   = f01 ("drumGhosts", 0.4);
             g.drumHats     = f01 ("drumHats", 0.5);
             g.drumFills    = f01 ("drumFills", 0.4);
+            g.drumEngine    = juce::jlimit (0, 1, genXml->getIntAttribute ("drumEngine", 0));
+            g.brkRecipe     = juce::jmax (0, genXml->getIntAttribute ("brkRecipe", 0));
+            g.brkDensity    = f01 ("brkDensity", 0.6);
+            g.brkComplexity = f01 ("brkComplexity", 0.45);
+            g.brkSync       = f01 ("brkSync", 0.55);
+            g.brkGhosts     = f01 ("brkGhosts", 0.65);
+            g.brkVariation  = f01 ("brkVariation", 0.45);
+            g.brkFills      = f01 ("brkFills", 0.35);
+            g.brkToms       = f01 ("brkToms", 0.35);
+            g.brkLayers     = juce::jlimit (0, 0x1F, genXml->getIntAttribute ("brkLayers", 0x1F));
         }
 
         for (auto& L : act.ccLanes) L = CcLane{};

@@ -2174,13 +2174,15 @@ void GridTheoryEditor::runGenerator (GenAction how)
 
     auto fn = [g, chords] (Act& a)
     {
-        if (a.mode == Mode::Drum)                          generateDrums (a, g);
+        if (a.mode == Mode::Drum && g.drumEngine == 1)     generateBreakery (a, g);
+        else if (a.mode == Mode::Drum)                     generateDrums (a, g);
         else if (a.mode == Mode::Poly && g.melRole == 2)   generateChords (a, g);
         else                                               generateMelody (a, g, chords.get());
     };
 
     const juce::String label = mode == Mode::Drum
-        ? "Beat: " + juce::String (drumStyleName (g.drumStyle))
+        ? (g.drumEngine == 1 ? "Breakery: " + juce::String (breakeryRecipeName (g.brkRecipe))
+                             : "Beat: " + juce::String (drumStyleName (g.drumStyle)))
         : juce::String (g.melRole == 1 ? "Bass" : g.melRole == 2 && mode == Mode::Poly ? "Chords" : "Melody");
 
     // A knob turn on a version the generator made re-renders that version in
