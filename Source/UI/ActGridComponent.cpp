@@ -958,6 +958,24 @@ void ActGridComponent::paint (juce::Graphics& g)
     }
 
     // Grid lines
+    if (ui::theme().oneBit)
+    {
+        // 1-bit: step and row lines dotted (a 1px strip of 50% dither), beat
+        // lines and the outer edge solid.
+        const auto ink = ui::theme().gridLine;
+        const int gx0 = labelColumnWidth(), gw = colCount() * cw, gh = rc * rh;
+        for (int c = 1; c < colCount(); ++c)
+            if (c % 4 != 0)
+                ui::fillDither (g, juce::Rectangle<int> (gx0 + c * cw, gridTop, 1, gh), ui::Dither::Grey, ink);
+        for (int r = 1; r < rc; ++r)
+            ui::fillDither (g, juce::Rectangle<int> (gx0, gridTop + r * rh, gw, 1), ui::Dither::Grey, ink);
+        g.setColour (ink);
+        for (int c = 4; c < colCount(); c += 4)
+            g.fillRect (gx0 + c * cw, gridTop, 1, gh);
+        g.drawRect (gx0, gridTop, gw + 1, gh + 1, 1);
+    }
+    else
+    {
     g.setColour (gridLine);
     for (int c = 0; c <= colCount(); ++c)
     {
@@ -970,6 +988,7 @@ void ActGridComponent::paint (juce::Graphics& g)
         g.drawLine ((float) labelColumnWidth(), (float) y,
                     (float) bounds.getRight(), (float) y, 0.5f);
     }
+    }
 
     // Playhead — translate the global act-step into local-page-step so it
     // only renders on the visible page.
@@ -978,12 +997,23 @@ void ActGridComponent::paint (juce::Graphics& g)
         if (localPlayhead >= 0 && localPlayhead < colCount())
         {
             int x = labelColumnWidth() + localPlayhead * cw;
-            g.setColour (playheadColour);
-            g.fillRect (x, gridTop, cw, rc * rh);
+            if (ui::theme().oneBit)
+                ui::fillDither (g, juce::Rectangle<int> (x + 1, gridTop + 1, cw - 1, rc * rh - 1),
+                                ui::Dither::LightGrey, ui::theme().playheadFill);
+            else
+            {
+                g.setColour (playheadColour);
+                g.fillRect (x, gridTop, cw, rc * rh);
+            }
 
             // Smooth sweep — a glowing line gliding through the column,
             // driven by the sequencer's fractional step phase.
-            if (transportActive)
+            if (transportActive && ui::theme().oneBit)
+            {
+                g.setColour (ui::theme().playheadCore);
+                g.fillRect (x + juce::roundToInt (playheadPhase * (float) cw), gridTop, 1, rc * rh);
+            }
+            else if (transportActive)
             {
                 float sx = (float) x + playheadPhase * (float) cw;
                 float y0 = (float) gridTop;
@@ -1023,8 +1053,13 @@ void ActGridComponent::paint (juce::Graphics& g)
         {
             // Subtle muted marker
             auto r = juce::Rectangle<int> (labelColumnWidth() + step * cw, gridTop, cw, rc * rh);
-            g.setColour (ui::theme().shade.withAlpha (0.35f));
-            g.fillRect (r);
+            if (ui::theme().oneBit)
+                ui::fillDither (g, r, ui::Dither::Hatch, ui::theme().shade);
+            else
+            {
+                g.setColour (ui::theme().shade.withAlpha (0.35f));
+                g.fillRect (r);
+            }
         }
 
         // (Probability column-tint removed — probability is per-NOTE now,
@@ -1119,6 +1154,32 @@ void ActGridComponent::paint (juce::Graphics& g)
                     g.fillRect (tail);
                 }
             }
+            else if (T.noteStyle == ui::NoteStyle::Dither)
+            {
+                // 1-bit: ink frame on paper, filled solid / 50% / 25% by
+                // velocity; the released part of the gate is a 1px stem.
+                auto body = rect.withTrimmedRight (tailW).reduced (1, 1);
+                const auto ink = base;
+                g.setColour (T.gridBg);
+                g.fillRect (body);
+                if (vel >= 0.8f)
+                {
+                    g.setColour (ink);
+                    g.fillRect (body);
+                }
+                else
+                {
+                    ui::fillDither (g, body.reduced (1), vel >= 0.55f ? ui::Dither::Grey
+                                                                      : ui::Dither::LightGrey, ink);
+                    g.setColour (ink);
+                    g.drawRect (body, 1);
+                }
+                if (tailW > 1)
+                {
+                    g.setColour (ink);
+                    g.fillRect (body.getRight(), rect.getCentreY(), tailW - 1, 1);
+                }
+            }
             else
             {
                 // Flat / Outline: only the held part is a body; the released
@@ -1179,6 +1240,19 @@ void ActGridComponent::paint (juce::Graphics& g)
                 if (first.getWidth() >= 22.0f && first.getHeight() >= 12.0f)
                 {
                     g.setFont (probFont);
+                    if (ui::theme().noteStyle == ui::NoteStyle::Dither)
+                    {
+                        // Readable over any dither: ink on a paper plate.
+                        const auto txt = juce::String (juce::roundToInt (n.probability * 100.0f)) + "%";
+                        const int tw = juce::roundToInt (juce::GlyphArrangement::getStringWidth (probFont, txt)) + 3;
+                        auto plate = juce::Rectangle<int> ((int) first.getX() + 2, (int) first.getY() + 2,
+                                                           tw, juce::jmin (9, (int) first.getHeight() - 4));
+                        g.setColour (ui::theme().gridBg);
+                        g.fillRect (plate);
+                        g.setColour (ui::theme().text);
+                        g.drawText (txt, plate.withTrimmedLeft (1), juce::Justification::centredLeft, false);
+                        continue;
+                    }
                     g.drawText (juce::String (juce::roundToInt (n.probability * 100.0f)) + "%",
                                 first.reduced (2.0f, 1.0f).withHeight (10.0f).toNearestInt(),
                                 juce::Justification::topLeft, false);
@@ -1246,8 +1320,13 @@ void ActGridComponent::paint (juce::Graphics& g)
                 if (! clip.intersects (cell)) continue;
                 if (absStep >= len)
                 {
-                    g.setColour (ui::theme().shade.withAlpha (0.55f));
-                    g.fillRect (cell);
+                    if (ui::theme().oneBit)
+                        ui::fillDither (g, cell.reduced (1), ui::Dither::Dots, ui::theme().shade);
+                    else
+                    {
+                        g.setColour (ui::theme().shade.withAlpha (0.55f));
+                        g.fillRect (cell);
+                    }
                 }
                 else if (absStep == len - 1 && len != al)
                 {
@@ -1261,6 +1340,12 @@ void ActGridComponent::paint (juce::Graphics& g)
             {
                 const auto r = cellBounds (lp, li).toFloat().expanded (1.0f);
                 const float pr = juce::jmin (2.5f, ui::theme().noteRadius + 0.5f);
+                if (ui::theme().oneBit)
+                {
+                    g.setColour (ui::theme().lanePlayhead);
+                    g.drawRect (r.toNearestInt(), 2);
+                    continue;
+                }
                 g.setColour (ui::theme().playheadGlow.withAlpha (0.18f));
                 g.fillRoundedRectangle (r, pr);
                 g.setColour (ui::theme().lanePlayhead.withAlpha (0.95f));

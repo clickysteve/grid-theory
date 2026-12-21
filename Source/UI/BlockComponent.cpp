@@ -206,7 +206,14 @@ void BlockComponent::paint (juce::Graphics& g)
         const auto& blk = project.blocks[currentBlockIndex];
         juce::String hdr = "Block " + juce::String (currentBlockIndex + 1);
         if (blk.name.isNotEmpty()) hdr += ": " + blk.name;
-        g.drawText (hdr, 8, 2, kLabelWidth + 120, 16, juce::Justification::centredLeft);
+        if (ui::theme().oneBit)
+        {
+            ui::drawTitleBar (g, { 0, 0, getWidth(), 19 }, hdr, pageTabBounds (0).getX() - 6);
+            g.setColour (ui::theme().text);
+            g.drawRect (getLocalBounds(), 1);
+        }
+        else
+            g.drawText (hdr, 8, 2, kLabelWidth + 120, 16, juce::Justification::centredLeft);
 
         if (frozen)
         {

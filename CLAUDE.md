@@ -382,6 +382,18 @@ editor headlessly to PNG: `UISnapshot out.png poly|drum|mod|arp [theme]
 [scale]`; env `GT_SWITCH_TO=n` exercises a live switch. Use it to diff UI
 changes against a baseline.
 **Next:** try each theme in Logic, pick a default.
+Atari theme (2026-12-21, v0.7.1): the Slop Factory 1-bit look (from
+clickysteve/slopfactory-core's palette module + The Breakery's CSS).
+`Theme::oneBit` turns on: `paintOneBitDesktop` (black desktop, top bar as a
+menu bar, rail + Act area as framed paper windows; `actWindowR` set in
+layoutContent), GEM title bars on Song/Block (`ui::drawTitleBar`), dither
+fills (`ui::fillDither`, 4x4 tiles cached per pattern+colour) for the
+playhead (25%), muted steps (hatch), past-lane-end cells (dots), dotted
+step/row lines, `NoteStyle::Dither` (velocity as solid/50%/25% fill). Pixel
+faces Tiny5 (static instances cut from the Google Fonts variable font,
+subset to Latin + symbols) and Silkscreen; `ui::font` snaps their size to
+whole font pixels at 2x (em in steps of 4). Known: disabled combos still
+draw grey text.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

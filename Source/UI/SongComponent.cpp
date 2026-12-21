@@ -142,9 +142,19 @@ void SongComponent::paint (juce::Graphics& g)
 {
     g.fillAll (bgColour);
 
-    g.setColour (labelColour);
-    g.setFont (ui::font (ui::Role::Caption, 11.0f));
-    g.drawText ("Song", 8, 2, kLabelWidth - 8, 16, juce::Justification::centredLeft);
+    if (ui::theme().oneBit)
+    {
+        // GEM window: title bar (stripes stop short of the page tabs) + frame.
+        ui::drawTitleBar (g, { 0, 0, getWidth(), 19 }, "Song", pageTabBounds (0).getX() - 6);
+        g.setColour (ui::theme().text);
+        g.drawRect (getLocalBounds(), 1);
+    }
+    else
+    {
+        g.setColour (labelColour);
+        g.setFont (ui::font (ui::Role::Caption, 11.0f));
+        g.drawText ("Song", 8, 2, kLabelWidth - 8, 16, juce::Justification::centredLeft);
+    }
 
     // Page tabs (A-D; 4 pages of 16 cells each = 64)
     for (int p = 0; p < 4; ++p)

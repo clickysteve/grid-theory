@@ -2460,9 +2460,12 @@ void GridTheoryEditor::paint (juce::Graphics& g)
 
 void GridTheoryEditor::paintContent (juce::Graphics& g)
 {
-    g.fillAll (bgColour);
-
     const auto& T = ui::theme();
+
+    if (T.oneBit)
+        paintOneBitDesktop (g);
+    else
+        g.fillAll (bgColour);
 
     // Wordmark. Classic matches Loop Saboteur's heavy display font (Impact,
     // falling back gracefully if it isn't installed); other themes use their
@@ -2511,6 +2514,13 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         juce::Rectangle<float> ledMidi (258.0f, 25.0f, 7.0f, 7.0f);
         g.setColour (midiActivityLedShown ? T.ledMidi : T.ledOff);
         g.fillEllipse (ledMidi);
+
+        if (T.oneBit)
+        {
+            g.setColour (T.text);
+            g.drawEllipse (ledTransport.reduced (0.5f), 1.0f);
+            g.drawEllipse (ledMidi.reduced (0.5f), 1.0f);
+        }
     }
 
     // Group captions + dividers — gives the top bar an information hierarchy
@@ -2537,22 +2547,29 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         if (! modeClusterR.isEmpty())
             divider (arrangeClusterR.getX() - 7, modeClusterR.getY() + 2,
                      modeClusterR.getBottom() - 2);
-        for (int x : chipRowDividers)
-            divider (x, chipRowR.getY() + 3, chipRowR.getBottom() - 3);
+        if (! T.oneBit)
+            for (int x : chipRowDividers)
+                divider (x, chipRowR.getY() + 3, chipRowR.getBottom() - 3);
     }
 
-    g.setColour (T.divider);
-    g.drawLine (0.0f, 48.0f, (float) content.getWidth(), 48.0f, 1.0f);
+    if (! T.oneBit)
+    {
+        g.setColour (T.divider);
+        g.drawLine (0.0f, 48.0f, (float) content.getWidth(), 48.0f, 1.0f);
+    }
 
     // Left rail chrome — darker column with captioned groups and a divider
     // separating it from the grid area.
     if (! leftRailR.isEmpty())
     {
-        g.setColour (T.railBg);
-        g.fillRect (leftRailR);
-        g.setColour (T.divider);
-        g.drawLine ((float) leftRailR.getRight(), (float) leftRailR.getY(),
-                    (float) leftRailR.getRight(), (float) leftRailR.getBottom(), 1.0f);
+        if (! T.oneBit)
+        {
+            g.setColour (T.railBg);
+            g.fillRect (leftRailR);
+            g.setColour (T.divider);
+            g.drawLine ((float) leftRailR.getRight(), (float) leftRailR.getY(),
+                        (float) leftRailR.getRight(), (float) leftRailR.getBottom(), 1.0f);
+        }
 
         auto railCaption = [&g, &T] (juce::Rectangle<int> r, const char* text)
         {
@@ -2572,15 +2589,26 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
 
     // Settings row background (below the top bar, right of the rail).
     const int railW = leftRailR.getWidth();
-    g.setColour (T.toolbarBg);
-    g.fillRect (railW, 48, content.getWidth() - railW, 32);
-    g.setColour (T.divider);
-    g.drawLine ((float) railW, 80.0f, (float) content.getWidth(), 80.0f, 1.0f);
+    if (T.oneBit)
+    {
+        // Toolbar separator inside the Act window.
+        g.setColour (T.divider);
+        g.fillRect (actWindowR.getX(), 80, actWindowR.getWidth(), 1);
+    }
+    else
+    {
+        g.setColour (T.toolbarBg);
+        g.fillRect (railW, 48, content.getWidth() - railW, 32);
+        g.setColour (T.divider);
+        g.drawLine ((float) railW, 80.0f, (float) content.getWidth(), 80.0f, 1.0f);
+    }
 
     // ARP bar backdrop (Arp mode only) — accent-tabbed strip so the inline
     // arp controls read as one labelled unit.
     if (! arpBarBounds.isEmpty())
     {
+        juce::Graphics::ScopedSaveState arpClip (g);
+        if (T.oneBit) g.reduceClipRegion (actWindowR.reduced (1));
         g.setColour (T.arpBarBg);
         g.fillRect (arpBarBounds);
         g.setColour (T.arpAccent.withAlpha (0.8f));
@@ -2593,6 +2621,8 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
     // CHORD bar backdrop (Poly mode) — same treatment, yellow accent tab.
     if (! chordBarBounds.isEmpty())
     {
+        juce::Graphics::ScopedSaveState chordClip (g);
+        if (T.oneBit) g.reduceClipRegion (actWindowR.reduced (1));
         g.setColour (T.chordBarBg);
         g.fillRect (chordBarBounds);
         g.setColour (T.chordAccent.withAlpha (0.8f));
@@ -2601,6 +2631,38 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         g.drawLine ((float) chordBarBounds.getX(), (float) chordBarBounds.getBottom(),
                     (float) chordBarBounds.getRight(), (float) chordBarBounds.getBottom(), 1.0f);
     }
+}
+
+// 1-bit themes (ui::Theme::oneBit): a desktop colour behind framed paper
+// windows, GEM style. The top bar is the menu bar; the rail and the Act area
+// (toolbar + grid) are windows. Song / Block frame themselves (they own their
+// title bars). Nothing moves: the windows use the gaps the layout already has.
+void GridTheoryEditor::paintOneBitDesktop (juce::Graphics& g)
+{
+    const auto& T = ui::theme();
+    const auto paper = T.windowBg, ink = T.divider;
+    const int w = content.getWidth();
+
+    g.fillAll (T.desktop);
+
+    // Menu bar.
+    g.setColour (paper);
+    g.fillRect (0, 0, w, 47);
+    g.setColour (ink);
+    g.fillRect (0, 47, w, 1);
+
+    // Windows: paper with a 1px ink frame and a 1px paper halo on the desktop.
+    auto window = [&] (juce::Rectangle<int> r)
+    {
+        if (r.isEmpty()) return;
+        g.setColour (paper);
+        g.fillRect (r.expanded (1));
+        g.setColour (ink);
+        g.drawRect (r, 1);
+    };
+    if (! leftRailR.isEmpty())
+        window (leftRailR.withTrimmedTop (3).withTrimmedBottom (3).reduced (3, 0));
+    window (actWindowR);
 }
 
 void GridTheoryEditor::resized()
@@ -2794,6 +2856,9 @@ void GridTheoryEditor::layoutContent()
     }
 
     actGrid.setBounds (mainArea.reduced (6, 6));
+    actWindowR = juce::Rectangle<int>::leftTopRightBottom (leftRailR.getRight() + 3, 51,
+                                                          content.getWidth() - 3,
+                                                          actGrid.getBottom() + 3);
 
     // GEN variation bar floats over the top-right of the grid.
     {

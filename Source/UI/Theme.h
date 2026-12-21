@@ -26,7 +26,8 @@ enum class NoteStyle
 {
     Gloss,    // Classic: velocity as alpha, top highlight, darker gate tail
     Flat,     // solid colour mixed toward the grid by velocity, crisp edges
-    Outline   // 1px stroke in full colour, translucent fill by velocity
+    Outline,  // 1px stroke in full colour, translucent fill by velocity
+    Dither    // 1-bit: ink frame, fill solid / 50% / 25% dither by velocity
 };
 
 // How buttons / chips are drawn by the LookAndFeel.
@@ -48,6 +49,8 @@ enum class Face
     DMMono, DMMonoMedium,
     VT323,
     InstrumentSerif, InstrumentSerifItalic,
+    Tiny5, Tiny5Bold,               // pixel faces (1-bit themes): sizes are
+    Silkscreen, SilkscreenBold,     // snapped to whole font pixels
     Impact   // by name, system-installed (Classic logo)
 };
 
@@ -195,6 +198,12 @@ struct Theme
     bool  dashedEmptyCells = true;
     bool  upperButtons  = false;   // button labels drawn in caps (hardware keys)
 
+    // 1-bit mode (Atari ST / GEM): greys become dither patterns (playhead,
+    // muted steps, Acts in use), panels get 1px ink frames on a desktop
+    // colour, and Song / Block / Acts / LFO headers become GEM title bars.
+    bool  oneBit        = false;
+    juce::Colour desktop { 0xFF000000 };  // behind the panels (oneBit only)
+
     // ---- type -------------------------------------------------------------
     Face  uiFace        = Face::System;
     Face  uiBoldFace    = Face::System;
@@ -233,6 +242,34 @@ juce::Typeface::Ptr typefaceForDefaultSans (bool bold);
 // A factory lane colour (one of ensureDrumLanes' defaults) maps to the
 // theme's slot; a user-picked colour is returned as stored.
 juce::Colour laneColour (juce::uint32 storedArgb, int laneIndex);
+
+// ---- 1-bit helpers (used when theme().oneBit) ------------------------------
+enum class Dither
+{
+    Grey,       // 50% checkerboard
+    LightGrey,  // 25%: one pixel in four, staggered
+    Dots,       // 1 in 16
+    Hatch       // 1px diagonal lines
+};
+
+// Fills r with a dither pattern in `ink` (transparent elsewhere), aligned to
+// the component's own pixel grid. Cheap: a tiled 4x4 image, built once per
+// (pattern, colour).
+void fillDither (juce::Graphics& g, juce::Rectangle<float> r, Dither d, juce::Colour ink);
+inline void fillDither (juce::Graphics& g, juce::Rectangle<int> r, Dither d, juce::Colour ink)
+{
+    fillDither (g, r.toFloat(), d, ink);
+}
+
+// A GEM window title bar across `bar` (paper background, ink line below):
+// the title in a tab with a slanted right edge, the rest of the bar filled
+// with a dither up to fillRight (pass bar.getRight() for the whole bar).
+// Returns the x where the title tab ends.
+int drawTitleBar (juce::Graphics& g, juce::Rectangle<int> bar, const juce::String& title,
+                  int fillRight);
+
+// Height of a title bar drawn by drawTitleBar.
+constexpr int kTitleBarH = 16;
 
 // Theme colour that reads through to the CURRENT theme every time it is
 // used, so file-scope palette constants keep their names in paint code.

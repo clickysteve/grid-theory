@@ -308,10 +308,81 @@ namespace
         return t;
     }
 
-    const std::array<Theme, 5>& allThemes()
+    // ------------------------------------------------------------------
+    // Atari: the Slop Factory 1-bit look (Atari ST / GEM). Black ink on white
+    // paper, panels as framed windows on a black desktop, greys only as
+    // dither patterns, selection by inversion, pixel type (Tiny5 for the
+    // interface, Silkscreen for numbers and captions). Velocity reads as fill
+    // density, the playhead as a 25% dither column.
+    // ------------------------------------------------------------------
+    Theme makeAtari()
     {
-        static const std::array<Theme, 5> themes { makeClassic(), makeInstrument(), makePaper(),
-                                                   makePhosphor(), makeStudio() };
+        Theme t;
+        t.name = "Atari";
+        const C ink { 0xFF000000 }, paper { 0xFFFFFFFF };
+
+        t.oneBit = true; t.desktop = ink;
+        t.windowBg = paper; t.railBg = paper; t.toolbarBg = paper; t.inset = paper;
+        t.arrangeBg = paper; t.panelBg = paper; t.cardBg = paper;
+        t.divider = ink; t.dividerSoft = ink; t.overlay = C (0x66000000);
+
+        t.control = paper; t.controlBorder = ink; t.controlText = ink;
+        t.controlOn = ink; t.controlOnText = paper; t.controlDisabled = paper;
+        t.glyph = ink;
+        t.menuBg = paper; t.menuText = ink; t.menuOutline = ink;
+        t.sliderTrack = ink; t.sliderBg = paper;
+
+        t.text = ink; t.textStrong = ink; t.textMuted = ink;
+        t.textDim = ink; t.caption = ink; t.textFaint = ink;
+
+        t.accent = ink; t.onAccent = paper;
+        t.ledOff = paper; t.ledTransport = ink; t.ledMidi = ink;
+
+        t.gridBg = paper; t.gridAlt = paper; t.gridLine = ink;
+        t.beatLine = ink; t.octaveLine = ink;
+        t.rowLabel = ink; t.rowLabelStrong = ink; t.laneName = ink;
+        t.shade = ink;
+        t.playheadFill = ink; t.playheadGlow = ink; t.playheadCore = ink; t.lanePlayhead = ink;
+
+        t.noteMono = ink; t.notePoly = ink; t.noteArp = ink; t.noteChord = ink;
+        t.noteTail = paper; t.noteInk = paper;
+        t.ratchet = ink; t.plock = ink; t.plockRing = paper; t.selection = ink;
+        t.tagBg = ink; t.tagText = paper; t.customHueShift = false;
+        t.lanes.fill (0xFF000000);
+
+        t.condRatio = ink; t.condPercent = ink; t.condPrev = ink; t.condNotPrev = ink;
+        t.condOnce = ink; t.condFirst = ink; t.condFill = ink; t.condNotFill = ink;
+        t.condText = ink; t.condOutlined = true;
+
+        t.blockStamp = ink; t.blockStampText = paper;
+        t.songStamp  = ink; t.songStampText  = paper;
+        t.cellEmpty = ink; t.cellNumber = ink; t.cellPlayhead = ink; t.trigText = ink;
+        t.cellFade = paper.withAlpha (0.75f);
+        t.blankCell = paper; t.blankOutline = ink; t.blankGlyph = ink;
+        t.chipFill = paper; t.chipOutline = ink; t.chipLabel = ink;
+        t.badgeBg = ink; t.badgeText = paper;
+        t.actsBg = paper; t.actInUseFill = paper; t.actInUseLine = ink; t.actInUseText = ink;
+        t.actCurrent = ink; t.actCurrentText = paper;
+        t.arpBarBg = paper; t.chordBarBg = paper;
+        t.arpAccent = ink; t.chordAccent = ink; t.bannerText = ink;
+        t.variationLine = ink; t.variationText = ink;
+
+        t.controlRadius = 0.0f; t.cellRadius = 0.0f; t.noteRadius = 0.0f; t.panelRadius = 0.0f;
+        t.noteStyle = NoteStyle::Dither; t.buttonStyle = ButtonStyle::Outline;
+        t.dashedEmptyCells = true;
+
+        t.uiFace = Face::Tiny5; t.uiBoldFace = Face::Tiny5Bold;
+        t.monoFace = Face::Silkscreen; t.captionFace = Face::Silkscreen;
+        t.displayFace = Face::SilkscreenBold; t.displaySize = 20.0f;
+        t.captionKerning = 0.0f; t.displayKerning = 0.0f; t.displayUpper = false;
+        t.displayColour = ink; t.displayMark = false;
+        return t;
+    }
+
+    const std::array<Theme, 6>& allThemes()
+    {
+        static const std::array<Theme, 6> themes { makeClassic(), makeInstrument(), makePaper(),
+                                                   makePhosphor(), makeStudio(), makeAtari() };
         return themes;
     }
 
@@ -345,6 +416,10 @@ namespace
             case Face::VT323:                 return make (BinaryData::VT323Regular_ttf,                BinaryData::VT323Regular_ttfSize);
             case Face::InstrumentSerif:       return make (BinaryData::InstrumentSerifRegular_ttf,      BinaryData::InstrumentSerifRegular_ttfSize);
             case Face::InstrumentSerifItalic: return make (BinaryData::InstrumentSerifItalic_ttf,       BinaryData::InstrumentSerifItalic_ttfSize);
+            case Face::Tiny5:                 return make (BinaryData::Tiny5Regular_ttf,                BinaryData::Tiny5Regular_ttfSize);
+            case Face::Tiny5Bold:             return make (BinaryData::Tiny5Bold_ttf,                   BinaryData::Tiny5Bold_ttfSize);
+            case Face::Silkscreen:            return make (BinaryData::SilkscreenRegular_ttf,           BinaryData::SilkscreenRegular_ttfSize);
+            case Face::SilkscreenBold:        return make (BinaryData::SilkscreenBold_ttf,              BinaryData::SilkscreenBold_ttfSize);
             case Face::System:
             case Face::Impact:                break;
         }
@@ -427,6 +502,18 @@ const juce::Font& font (Role role, float size, bool bold)
         case Role::Display: f = t.displayFace; kerning = t.displayKerning; break;
     }
 
+    // Pixel faces: bold picks the bold cut, and the size snaps so one font
+    // pixel is a whole number of device pixels at 2x (em in steps of 4;
+    // both faces are drawn on an 8-per-em grid).
+    if (bold && f == Face::Silkscreen) f = Face::SilkscreenBold;
+    if (bold && f == Face::Tiny5)      f = Face::Tiny5Bold;
+    if (f == Face::Tiny5 || f == Face::Tiny5Bold || f == Face::Silkscreen || f == Face::SilkscreenBold)
+    {
+        const float ratio = (f == Face::Tiny5 || f == Face::Tiny5Bold) ? 1.125f : 1.28f;
+        const float em = juce::jmax (8.0f, 4.0f * (float) juce::roundToInt (size / ratio / 4.0f));
+        size = em * ratio;
+    }
+
     juce::FontOptions opts;
     if (f == Face::Impact)
         opts = juce::FontOptions ("Impact", size, juce::Font::plain);
@@ -454,6 +541,96 @@ juce::Colour laneColour (juce::uint32 storedArgb, int laneIndex)
         if (factory[i] == storedArgb)
             return juce::Colour (t.lanes[i]);
     return juce::Colour (storedArgb);
+}
+
+} // namespace gridtheory::ui
+
+namespace gridtheory::ui
+{
+
+namespace
+{
+    // 4x4 tiles; '#' = ink.
+    const char* ditherRows (Dither d)
+    {
+        switch (d)
+        {
+            case Dither::Grey:      return "#.#..#.##.#..#.#";
+            case Dither::LightGrey: return "#.....#.#.....#.";
+            case Dither::Dots:      return ".....#..........";
+            case Dither::Hatch:     return "...#..#..#..#...";
+        }
+        return "................";
+    }
+
+    const juce::Image& ditherTile (Dither d, juce::Colour ink)
+    {
+        static std::map<std::pair<int, juce::uint32>, juce::Image> tiles;
+        const auto key = std::make_pair ((int) d, ink.getARGB());
+        if (auto it = tiles.find (key); it != tiles.end())
+            return it->second;
+
+        juce::Image img (juce::Image::ARGB, 4, 4, true);
+        const char* rows = ditherRows (d);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                if (rows[y * 4 + x] == '#')
+                    img.setPixelAt (x, y, ink);
+        return tiles.emplace (key, img).first->second;
+    }
+}
+
+void fillDither (juce::Graphics& g, juce::Rectangle<float> r, Dither d, juce::Colour ink)
+{
+    if (r.isEmpty()) return;
+    juce::Graphics::ScopedSaveState save (g);
+    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+    g.setFillType (juce::FillType (ditherTile (d, ink), juce::AffineTransform()));
+    g.fillRect (r);
+}
+
+int drawTitleBar (juce::Graphics& g, juce::Rectangle<int> bar, const juce::String& title,
+                  int fillRight)
+{
+    const auto& T = theme();
+    const juce::Colour ink = T.text, paper = T.arrangeBg;
+
+    g.setColour (paper);
+    g.fillRect (bar);
+
+    const auto& f = font (Role::Ui, 14.0f, true);
+    const int textW = juce::roundToInt (juce::GlyphArrangement::getStringWidth (f, title));
+    const int tabR  = bar.getX() + 6 + textW + 4;
+    constexpr int slantW = 12;
+
+    // Stripe fill behind the tab (GEM's active-window title): every other
+    // row, from the slant to fillRight.
+    const int stripeL = tabR + slantW / 2;
+    if (fillRight > stripeL)
+    {
+        g.setColour (ink);
+        for (int y = bar.getY() + 3; y < bar.getBottom() - 2; y += 2)
+            g.fillRect (stripeL, y, fillRight - stripeL, 1);
+    }
+
+    // The tab: paper under the title, slanted right edge.
+    juce::Path tab;
+    tab.startNewSubPath ((float) bar.getX(), (float) bar.getY());
+    tab.lineTo ((float) tabR, (float) bar.getY());
+    tab.lineTo ((float) (tabR + slantW), (float) bar.getBottom());
+    tab.lineTo ((float) bar.getX(), (float) bar.getBottom());
+    tab.closeSubPath();
+    g.setColour (paper);
+    g.fillPath (tab);
+    g.setColour (ink);
+    g.drawLine ((float) tabR, (float) bar.getY(), (float) (tabR + slantW), (float) bar.getBottom(), 1.0f);
+
+    g.setFont (f);
+    g.drawText (title, bar.getX() + 6, bar.getY(), textW + 4, bar.getHeight(),
+                juce::Justification::centredLeft, false);
+
+    g.fillRect (bar.getX(), bar.getBottom() - 1, bar.getWidth(), 1);
+    return tabR + slantW;
 }
 
 } // namespace gridtheory::ui

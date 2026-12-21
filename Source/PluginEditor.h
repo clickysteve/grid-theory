@@ -67,6 +67,8 @@ public:
     // tools/ui-snapshot only: show a static playhead column (no transport)
     // and select a mode, so offscreen renders look like a session in use.
     void setSnapshotPlayhead (int step);
+    void paintOneBitDesktop (juce::Graphics&);
+    juce::Rectangle<int> actWindowR;   // the Act "window" in 1-bit themes
     void setSnapshotMode (gridtheory::Mode m) { setMode (m); }
 
 private:
