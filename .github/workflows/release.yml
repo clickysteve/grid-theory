@@ -127,8 +127,17 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN" >/dev/null
           # shellcheck disable=SC2046  # one argument per existing keychain
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          echo "Identities found (names only):"
-          security find-identity -v -p basic "$KEYCHAIN" | sed -E 's/^ *[0-9]+\) [0-9A-F]+ //'
+          # Keep the signer's name and Team ID out of the public log: mask each
+          # identity string and the Team ID before anything prints them
+          # (codesign / pkgutil / spctl all echo the certificate name).
+          security find-identity -v -p basic "$KEYCHAIN" \
+            | sed -nE 's/^ *[0-9]+\) [0-9A-F]+ "(.*)"$/\1/p' \
+            | while IFS= read -r ident; do
+                echo "::add-mask::$ident"
+                team="$(sed -nE 's/.*\(([A-Z0-9]{10})\)$/\1/p' <<< "$ident")"
+                if [[ -n "$team" ]]; then echo "::add-mask::$team"; fi
+              done
+          echo "Identities in keychain: $(security find-identity -v -p basic "$KEYCHAIN" | grep -c 'Developer ID')"
 
       - name: Write notary key
         env:
@@ -147,7 +156,9 @@ jobs:
           GT_NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
           GT_NOTARY_PASSWORD: ${{ secrets.NOTARY_APP_PASSWORD }}
           GT_NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
-        run: bash tools/package-macos.sh 2>&1 | tee package.log
+        # No tee to a log artifact: masking applies to the console log only,
+        # so a file copy would carry the unmasked signer name.
+        run: bash tools/package-macos.sh
 
       - name: Upload pkg
         uses: actions/upload-artifact@v4
@@ -155,13 +166,6 @@ jobs:
           name: GridTheory-macOS-pkg
           path: dist/
           retention-days: 90
-
-      - name: Upload log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-package-log
-          path: package.log
 
       - name: Clean up keychain
         if: always()
