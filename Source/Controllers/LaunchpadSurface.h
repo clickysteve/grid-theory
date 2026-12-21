@@ -64,10 +64,17 @@
 //            paint the range.
 // The right column is REC, UNDO, CLEAR, DUPLICATE, LENGTH, FOLLOW, FILL,
 // MUTE on every model (see LaunchpadProtocol.h for the button map).
+//
+// Pads without dynamics (Mini MK3, MK2, the older models, the mouse) enter
+// notes at the entry velocity. Holding Shift in STEP or KEYS turns the grid
+// into a picker for it: column c = kEntryVelocities[c], drawn as a staircase
+// with the chosen column bright. Shift + pad means nothing else in those
+// views, so the picker costs no gesture.
 
 #pragma once
 
 #include <array>
+#include <string>
 #include <vector>
 #include "LaunchpadProtocol.h"
 #include "../GridTheoryTypes.h"
@@ -169,7 +176,8 @@ struct Command
         SetOctave,      // act, value = octaveTranspose
         SetActRate,     // act, value = seqRateDivision
         SetBlockCell,   // value = block, step = cell, arg = Act index / kBlockCellEmpty / kBlockCellBlank
-        SetBlockLength  // value = block, arg = cells
+        SetBlockLength, // value = block, arg = cells
+        SetEntryVelocity // value = 1..127: what pads without dynamics enter notes at
     };
 
     Type  type = Type::AddNote;
@@ -200,6 +208,12 @@ struct Context
     bool lfoLive = false;
     std::array<float, 4> lfoPhase {}, lfoValue {};
     float pulse = 0.0f;                  // 0..1, drives pulsing LEDs
+    // Pads without dynamics (Mini MK3, MK2, the older models, the mouse):
+    // the velocity their notes go in at, and whether Shift + a grid pad in
+    // STEP / KEYS picks it (false while a velocity-sensitive Launchpad is
+    // connected, where Shift + pad means nothing and the velocity is real).
+    int  entryVelocity  = kDefaultEntryVelocity;
+    bool velocityPicker = false;
 };
 
 class Surface
@@ -210,7 +224,15 @@ public:
     void  setModel (Model m) { model = m; }
     Model getModel() const   { return model; }
     View  getView() const    { return view; }
-    void  setView (View v)   { view = v; holds.clear(); }
+    void  setView (View v);
+    // A short name for what just changed (view, NOTE parameter, MOD target),
+    // for models that can scroll text. Taking it clears it; empty = nothing.
+    std::string takeAnnouncement() { std::string s; s.swap (announcement); return s; }
+    // Shift + grid pad in STEP / KEYS is picking the entry velocity.
+    bool velocityPickerShown (const Context& c) const
+    {
+        return shiftHeld && c.velocityPicker && (view == View::Step || view == View::Keys);
+    }
     bool  isFollowing() const { return follow; }
     bool  isShiftHeld() const { return shiftHeld; }
 
@@ -289,6 +311,9 @@ private:
     int   lfoHalf   = 0;         // drawing page: points 0-7 or 8-15
     int   arrPage   = 0;         // ARRANGE: cells 0-31 or 32-63
     int   brush     = kBrushFocus;
+    std::string announcement;
+
+    void  announce (const char* what, bool withAct);
 
     Hold* findHold (int id);
     void  dropHold (int id);

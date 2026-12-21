@@ -190,7 +190,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override { release(); }
 
 private:
-    static constexpr float kVelocity = 100.0f / 127.0f;
+    static constexpr float kVelocity = 100.0f / 127.0f;   // the hub replaces it with the entry velocity
 
     struct Pad { int id; juce::Rectangle<int> bounds; bool grid; const char* label; };
 
@@ -206,6 +206,7 @@ private:
     std::array<bool, launchpad::kNumIds> latched;
     int pressedId = -1;
     juce::String viewShown, hintShown, footShown;
+    int pickShown = -1;   // entry velocity while the Shift picker is up, else -1
     bool hardwareShown = false;
 
     void press (int id)
@@ -363,11 +364,17 @@ private:
             view << (t < 4 ? ": LFO " : ": CC lane ") << juce::String (t % 4 + 1);
             if (t < 4 && s.isLfoDrawing()) view << " (draw)";
         }
+        const bool picking = s.isShiftHeld() && ! (hw && launchpad::padsSendVelocity (hub.getSurfaceModel()))
+                          && (s.getView() == launchpad::View::Step || s.getView() == launchpad::View::Keys);
         if (s.isShiftHeld()) view << "  (SHIFT)";
-        if (view != viewShown)
+        const int pickKey = picking ? ControllerHub::getEntryVelocity() : -1;
+        if (view != viewShown || pickKey != pickShown)
         {
             viewShown = view;
-            hintShown = launchpad::viewHint (s.getView());
+            pickShown = pickKey;
+            hintShown = picking ? juce::String ("Entry velocity: tap a column (now ")
+                                      + juce::String (ControllerHub::getEntryVelocity()) + ")."
+                                : juce::String (launchpad::viewHint (s.getView()));
             full = true;
         }
 

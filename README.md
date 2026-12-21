@@ -401,10 +401,26 @@ The other buttons, per model (button names as printed on the hardware):
 | Extras | | Clear, Duplicate, Fixed Length (= LENGTH), Record and Record Arm (= REC), Mute; the Track Select row picks Acts A-H (Shift: I-P) | Undo, Delete (= CLEAR), Duplicate, Record and Record Arm (= REC), Mute |
 
 The Mini MK1 / MK2 print 1-8 on the top row instead of names; the order is
-the same. The MK2, S, Mini and original Launchpad pads send no velocity,
-so notes you place from them go in at velocity 100. The S, Mini and
-original Launchpad can only show red, amber and green, so colours are
-approximated. On the 2015 Pro, Grid Theory uses its Standalone port; if
+the same. The S, Mini and original Launchpad can only show red, amber and
+green, so colours are approximated.
+
+**Velocity.** The X and Pro MK3 pads are velocity sensitive and notes go
+in as hard as you hit them. The Mini MK3 is not (Novation's own Launchpad
+comparison lists no expressive pads for it, and its programmer's reference
+has no velocity or aftertouch settings), and the MK2, S, Mini and original
+send a fixed 127. Those, and the on-screen pads, enter notes at the
+**entry velocity** instead: hold Shift (User on the Mini MK3) in STEP or
+KEYS and the grid becomes a staircase of 8 levels (16, 32, 48, 64, 80,
+100, 112, 127); tap a column to pick one. It is also in Settings >
+Controllers, and NOTE > VEL still reshapes notes afterwards.
+
+**X and Mini MK3 extras.** These two can scroll text, so the view's name
+(with the Act letter, e.g. "NOTE B") scrolls across the pads when it
+changes, as do NOTE parameters and MOD targets. Any press stops it. They
+also take a brightness level from Settings > Controllers (the same 8 steps
+as their Setup menu) while Grid Theory drives them, and get their own
+setting back when it lets go. The Pro MK3's reference has neither
+command, so it gets neither. On the 2015 Pro, Grid Theory uses its Standalone port; if
 detection ever picks the wrong one, choose the port in Settings >
 Controllers > Launchpad device.
 

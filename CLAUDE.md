@@ -543,6 +543,37 @@ in JUCE text shaping in the cloud container; snapshotting a child component
 **Next:** check in Logic with the Pads panel before buying hardware: GEN
 DICE/faders on a Drum and a Mono Act, NOTE ramps, MOD drawing an LFO into a
 CC, ARRANGE painting a Block with SEQ on.
+Mini MK3 batch (2026-12-21, v0.12.0): **NO VELOCITY ON THE MINI MK3**,
+from the documents (not memory): novationmusic.com/launchpad's comparison
+table lists "Expressive Grid Control" as none for the Mini vs "Velocity &
+Pressure Sensitive" for X / Pro MK3; the Mini programmer's reference has no
+velocity-curve or aftertouch command (the X's has both); the Mini user
+guide documents no Velocity / Aftertouch settings page (its one sentence
+listing four Settings pages is copied word for word from the X guide). No
+document says what velocity a Mini press carries, so it is ignored:
+`padsSendVelocity(MiniMk3) = false`. **ENTRY VELOCITY**: pads without
+dynamics (Mini MK3, MK2, Legacy, the on-screen pads) use a machine-level
+entry velocity (`ControllerHub::get/setEntryVelocity`, prefs key
+`entryVelocity`, default 100, atomic: the MIDI thread reads it). Shift +
+grid pad in STEP / KEYS (unused before) shows a picker: 8 columns =
+`kEntryVelocities` {16,32,48,64,80,100,112,127} drawn as a staircase,
+`Command::SetEntryVelocity` (no undo: a pref). Only when
+`Context::velocityPicker` (no hardware, or hardware without velocity). The
+KEYS fast path on the MIDI thread skips playing while Shift is down
+(`hwShiftDown`, `virtualShiftDown`) and the picker is enabled.
+**TEXT SCROLL** (X + Mini MK3 only: both references p.20/p.23 document 07h
+identically; the Pro MK3's has none): `Surface::takeAnnouncement()` names
+view changes ("NOTE B": view + Act letter for Act views), NOTE params and
+MOD targets; the hub scrolls it once, white, 20 pads/s, and sends the empty
+07h stop on the next press (`scrollingUntil` estimate only avoids needless
+stops; the font width is not documented). Settings > Controllers toggle,
+prefs `scrollNames`. **BRIGHTNESS** 08h (X + Mini MK3): Settings level
+0 = device, 1..8 (`brightnessForLevel` spreads 0..127; the Setup menu has
+8 levels). On open the hub sends the readback request (header 08 F7; reply
+header 08 <b> F7 per the references' general readback rule, parsed on the
+MIDI thread by `parseBrightnessReply`, allocation-free) and restores that
+value on close. Tests use the manuals' "Hello World" example bytes for
+both models.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

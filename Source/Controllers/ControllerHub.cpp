@@ -27,6 +27,9 @@ namespace
         bool linnChordAccent  = true;
         juce::String launchpadChoice;
         launchpad::Model virtualModel = launchpad::Model::MiniMk3;
+        std::atomic<int> entryVelocity { launchpad::kDefaultEntryVelocity };   // read on the MIDI thread
+        bool scrollNames = true;
+        int  brightnessLevel = 0;   // 0 = leave the device's own setting, 1..8
         std::unique_ptr<juce::PropertiesFile> props;
 
         Registry()
@@ -44,6 +47,9 @@ namespace
             const int vm     = props->getIntValue ("virtualModel", (int) launchpad::Model::MiniMk3);
             virtualModel     = (vm == (int) launchpad::Model::X || vm == (int) launchpad::Model::ProMk3)
                                    ? (launchpad::Model) vm : launchpad::Model::MiniMk3;
+            entryVelocity.store (juce::jlimit (1, 127, props->getIntValue ("entryVelocity", launchpad::kDefaultEntryVelocity)));
+            scrollNames      = props->getBoolValue ("scrollNames", true);
+            brightnessLevel  = juce::jlimit (0, 8, props->getIntValue ("brightnessLevel", 0));
         }
 
         void save()
@@ -53,6 +59,9 @@ namespace
             props->setValue ("linnChordAccent",  linnChordAccent);
             props->setValue ("launchpadDevice",  launchpadChoice);
             props->setValue ("virtualModel",     (int) virtualModel);
+            props->setValue ("entryVelocity",    entryVelocity.load());
+            props->setValue ("scrollNames",      scrollNames);
+            props->setValue ("brightnessLevel",  brightnessLevel);
             props->saveIfNeeded();
         }
     };
@@ -115,6 +124,35 @@ void ControllerHub::setLinnChordAccent (bool on)
     auto& r = registry();
     r.linnChordAccent = on;
     r.save();
+}
+
+int  ControllerHub::getEntryVelocity()   { return registry().entryVelocity.load(); }
+bool ControllerHub::isScrollNamesOn()    { return registry().scrollNames; }
+int  ControllerHub::getBrightnessLevel() { return registry().brightnessLevel; }
+
+void ControllerHub::setEntryVelocity (int v)
+{
+    auto& r = registry();
+    v = juce::jlimit (1, 127, v);
+    if (r.entryVelocity.load() == v) return;
+    r.entryVelocity.store (v);
+    r.save();
+}
+
+void ControllerHub::setScrollNames (bool on)
+{
+    auto& r = registry();
+    r.scrollNames = on;
+    r.save();
+    if (! on && r.owner != nullptr) r.owner->stopTextScroll();
+}
+
+void ControllerHub::setBrightnessLevel (int level)
+{
+    auto& r = registry();
+    r.brightnessLevel = juce::jlimit (0, 8, level);
+    r.save();
+    if (r.owner != nullptr) r.owner->applyBrightness();
 }
 
 launchpad::Model ControllerHub::getVirtualModel() { return registry().virtualModel; }
@@ -279,12 +317,43 @@ void ControllerHub::openLaunchpad (const juce::MidiDeviceInfo& outInfo, launchpa
     for (const auto& msg : launchpad::openMessages (model))
         sendRaw (msg);
     forceFullFrame = true;
+    deviceBrightness.store (-1);
+    brightnessSent = -1;
+    scrollingUntil = 0.0;
 
     if (inInfo.identifier.isNotEmpty())
     {
         lpIn = juce::MidiInput::openDevice (inInfo.identifier, this);
         if (lpIn != nullptr) lpIn->start();
     }
+    applyBrightness();   // after the input opens, so the readback reply is heard
+}
+
+void ControllerHub::applyBrightness()
+{
+    if (lpOut == nullptr || ! launchpad::supportsBrightness (lpModel)) return;
+    const int level = registry().brightnessLevel;
+    if (level <= 0)
+    {
+        // Back to the device's own setting, if we changed it and heard it.
+        if (brightnessSent >= 0 && deviceBrightness.load() >= 0)
+            sendRaw (launchpad::brightnessSysex (lpModel, deviceBrightness.load()));
+        brightnessSent = -1;
+        return;
+    }
+    // Ask first (once per connection) so closing can put it back: the reply
+    // is the device's own Setup-menu value.
+    if (brightnessSent < 0 && deviceBrightness.load() < 0)
+        sendRaw (launchpad::brightnessReadbackSysex (lpModel));
+    brightnessSent = launchpad::brightnessForLevel (level);
+    sendRaw (launchpad::brightnessSysex (lpModel, brightnessSent));
+}
+
+void ControllerHub::stopTextScroll()
+{
+    if (lpOut != nullptr && launchpad::supportsTextScroll (lpModel) && scrollingUntil > 0.0)
+        sendRaw (launchpad::stopTextScrollSysex (lpModel));
+    scrollingUntil = 0.0;
 }
 
 void ControllerHub::closeLaunchpad()
@@ -295,6 +364,7 @@ void ControllerHub::closeLaunchpad()
         lpIn.reset();
     }
     keysActive = false;
+    hwShiftDown = false;
     // The input is closed, so keysSounding is ours now: end any KEYS notes
     // still held so nothing hangs.
     for (auto& k : keysSounding)
@@ -307,7 +377,12 @@ void ControllerHub::closeLaunchpad()
     if (lpOut != nullptr)
     {
         // Hand the device back (MK3: Live mode, which redraws its own LEDs;
-        // older models: LEDs off and their default layout).
+        // older models: LEDs off and their default layout), with its own
+        // brightness and no scroll left running.
+        stopTextScroll();
+        if (brightnessSent >= 0 && deviceBrightness.load() >= 0)
+            sendRaw (launchpad::brightnessSysex (lpModel, deviceBrightness.load()));
+        brightnessSent = -1;
         for (const auto& msg : launchpad::closeMessages (lpModel))
             sendRaw (msg);
         lpOut.reset();
@@ -354,11 +429,18 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput*, const juce::Mid
     float vel = 0.0f;
     const bool isNote = m.isNoteOnOrOff();
     const auto model  = lpModelAtomic.load();
+    if (m.isSysEx())
+    {
+        const int b = launchpad::parseBrightnessReply (model, m.getRawData(), m.getRawDataSize());
+        if (b >= 0) deviceBrightness.store (b);
+        return;
+    }
     if (isNote)
     {
         id   = launchpad::idFromWire (model, false, m.getNoteNumber());
         down = m.isNoteOn();
-        vel  = launchpad::padsSendVelocity (model) ? m.getFloatVelocity() : launchpad::kFixedPadVelocity;
+        vel  = launchpad::padsSendVelocity (model) ? m.getFloatVelocity()
+                                                   : (float) registry().entryVelocity.load() / 127.0f;
     }
     else if (m.isController())
     {
@@ -366,8 +448,10 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput*, const juce::Mid
         down = m.getControllerValue() > 0;
         vel  = 1.0f;
     }
-    else return;   // aftertouch, sysex replies, clock
+    else return;   // aftertouch, clock
     if (id < 0 || id >= launchpad::kNumIds) return;
+    if (launchpad::buttonForId (model, id).button == launchpad::Button::Shift)
+        hwShiftDown.store (down);
 
     if (isNote && launchpad::isGridPad (id))
     {
@@ -377,7 +461,8 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput*, const juce::Mid
             processor.injectLiveNote ((sounding >> 8) & 0x1F, sounding & 0x7F, 0.0f, false);
             sounding = -1;
         }
-        if (down && keysActive.load())
+        // Shift + pad on a pad without dynamics picks the entry velocity.
+        if (down && keysActive.load() && ! (hwShiftDown.load() && velocityPicker.load()))
         {
             const int pitch = keysPitch[(size_t) id].load();
             const int ch    = keysChannel.load();
@@ -427,15 +512,20 @@ void ControllerHub::setVirtualActive (bool on)
 void ControllerHub::virtualPad (int id, bool down, float vel)
 {
     if (id < 0 || id >= launchpad::kNumIds) return;
+    if (launchpad::buttonForId (surface.getModel(), id).button == launchpad::Button::Shift)
+        virtualShiftDown = down;
     if (launchpad::isGridPad (id))
     {
+        // A mouse click has no dynamics: the entry velocity, like a Mini MK3.
+        vel = down ? (float) registry().entryVelocity.load() / 127.0f : 0.0f;
         auto& sounding = virtualSounding[(size_t) id];
         if (sounding >= 0)
         {
             processor.injectLiveNote ((sounding >> 8) & 0x1F, sounding & 0x7F, 0.0f, false);
             sounding = -1;
         }
-        if (down && keysActive.load())
+        const bool picking = (virtualShiftDown || hwShiftDown.load()) && velocityPicker.load();
+        if (down && keysActive.load() && ! picking)
         {
             const int pitch = keysPitch[(size_t) id].load();
             const int ch    = keysChannel.load();
@@ -483,6 +573,10 @@ launchpad::Context ControllerHub::buildContext()
         c.chordPcs   = ch.pcs;
     }
 
+    // Pads without dynamics: the hardware's model, or the mouse when none.
+    c.entryVelocity  = registry().entryVelocity.load();
+    c.velocityPicker = lpOut == nullptr || ! launchpad::padsSendVelocity (lpModel);
+
     // One pulse cycle per two beats at the current tempo.
     const double beats = juce::Time::getMillisecondCounterHiRes() / 60000.0 * seq.getLastKnownBpm();
     c.pulse = (float) std::fmod (beats * 0.5, 1.0);
@@ -503,15 +597,39 @@ void ControllerHub::updateLaunchpad()
         if (n < 256) evs[n++] = { v.id, v.pressed, v.velocity };
     virtualEvents.clear();
     cmds.clear();
+    bool anyPress = false;
     if (n > 0)
     {
         ScopedStateLock sl (processor.getStateLock());
         const auto ctx = buildContext();
         surface.sync (processor.getProject(), ctx);
         for (int i = 0; i < n; ++i)
+        {
+            anyPress |= evs[i].pressed;
             surface.handle (processor.getProject(), ctx, evs[i].id, evs[i].pressed, evs[i].velocity, cmds);
+        }
     }
     for (const auto& c : cmds) apply (c);
+
+    // ---- Text: name what changed, on models that scroll text ----
+    // A press ends a running scroll so it never sits over the pads being
+    // used; the press that changed the view then starts the new one.
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (scrollingUntil > 0.0 && (anyPress || now > scrollingUntil))
+    {
+        if (anyPress) stopTextScroll();
+        scrollingUntil = 0.0;
+    }
+    const auto said = surface.takeAnnouncement();
+    if (! said.empty() && lpOut != nullptr && launchpad::supportsTextScroll (lpModel) && registry().scrollNames)
+    {
+        const auto col = launchpad::Rgb { 127, 127, 127 };
+        sendRaw (launchpad::textScrollSysex (lpModel, said, false, kScrollSpeed, launchpad::rgbColourSpec (col)));
+        // Long enough for the text to leave the surface (a character is a
+        // few pads wide; the references do not give the font), after which
+        // a press no longer needs to send a stop.
+        scrollingUntil = now + 1000.0 * (said.size() * 6.0 + 9.0) / kScrollSpeed + 500.0;
+    }
 
     // ---- Output: render, then send only the LEDs that changed ----
     launchpad::Frame frame;
@@ -529,6 +647,7 @@ void ControllerHub::updateLaunchpad()
                 keysPitch[(size_t) launchpad::padId (r, col)].store (keys ? surface.keysPitch (proj, ctx.focusAct, r, col) : -1);
         keysChannel.store (juce::jlimit (1, 16, proj.acts[(size_t) ctx.focusAct].midiChannel));
         keysActive.store (keys);
+        velocityPicker.store (ctx.velocityPicker);
     }
     lastFrame = frame;
     if (lpOut == nullptr) return;
@@ -1044,6 +1163,9 @@ void ControllerHub::apply (const Command& c)
             });
             break;
         }
+        case T::SetEntryVelocity:   // a machine preference, not project state: no undo
+            setEntryVelocity (c.value);
+            break;
     }
 }
 

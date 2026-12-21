@@ -47,6 +47,18 @@ public:
     static juce::String getLaunchpadChoice();
     static void setLaunchpadChoice (const juce::String& outputIdentifier);
 
+    // Velocity for pads without dynamics (Mini MK3, MK2, the older models,
+    // the on-screen pads): 1..127. Shift + pad in STEP / KEYS picks it too.
+    static int  getEntryVelocity();
+    static void setEntryVelocity (int);
+    // Scroll the view name across X / Mini MK3 pads when it changes.
+    static bool isScrollNamesOn();
+    static void setScrollNames (bool);
+    // X / Mini MK3 LED brightness while Grid Theory drives it: 0 = leave the
+    // device's own setting, 1..8 = the Setup menu's 8 levels.
+    static int  getBrightnessLevel();
+    static void setBrightnessLevel (int);
+
     static bool isLinnLightsEnabled();
     static void setLinnLightsEnabled (bool);
     static bool isLinnChordAccent();
@@ -105,6 +117,8 @@ private:
     void updateLaunchpad();
     void updateLinn();
     void sendRaw (const std::vector<uint8_t>& bytes);   // SysEx (F0..F7) or a 3-byte message
+    void applyBrightness();
+    void stopTextScroll();
 
     GridTheoryProcessor& processor;
 
@@ -119,6 +133,16 @@ private:
     bool forceFullFrame = true;
     gridtheory::launchpad::Surface::Window lastWindow;
     gridtheory::launchpad::Frame   lastFrame {};
+    // Brightness: the device's own value (from its readback reply, MIDI
+    // thread) and what we set it to (-1 = untouched), so closing restores it.
+    std::atomic<int> deviceBrightness { -1 };
+    int    brightnessSent = -1;
+    double scrollingUntil = 0.0;          // ms counter; 0 = no scroll running
+    static constexpr int kScrollSpeed = 20;   // pads per second
+    // Shift held, for the KEYS fast path's velocity picker.
+    std::atomic<bool> hwShiftDown { false };     // written on the MIDI thread
+    bool virtualShiftDown = false;               // message thread
+    std::atomic<bool> velocityPicker { true };   // mirrors Context::velocityPicker
     juce::Random                   rng;   // message thread: generator seeds, mutate, humanize
 
     // Virtual pads (message thread only).

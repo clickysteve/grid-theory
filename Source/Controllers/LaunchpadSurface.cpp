@@ -179,6 +179,27 @@ const char* noteParamName (NoteParam p)
     return n[juce::jlimit (0, kNumNoteParams - 1, (int) p)];
 }
 
+void Surface::setView (View v)
+{
+    if (v != view)
+    {
+        const bool actView = v != View::Acts && v != View::Arrange;
+        announce (viewName (v), actView);
+    }
+    view = v;
+    holds.clear();
+}
+
+void Surface::announce (const char* what, bool withAct)
+{
+    announcement = what;
+    if (withAct && lastAct >= 0 && lastAct < 16)
+    {
+        announcement += ' ';
+        announcement += (char) ('A' + lastAct);
+    }
+}
+
 TrigCondition condForLevel (int level)
 {
     TrigCondition t;
@@ -455,6 +476,17 @@ void Surface::handle (const Project& proj, const Context& ctx, int id, bool isDo
                       std::vector<Command>& out)
 {
     if (id < 0 || id >= kNumIds) return;
+
+    // Shift + grid pad in STEP / KEYS on a pad without dynamics: pick the
+    // entry velocity (column = level). Releases fall through: a pad pressed
+    // before Shift still ends its hold normally.
+    if (isGridPad (id) && isDown && velocityPickerShown (ctx))
+    {
+        Command c { Command::Type::SetEntryVelocity };
+        c.value = kEntryVelocities[(size_t) padCol (id)];
+        out.push_back (c);
+        return;
+    }
     pressed[(size_t) id] = isDown;
 
     if (isGridPad (id))
@@ -590,6 +622,7 @@ void Surface::handleNote (const Project& proj, const Context& ctx, int id, bool 
     {
         const auto p = (NoteParam) col;
         if (p == NoteParam::Slide && a.mode != Mode::Mono) return;
+        if (p != noteParam) announce (noteParamName (p), false);
         noteParam = p;
         holds.clear();
         return;
@@ -680,9 +713,12 @@ void Surface::handleMod (const Project& proj, const Context& ctx, int id, bool i
             lfoDraw = ! lfoDraw;
             if (lfoDraw && a.lfos[(size_t) col].shape != LFOShape::Drawn)
                 out.push_back ({ Command::Type::SetLfo, actIdx, 0, 0, col, 0.8f, false, (int) LfoField::Draw });
+            announcement = lfoDraw ? "DRAW" : "LFO " + std::to_string (col + 1);
         }
         else
         {
+            if (col != modTarget)
+                announcement = (col < 4 ? "LFO " : "CC ") + std::to_string (col % 4 + 1);
             modTarget = col;
             lfoDraw = false;
             lfoHalf = 0;
@@ -1552,6 +1588,20 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
         case View::Scale:   renderScale   (proj, ctx, f); break;
         case View::Acts:    renderActs    (proj, ctx, f); break;
         case View::Arrange: renderArrange (proj, ctx, f); break;
+    }
+
+    // ---- Entry velocity picker (Shift held, pads without dynamics) ----
+    // A staircase: column c is velocity level c, the chosen column bright.
+    if (velocityPickerShown (ctx))
+    {
+        const int chosen = entryVelocityLevel (ctx.entryVelocity);
+        for (int c = 0; c < 8; ++c)
+            for (int r = 0; r < 8; ++r)
+            {
+                Rgb px = kOff;
+                if (r <= c) px = c == chosen ? (r == c ? kWhite : modeCol) : dim (modeCol, r == c ? 0.45f : 0.12f);
+                f[(size_t) padId (r, c)] = px;
+            }
     }
 
     // ---- Buttons ----

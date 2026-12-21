@@ -461,6 +461,8 @@ int main()
             CHECK (ledUpdateMessages (Model::Mk2, prev, next, true).size() == 1, "MK2: 80 LEDs fit one message (limit 80)");
             CHECK (! padsSendVelocity (Model::Mk2) && ! padsSendVelocity (Model::Legacy) && padsSendVelocity (Model::ProMk1),
                    "fixed-velocity families per their manuals");
+            CHECK (! padsSendVelocity (Model::MiniMk3) && padsSendVelocity (Model::X) && padsSendVelocity (Model::ProMk3),
+                   "Mini MK3 has no velocity (Novation comparison table); X and Pro MK3 do");
         }
 
         // Launchpad Pro 2015 (reference 1.01).
@@ -669,6 +671,88 @@ int main()
         r.tap (padId (2, 6));
         auto* c = r.first (Command::Type::StartFrom);
         CHECK (c != nullptr && c->value == (int) StartKind::Chords, "START: Beat / Bass / Chords / Melody");
+    }
+
+    // --- Text scrolling + brightness: the manuals' own byte examples ---
+    {
+        // Mini [MK3] reference p.20: "Hello World", looping, 7 pads/s, palette 25h.
+        const std::vector<uint8_t> hello { 0xF0, 0x00, 0x20, 0x29, 0x02, 0x0D, 0x07, 0x01, 0x07, 0x00, 0x25,
+                                           0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20, 0x57, 0x6F, 0x72, 0x6C, 0x64, 0xF7 };
+        CHECK (textScrollSysex (Model::MiniMk3, "Hello World", true, 7, paletteColourSpec (0x25)) == hello,
+               "Mini MK3 text scroll matches the reference example");
+        auto helloX = hello; helloX[5] = 0x0C;   // X reference p.23: same example, product 0Ch
+        CHECK (textScrollSysex (Model::X, "Hello World", true, 7, paletteColourSpec (0x25)) == helloX,
+               "X text scroll matches its reference example");
+        CHECK (stopTextScrollSysex (Model::MiniMk3) == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x07, 0xF7 }),
+               "empty 07h stops a scroll");
+        const auto rgb = textScrollSysex (Model::MiniMk3, "A", false, -2, rgbColourSpec ({ 127, 0, 64 }));
+        CHECK (rgb == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x07, 0x00, 0x7E, 0x01, 127, 0, 64, 'A', 0xF7 }),
+               "negative speed = value + 80h (scrolls left to right); RGB colourspec 01 r g b");
+        CHECK (textScrollSysex (Model::MiniMk3, "a\xc3\xa9" "b", false, 10, paletteColourSpec (3)).size() == 14,
+               "non-ASCII bytes are dropped (SysEx data stays below 80h)");
+        CHECK (textScrollSysex (Model::ProMk3, "X", false, 7, paletteColourSpec (3)).empty()
+                && stopTextScrollSysex (Model::Mk2).empty(),
+               "no text scroll where the reference has none (Pro MK3, older models)");
+
+        // Brightness p.22: header 08 <brightness> F7; readback header 08 F7.
+        CHECK (brightnessSysex (Model::MiniMk3, 127) == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x08, 127, 0xF7 }),
+               "Mini MK3 brightness");
+        CHECK (brightnessReadbackSysex (Model::X) == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0C, 0x08, 0xF7 }),
+               "X brightness readback request");
+        const uint8_t reply[] { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x08, 0x40, 0xF7 };
+        CHECK (parseBrightnessReply (Model::MiniMk3, reply, 9) == 0x40, "readback reply carries the value");
+        CHECK (parseBrightnessReply (Model::X, reply, 9) == -1, "a reply from another product is ignored");
+        const uint8_t other[] { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x0E, 0x01, 0xF7 };
+        CHECK (parseBrightnessReply (Model::MiniMk3, other, 9) == -1, "other replies are ignored");
+        CHECK (brightnessSysex (Model::ProMk3, 64).empty(), "no brightness message for the Pro MK3");
+        CHECK (brightnessForLevel (1) == 0 && brightnessForLevel (8) == 127, "8 levels span 0..127");
+    }
+
+    // --- Entry velocity picker (Shift + pad in STEP / KEYS) ---
+    {
+        Rig r;
+        r.s.setModel (Model::MiniMk3);
+        r.ctx.velocityPicker = true;
+        r.ctx.entryVelocity  = 100;
+        CHECK (entryVelocityLevel (100) == 5 && entryVelocityLevel (127) == 7 && entryVelocityLevel (1) == 0,
+               "nearest picker column");
+        r.press (98);   // User = Shift on the Mini MK3
+        CHECK (r.s.velocityPickerShown (r.ctx), "Shift in STEP shows the picker");
+        r.tap (padId (3, 2));
+        auto* c = r.first (Command::Type::SetEntryVelocity);
+        CHECK (c != nullptr && c->value == kEntryVelocities[2], "column picks the level");
+        CHECK (! r.has (Command::Type::AddNote) && r.proj.acts[0].steps[2].notes.empty(), "picking places no note");
+
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (5, 5)] == (Rgb { 127, 127, 127 }) && f[(size_t) padId (7, 0)] == Rgb(),
+               "staircase: chosen column topped white, nothing above column 0");
+        r.release (98);
+        CHECK (! r.s.velocityPickerShown (r.ctx), "releasing Shift hides it");
+        r.tap (padId (3, 2), 100.0f / 127.0f);
+        CHECK (r.has (Command::Type::AddNote), "after Shift, pads add notes again");
+
+        Rig x;   // a velocity-sensitive X: no picker, Shift + pad is unchanged
+        x.ctx.velocityPicker = false;
+        x.press (98);
+        x.tap (padId (3, 2));
+        CHECK (! x.has (Command::Type::SetEntryVelocity) && ! x.s.velocityPickerShown (x.ctx),
+               "no picker on a velocity-sensitive Launchpad");
+    }
+
+    // --- Announcements for text scrolling ---
+    {
+        Rig r;
+        r.ctx.focusAct = 1;
+        r.s.sync (r.proj, r.ctx);
+        (void) r.s.takeAnnouncement();
+        r.tap (96);   // STEP again: NOTE
+        CHECK (r.s.takeAnnouncement() == "NOTE B", "view change names the view and the Act");
+        CHECK (r.s.takeAnnouncement().empty(), "taking it clears it");
+        r.tap (padId (0, 1));
+        CHECK (r.s.takeAnnouncement() == "GATE", "NOTE parameter change");
+        r.tap (95);   // ACTS
+        CHECK (r.s.takeAnnouncement() == "ACTS", "Act-wide views carry no letter");
     }
 
     if (failures == 0) { std::cout << "all launchpad tests passed\n"; return 0; }

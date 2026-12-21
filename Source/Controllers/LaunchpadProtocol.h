@@ -42,6 +42,8 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <string>
 #include <vector>
 #include <juce_core/juce_core.h>
 
@@ -97,11 +99,33 @@ inline int maxSpecsPerMessage (Model m)
     return 0;
 }
 
-// The MK2 and the Launchpad / S / Mini manuals state that pads always send
-// velocity 127, so a press carries no dynamics; notes placed from them use a
-// fixed velocity instead. Everything else passes its velocity through.
-inline bool padsSendVelocity (Model m) { return m != Model::Mk2 && m != Model::Legacy; }
-constexpr float kFixedPadVelocity = 100.0f / 127.0f;
+// Pads without dynamics. Notes placed from these use the entry velocity the
+// user picks (Shift + pad in STEP / KEYS, or Settings > Controllers):
+//   - MK2 and Launchpad / S / Mini: their manuals state the pads always send
+//     velocity 127.
+//   - Mini [MK3]: not velocity sensitive. Novation's Launchpad comparison
+//     table (novationmusic.com/launchpad, "Expressive Grid Control") lists
+//     the Mini as having none, against "Velocity & Pressure Sensitive" for
+//     the X and Pro MK3; its programmer's reference has no velocity-curve or
+//     aftertouch command (the X's has both), and its user guide documents
+//     no Velocity or Aftertouch settings page (the X's does). None of these
+//     says what velocity value a Mini press carries, so it is ignored.
+// Everything else passes its velocity through.
+inline bool padsSendVelocity (Model m)
+{
+    return m != Model::Mk2 && m != Model::Legacy && m != Model::MiniMk3;
+}
+constexpr int kDefaultEntryVelocity = 100;
+// The 8 entry velocities the Shift picker offers, left to right.
+constexpr std::array<int, 8> kEntryVelocities { 16, 32, 48, 64, 80, 100, 112, 127 };
+inline int entryVelocityLevel (int velocity)   // nearest picker column, 0..7
+{
+    int best = 0;
+    for (int i = 1; i < (int) kEntryVelocities.size(); ++i)
+        if (std::abs (kEntryVelocities[(size_t) i] - velocity) < std::abs (kEntryVelocities[(size_t) best] - velocity))
+            best = i;
+    return best;
+}
 
 // Port-name detection (case-insensitive substrings; Windows wraps names as
 // "MIDIIN2 (LPProMK3 MIDI)", Linux prefixes the client name).
@@ -490,6 +514,83 @@ inline RawMessages closeMessages (Model m)
     }
     return {};
 }
+
+// ---- Text scrolling and brightness (X and Mini [MK3] only) ----------------
+// Both programmer's references document, with the same bytes after their own
+// product byte (Mini [MK3] reference "Text scrolling" p.20 and "Brightness
+// level" p.22; X reference p.23 and p.25):
+//   Text:       header 07 [<loop> [<speed> [<colourspec> [<text>]]]] F7
+//               loop 0/1; speed in pads per second, 40h and above = negative
+//               (subtract 80h: scrolls left to right); colourspec 00 <palette>
+//               or 01 <R> <G> <B> (0..127); text = ASCII. An empty 07 stops
+//               a scroll. It covers the pads and the right-hand buttons, not
+//               the top row, and the lighting under it comes back after.
+//   Brightness: header 08 <0..127>. Readback: header 08 F7, which the device
+//               answers as header 08 <brightness> F7 (the references' general
+//               readback rule: the reply carries the data as it would be sent).
+// The Pro MK3 reference has neither command, and the older models' are
+// different messages, so nothing is sent to them.
+inline bool supportsTextScroll (Model m) { return m == Model::X || m == Model::MiniMk3; }
+inline bool supportsBrightness (Model m) { return m == Model::X || m == Model::MiniMk3; }
+
+inline std::vector<uint8_t> paletteColourSpec (int index) { return { 0x00, (uint8_t) juce::jlimit (0, 127, index) }; }
+inline std::vector<uint8_t> rgbColourSpec (Rgb c)        { return { 0x01, (uint8_t) (c.r & 0x7F), (uint8_t) (c.g & 0x7F), (uint8_t) (c.b & 0x7F) }; }
+
+inline std::vector<uint8_t> textScrollSysex (Model m, const std::string& text, bool loop, int padsPerSecond,
+                                             const std::vector<uint8_t>& colourSpec)
+{
+    if (! supportsTextScroll (m)) return {};
+    auto v = header (m);
+    v.push_back (0x07);
+    v.push_back (loop ? 0x01 : 0x00);
+    const int speed = juce::jlimit (-64, 63, padsPerSecond);
+    v.push_back ((uint8_t) (speed < 0 ? speed + 0x80 : speed));
+    v.insert (v.end(), colourSpec.begin(), colourSpec.end());
+    for (char ch : text)
+        if (ch >= 0x20 && ch <= 0x7E) v.push_back ((uint8_t) ch);   // ASCII only (SysEx data must stay below 80h)
+    v.push_back (0xF7);
+    return v;
+}
+
+inline std::vector<uint8_t> stopTextScrollSysex (Model m)
+{
+    if (! supportsTextScroll (m)) return {};
+    auto v = header (m);
+    v.insert (v.end(), { 0x07, 0xF7 });
+    return v;
+}
+
+inline std::vector<uint8_t> brightnessSysex (Model m, int level)
+{
+    if (! supportsBrightness (m)) return {};
+    auto v = header (m);
+    v.insert (v.end(), { 0x08, (uint8_t) juce::jlimit (0, 127, level), 0xF7 });
+    return v;
+}
+
+inline std::vector<uint8_t> brightnessReadbackSysex (Model m)
+{
+    if (! supportsBrightness (m)) return {};
+    auto v = header (m);
+    v.insert (v.end(), { 0x08, 0xF7 });
+    return v;
+}
+
+// A brightness readback reply (raw bytes, F0 .. F7 included): 0..127, or -1
+// when the message is something else.
+inline int parseBrightnessReply (Model m, const uint8_t* raw, int size)
+{
+    if (! supportsBrightness (m) || raw == nullptr || size != 9) return -1;
+    const uint8_t h[6] { 0xF0, 0x00, 0x20, 0x29, 0x02, productByte (m) };   // no allocation: MIDI thread
+    for (int i = 0; i < 6; ++i)
+        if (raw[i] != h[i]) return -1;
+    if (raw[6] != 0x08 || raw[8] != 0xF7 || raw[7] > 0x7F) return -1;
+    return raw[7];
+}
+
+// The Setup menu's LED page offers 8 brightness levels (both references);
+// the Settings tab offers the same 8, spread over 0..127.
+inline int brightnessForLevel (int level1to8) { return (int) std::lround ((juce::jlimit (1, 8, level1to8) - 1) * 127.0 / 7.0); }
 
 // Pro (2015) and MK2 RGB SysEx: 0B then <LED> <R> <G> <B> groups, 0..63.
 inline RawMessages ledUpdateRgb63 (Model m, const Frame& previous, const Frame& next, bool force)

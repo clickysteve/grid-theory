@@ -410,7 +410,7 @@ namespace
     public:
         explicit ControllersTab (GridTheoryProcessor& p) : processor (p)
         {
-            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &linnRow, &linnChordRow })
+            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &linnRow, &linnChordRow })
                 addAndMakeVisible (r);
             for (auto* l : { &lpStatus, &linnStatus })
             {
@@ -457,9 +457,17 @@ namespace
                 "Pro 2015: arrows on top, Session = ACTS, Note = KEYS,\n"
                 "Device = STEP; Shift, Undo, Delete = CLEAR, Duplicate,\n"
                 "Record and Record Arm = REC, Mute.\n"
-                "MK2, S, Mini and the original send no velocity, so their\n"
-                "notes go in at 100. S / Mini / original show red, amber\n"
-                "and green only.\n"
+                "Mini MK3, MK2, S, Mini and the original have no velocity\n"
+                "(nor do the on-screen pads): their notes go in at the\n"
+                "entry velocity. Hold Shift in STEP or KEYS and the pads\n"
+                "show 8 levels as a staircase; tap a column to pick one\n"
+                "(16 32 48 64 80 100 112 127), or set it here. NOTE > VEL\n"
+                "edits notes afterwards. S / Mini / original show red,\n"
+                "amber and green only.\n"
+                "X and Mini MK3 scroll the view's name (and the Act letter)\n"
+                "across the pads when it changes; any press stops it. They\n"
+                "also take the brightness set here while Grid Theory has\n"
+                "them, and get their own setting back when it lets go.\n"
                 "\n"
                 "Grid Theory drives the Launchpad's MIDI port directly. If\n"
                 "your DAW also listens to that port, stop it doing so (in\n"
@@ -493,6 +501,31 @@ namespace
                 menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&lpDeviceRow));
             };
             ownerRow.onClick = [this] { processor.getControllers().claim(); refresh(); };
+            velRow.onClick = [this]
+            {
+                juce::PopupMenu menu;
+                const int cur = ControllerHub::getEntryVelocity();
+                for (int v : gridtheory::launchpad::kEntryVelocities)
+                    menu.addItem (juce::String (v), true, v == cur,
+                                  [this, v] { ControllerHub::setEntryVelocity (v); refresh(); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&velRow));
+            };
+            scrollRow.onClick = [this]
+            {
+                ControllerHub::setScrollNames (! ControllerHub::isScrollNamesOn());
+                refresh();
+            };
+            brightRow.onClick = [this]
+            {
+                juce::PopupMenu menu;
+                const int cur = ControllerHub::getBrightnessLevel();
+                menu.addItem ("Device setting", true, cur == 0,
+                              [this] { ControllerHub::setBrightnessLevel (0); refresh(); });
+                for (int l = 1; l <= 8; ++l)
+                    menu.addItem (juce::String (l) + " / 8", true, cur == l,
+                                  [this, l] { ControllerHub::setBrightnessLevel (l); refresh(); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&brightRow));
+            };
             linnRow.onClick = [this]
             {
                 ControllerHub::setLinnLightsEnabled (! ControllerHub::isLinnLightsEnabled());
@@ -519,6 +552,9 @@ namespace
             row (lpRow, 32);
             row (lpDeviceRow, 32);
             row (ownerRow, 32);
+            row (velRow, 32);
+            row (scrollRow, 32);
+            row (brightRow, 32);
             row (lpStatus, 34);
             left.removeFromTop (10);
             row (linnRow, 32);
@@ -543,6 +579,10 @@ namespace
             }
             lpDeviceRow.setValue (dev);
             ownerRow.setValue (hub.isOwner() ? "This one" : "Use here");
+            velRow.setValue (juce::String (ControllerHub::getEntryVelocity()));
+            scrollRow.setValue (ControllerHub::isScrollNamesOn() ? "On" : "Off");
+            const int bl = ControllerHub::getBrightnessLevel();
+            brightRow.setValue (bl == 0 ? juce::String ("Device") : juce::String (bl) + " / 8");
             lpStatus.setText (hub.getLaunchpadStatus(), juce::dontSendNotification);
             linnRow.setValue (ControllerHub::isLinnLightsEnabled() ? "On" : "Off");
             linnChordRow.setValue (ControllerHub::isLinnChordAccent() ? "On" : "Off");
@@ -553,6 +593,9 @@ namespace
         ClickRow lpRow        { "Launchpad",                     "On" };
         ClickRow lpDeviceRow  { "Launchpad device",              "Auto" };
         ClickRow ownerRow     { "Hardware follows this window",  "This one" };
+        ClickRow velRow       { "Entry velocity (no-velocity pads)", "100" };
+        ClickRow scrollRow    { "Scroll view names (X, Mini MK3)", "On" };
+        ClickRow brightRow    { "Brightness (X, Mini MK3)",      "Device" };
         ClickRow linnRow      { "LinnStrument scale lights",     "Off" };
         ClickRow linnChordRow { "Accent the chord track's chord", "On" };
         juce::Label lpStatus, linnStatus;
