@@ -23,8 +23,43 @@ struct ScaleDef
     int        count;    // number of steps
 };
 
+// ---------------------------------------------------------------------------
+// Scales of your own
+// ---------------------------------------------------------------------------
+//
+// Any set of notes is a Scale: kCustomScaleBit plus twelve bits, bit n = the
+// note n semitones above the key (bit 0 is always set). The note lists for all
+// of them are made once at startup, so nothing here allocates.
+
+constexpr int kCustomScaleBit = 0x1000;
+constexpr int kMinScaleNotes  = 3;
+
+struct CustomScaleTable
+{
+    int steps[2048][12] {};
+    int count[2048] {};
+    CustomScaleTable()
+    {
+        for (int m = 0; m < 2048; ++m)
+        {
+            steps[m][count[m]++] = 0;
+            for (int n = 1; n < 12; ++n)
+                if ((m >> (n - 1)) & 1) steps[m][count[m]++] = n;
+        }
+    }
+};
+
+inline const CustomScaleTable customScaleTable;
+
+inline bool isCustomScale (Scale s) { return (int) s >= kCustomScaleBit && (int) s < 2 * kCustomScaleBit; }
+
 inline ScaleDef scaleDefinition (Scale s)
 {
+    if (isCustomScale (s))
+    {
+        const int m = ((int) s & 0xFFF) >> 1;
+        return { customScaleTable.steps[m], customScaleTable.count[m] };
+    }
     static constexpr int chromatic      [] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
     static constexpr int major          [] = { 0, 2, 4, 5, 7, 9, 11 };
     static constexpr int naturalMinor   [] = { 0, 2, 3, 5, 7, 8, 10 };
@@ -61,6 +96,33 @@ inline ScaleDef scaleDefinition (Scale s)
 inline int scaleDegreesPerOctave (Scale s)
 {
     return scaleDefinition (s).count;
+}
+
+inline int scaleMask (Scale s)
+{
+    int m = 0;
+    const auto def = scaleDefinition (s);
+    for (int i = 0; i < def.count; ++i) m |= 1 << def.steps[i];
+    return m;
+}
+
+// The scale with these notes: a built-in one when there is one.
+inline Scale scaleForMask (int mask)
+{
+    mask = (mask & 0xFFF) | 1;
+    for (int i = 0; i <= (int) Scale::Blues; ++i)
+        if (scaleMask ((Scale) i) == mask) return (Scale) i;
+    return (Scale) (kCustomScaleBit | mask);
+}
+
+// From a saved or sent number; anything that is not a scale is Major.
+inline Scale scaleFromInt (int v)
+{
+    if (v >= 0 && v <= (int) Scale::Blues) return (Scale) v;
+    if (! isCustomScale ((Scale) v)) return Scale::Major;
+    int notes = 0;
+    for (int m = (v & 0xFFF) | 1; m != 0; m &= m - 1) ++notes;
+    return notes >= kMinScaleNotes ? scaleForMask (v & 0xFFF) : Scale::Major;
 }
 
 // rowIndex is bottom-up: row 0 = lowest visible pitch.

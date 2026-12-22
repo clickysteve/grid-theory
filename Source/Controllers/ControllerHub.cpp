@@ -207,11 +207,9 @@ void ControllerHub::setVirtualModel (launchpad::Model m)
 
 ControllerHub::ControllerHub (GridTheoryProcessor& p) : processor (p)
 {
-    for (auto& k : keysPitch) k.store (-1);
+    for (auto& k : keysNotes) k.store (kNoNotes);
     for (auto& k : linnKeysPitch) k.store (-1);
     linnSounding.fill (-1);
-    keysSounding.fill (-1);
-    virtualSounding.fill (-1);
     virtualEvents.reserve (64);
     surface.setModel (registry().virtualModel);
     cmds.reserve (1024);   // surface.handle appends under the state lock: never grow there
@@ -349,7 +347,7 @@ void ControllerHub::openLaunchpad (const juce::MidiDeviceInfo& outInfo, launchpa
     lpModel = model;
     lpModelAtomic.store (model);
     surface.setModel (model);
-    keysSounding.fill (-1);
+    keysSounding.fill ({});
     padFifo.reset();
 
     for (const auto& msg : launchpad::openMessages (model))
@@ -405,12 +403,7 @@ void ControllerHub::closeLaunchpad()
     hwShiftDown = false;
     // The input is closed, so keysSounding is ours now: end any KEYS notes
     // still held so nothing hangs.
-    for (auto& k : keysSounding)
-        if (k >= 0)
-        {
-            processor.injectLiveNote ((k >> 8) & 0x1F, k & 0x7F, 0.0f, false);
-            k = -1;
-        }
+    for (auto& k : keysSounding) endPad (k);
 
     if (lpOut != nullptr)
     {
@@ -575,27 +568,34 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput* source, const ju
     if (isNote && launchpad::isGridPad (id))
     {
         auto& sounding = keysSounding[(size_t) id];
-        if (sounding >= 0)   // a release, or a retrigger: end the old note first
-        {
-            processor.injectLiveNote ((sounding >> 8) & 0x1F, sounding & 0x7F, 0.0f, false);
-            sounding = -1;
-        }
+        endPad (sounding);   // a release, or a retrigger: end the old note first
         // Shift + pad on a pad without dynamics picks the entry velocity.
         if (down && keysActive.load() && ! (hwShiftDown.load() && velocityPicker.load()))
         {
-            const int pitch = keysPitch[(size_t) id].load();
-            const int ch    = keysChannel.load();
-            if (pitch >= 0)
-            {
-                processor.injectLiveNote (ch, pitch, vel, true);
-                sounding = (ch << 8) | pitch;
-            }
+            if (chordKeys.load() && launchpad::padRow (id) >= 2)
+                for (int c = 0; c < 8; ++c) endPad (keysSounding[(size_t) launchpad::padId (1, c)]);
+            startPad (sounding, id, vel);
         }
     }
 
     const auto scope = padFifo.write (1);
     if (scope.blockSize1 + scope.blockSize2 == 0) return;
     padBuf[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { id, down, vel };
+}
+
+void ControllerHub::startPad (Sounding& s, int id, float velocity)
+{
+    s.notes   = keysNotes[(size_t) id].load();
+    s.channel = keysChannel.load();
+    for (int i = 0; i < 8; ++i)
+        if (const int n = (int) ((s.notes >> (8 * i)) & 0xFF); n < 128) processor.injectLiveNote (s.channel, n, velocity, true);
+}
+
+void ControllerHub::endPad (Sounding& s)
+{
+    for (int i = 0; i < 8; ++i)
+        if (const int n = (int) ((s.notes >> (8 * i)) & 0xFF); n < 128) processor.injectLiveNote (s.channel, n, 0.0f, false);
+    s.notes = kNoNotes;
 }
 
 void ControllerHub::handleLinnMidi (const juce::MidiMessage& m)
@@ -677,8 +677,7 @@ void ControllerHub::setVirtualActive (bool on)
     if (! on)
     {
         // End anything the mouse was holding in KEYS.
-        for (auto& k : virtualSounding)
-            if (k >= 0) { processor.injectLiveNote ((k >> 8) & 0x1F, k & 0x7F, 0.0f, false); k = -1; }
+        for (auto& k : virtualSounding) endPad (k);
         // Deliver what is queued (the panel releases its latched pads just
         // before this): dropping it would leave SHIFT / CLEAR / a hold stuck
         // in the surface, which the hardware shares.
@@ -697,21 +696,13 @@ void ControllerHub::virtualPad (int id, bool down, float vel)
         // A mouse click has no dynamics: the entry velocity, like a Mini MK3.
         vel = down ? (float) registry().entryVelocity.load() / 127.0f : 0.0f;
         auto& sounding = virtualSounding[(size_t) id];
-        if (sounding >= 0)
-        {
-            processor.injectLiveNote ((sounding >> 8) & 0x1F, sounding & 0x7F, 0.0f, false);
-            sounding = -1;
-        }
+        endPad (sounding);
         const bool picking = (virtualShiftDown || hwShiftDown.load()) && velocityPicker.load();
         if (down && keysActive.load() && ! picking)
         {
-            const int pitch = keysPitch[(size_t) id].load();
-            const int ch    = keysChannel.load();
-            if (pitch >= 0)
-            {
-                processor.injectLiveNote (ch, pitch, vel, true);
-                sounding = (ch << 8) | pitch;
-            }
+            if (chordKeys.load() && launchpad::padRow (id) >= 2)
+                for (int c = 0; c < 8; ++c) endPad (virtualSounding[(size_t) launchpad::padId (1, c)]);
+            startPad (sounding, id, vel);
         }
     }
     if (virtualEvents.size() < 256) virtualEvents.push_back ({ id, down, vel });
@@ -781,6 +772,7 @@ launchpad::Context ControllerHub::buildContext()
         const auto ch = chordTrackAt (proj.acts[(size_t) track], seq.getHostPpq());
         c.chordValid = ch.valid;
         c.chordPcs   = ch.pcs;
+        c.chordIndex = chordIndexAt (proj.acts[(size_t) track], seq.getHostPpq());
     }
 
     // Pads without dynamics: the hardware's model, or the mouse when none.
@@ -859,10 +851,11 @@ void ControllerHub::updateLaunchpad()
         surface.render (proj, ctx, frame);
         lastWindow = surface.window (proj, ctx);
 
-        const bool keys = surface.getView() == launchpad::View::Keys;
+        const bool keys = surface.playsNotes();
         for (int r = 0; r < 8; ++r)
             for (int col = 0; col < 8; ++col)
-                keysPitch[(size_t) launchpad::padId (r, col)].store (keys ? surface.keysPitch (proj, ctx.focusAct, r, col) : -1);
+                keysNotes[(size_t) launchpad::padId (r, col)].store (keys ? surface.padNotes (proj, ctx.focusAct, r, col) : kNoNotes);
+        chordKeys.store (surface.getView() == launchpad::View::Chords);
         keysChannel.store (juce::jlimit (1, 16, proj.acts[(size_t) ctx.focusAct].midiChannel));
         keysActive.store (keys);
         velocityPicker.store (ctx.velocityPicker);
@@ -1434,7 +1427,7 @@ void ControllerHub::apply (const Command& c)
             break;
 
         case T::SetScale:
-            edit ("lp-scale", [&] (Act& a) { a.scale = (Scale) juce::jlimit (0, (int) Scale::Blues, c.value); });
+            edit ("lp-scale", [&] (Act& a) { a.scale = scaleFromInt (c.value); });
             break;
 
         case T::SetAssist:
@@ -1457,8 +1450,20 @@ void ControllerHub::apply (const Command& c)
             edit (nullptr, [&] (Act& a) { auto& v = a.canon[(size_t) juce::jlimit (0, kNumCanonVoices - 1, c.value)]; v.on = ! v.on; });
             break;
 
+        case T::PutChord:
+        {
+            const auto& seq = processor.getSequencer();
+            const double bar = barGridFor (seq.getTimeSigNumerator(), seq.getTimeSigDenominator()).barPpq;
+            if (processor.editChordTrack (act, [&] (Act& a) { return putChord (a, c.value, unpackNotes (c.notes), bar); }))
+            {
+                processor.markStateDirty();
+                processor.bumpControllerEdit();
+            }
+            break;
+        }
+
         case T::SetChordFollow:
-            edit ("lp-follow", [&] (Act& a) { a.chordFollow = juce::jlimit (0, 2, c.value); });
+            edit ("lp-follow", [&] (Act& a) { a.chordFollow = juce::jlimit (0, kNumFollowModes - 1, c.value); });
             break;
 
         case T::ToggleChordTrack:

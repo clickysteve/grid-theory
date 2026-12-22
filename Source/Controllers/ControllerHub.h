@@ -185,7 +185,12 @@ private:
     // Virtual pads (message thread only).
     bool virtualActive = false;
     std::vector<PadEventV> virtualEvents;
-    std::array<int, gridtheory::launchpad::kNumIds> virtualSounding;
+    // What a pad has started, so its note-offs match even if the layout moved
+    // while it was held.
+    struct Sounding { int channel = 1; juce::uint64 notes = gridtheory::kNoNotes; };
+    void startPad (Sounding&, int id, float velocity);
+    void endPad (Sounding&);
+    std::array<Sounding, gridtheory::launchpad::kNumIds> virtualSounding;
 
     // MIDI thread -> message thread
     struct PadEvent { int id = 0; bool pressed = false; float velocity = 0.0f; };
@@ -195,10 +200,9 @@ private:
     // KEYS fast path, written on the message thread, read on the MIDI thread.
     std::atomic<bool> keysActive { false };
     std::atomic<int>  keysChannel { 1 };
-    std::array<std::atomic<int>, gridtheory::launchpad::kNumIds> keysPitch;
-    // MIDI thread only: the pitch each pad started, so its note-off matches
-    // even if the layout moved while it was held.
-    std::array<int, gridtheory::launchpad::kNumIds> keysSounding;
+    std::array<std::atomic<juce::uint64>, gridtheory::launchpad::kNumIds> keysNotes;   // packNotes
+    std::atomic<bool> chordKeys { false };       // CHORDS: a chord takes over from the one held to be replaced
+    std::array<Sounding, gridtheory::launchpad::kNumIds> keysSounding;   // MIDI thread only
 
     // LinnStrument
     std::unique_ptr<juce::MidiOutput> linnOut;

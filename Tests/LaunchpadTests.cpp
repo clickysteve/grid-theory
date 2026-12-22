@@ -7,6 +7,7 @@
 #include "../Source/StepExplain.h"
 #include "Controllers/LaunchpadProtocol.h"
 #include "Controllers/LaunchpadSurface.h"
+#include "Progression.h"
 #include "Controllers/LinnStrumentLights.h"
 #include "ScaleUtil.h"
 #include "Palette.h"
@@ -829,6 +830,55 @@ int main()
         CHECK (r.first (Command::Type::SetLfo) && std::abs (r.first (Command::Type::SetLfo)->f + 1.0f) < 1e-4f,
                "drawing: bottom row = -1");
         CHECK (std::abs (lfoLevelValue (4)) < 1e-6f, "row 4 is the centre line");
+    }
+
+    // --- CHORDS view ---
+    {
+        Rig r;
+        const int shift = idForButton (Model::X, Button::Shift);
+        r.press (shift); r.tap (97); r.release (shift);
+        CHECK (r.s.getView() == View::Chords, "Shift + KEYS = CHORDS");
+        Frame f; auto look = [&] { r.s.sync (r.proj, r.ctx); r.s.render (r.proj, r.ctx, f); };
+        auto notes = [&] (int row, int col) { look(); return unpackNotes (r.s.padNotes (r.proj, 0, row, col)); };
+        auto is = [&] (int row, int col, const char* name) { return nameChord (notes (row, col), true) == name; };
+        CHECK (is (2, 0, "C") && is (2, 5, "Am") && is (3, 4, "G7") && is (5, 0, "Csus2") && is (6, 4, "Gsus4") && is (7, 5, "Ab") && is (7, 3, "Fm"), "CHORDS: in key, and borrowed on top");
+        CHECK (notes (2, 7).front() == notes (2, 0).front() + 12, "CHORDS: the last column is the key chord, higher");
+        const auto root = notes (2, 0);
+        r.press (padId (0, 1)); CHECK (notes (2, 0).front() == root[1], "CHORDS: hold for the first inversion"); r.release (padId (0, 1));
+        r.press (padId (0, 0)); CHECK (notes (2, 0).back() - notes (2, 0).front() > 12, "CHORDS: hold for spread"); r.release (padId (0, 0));
+        r.tap (padId (0, 7)); CHECK (notes (2, 0).front() == root.front() + 12, "CHORDS: octave up"); r.tap (padId (0, 6));
+        CHECK (notes (2, 0) == root, "CHORDS: and back");
+        r.tap (padId (2, 3)); CHECK (! r.first (Command::Type::PutChord), "CHORDS: only playing changes nothing");
+
+        // No chords yet: the first pad of row 1 adds one.
+        r.press (padId (1, 0)); r.tap (padId (2, 5));
+        CHECK (r.first (Command::Type::PutChord) && r.first (Command::Type::PutChord)->value == 0
+               && nameChord (unpackNotes (r.first (Command::Type::PutChord)->notes), true) == "Am", "CHORDS: hold and press writes a chord");
+        r.release (padId (1, 0));
+
+        r.proj.acts[3].mode = Mode::Poly;
+        writeProgression (r.proj.acts[3], readProgression ("C G Am F", 0, Scale::Major), 4.0);
+        r.proj.chordTrackAct = 3;
+        CHECK (is (1, 2, "Am") && notes (1, 4).empty(), "CHORDS: row 1 is the song's chords");
+        r.press (padId (1, 1));
+        const auto before = notes (1, 0), now = notes (2, 3);        // F after C: near it
+        int far = 0; for (int n : now) { int d = 99; for (int m : before) d = std::min (d, std::abs (n - m)); far = std::max (far, d); }
+        CHECK (is (2, 3, "F") && far <= 2, "CHORDS: with one held, chords come in the nearest inversion");
+        r.tap (padId (2, 3));
+        CHECK (r.first (Command::Type::PutChord) && r.first (Command::Type::PutChord)->value == 1 && unpackNotes (r.first (Command::Type::PutChord)->notes) == now, "CHORDS: what you hear is what is written");
+        r.release (padId (1, 1));
+
+        r.ctx.playing = true; r.ctx.chordValid = true; r.ctx.chordIndex = 1; r.ctx.chordPcs = {}; for (int pc : { 7, 11, 2 }) r.ctx.chordPcs[(size_t) pc] = true;
+        look();
+        CHECK (f[(size_t) padId (1, 1)].g > f[(size_t) padId (1, 1)].r && f[(size_t) padId (2, 4)].g > 2 * f[(size_t) padId (2, 4)].r && f[(size_t) padId (1, 0)].r == f[(size_t) padId (1, 0)].g, "CHORDS: the one playing is lit");
+
+        Act a = r.proj.acts[3];
+        CHECK (putChord (a, 1, now, 4.0) && progressionText (a, 4.0) == "C F Am F" && putChord (a, 4, now, 4.0) == (actLength (r.proj.acts[3]) < 64), "CHORDS: replacing and adding");
+        std::array<int, 64> at {}; CHECK (chordStarts (a, at) == (int) chordsIn (a).size(), "chord starts");
+        CHECK (chordHome (r.proj, 0) == 3, "chord home: the track");
+        r.proj.chordTrackAct = -1; for (auto& s : r.proj.acts[0].steps) s.notes.clear();
+        r.proj.acts[0].mode = Mode::Mono; CHECK (chordHome (r.proj, 0) == 1, "chord home: the next empty Act");
+        r.proj.acts[0].mode = Mode::Poly; CHECK (chordHome (r.proj, 0) == 0, "chord home: an empty Poly Act itself");
     }
 
     // --- SCALE view ---

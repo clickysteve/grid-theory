@@ -2,6 +2,7 @@
 
 #include "MidiExport.h"
 #include "ChordTrack.h"
+#include "KeyChange.h"
 #include "SeqHelpers.h"
 #include "ScaleUtil.h"
 #include "ChordUtil.h"
@@ -351,6 +352,8 @@ namespace
                             ? chordTrackFor (*rs.proj, (int) (&act - rs.proj->acts.data())) : nullptr;
         const ChordAt chordNow = chordSrc != nullptr ? chordTrackAt (*chordSrc, atPpq) : ChordAt{};
 
+        const KeyChange keyChange = pitched && rs.proj != nullptr ? keyChangeFor (*rs.proj, act, outerLocks) : KeyChange{};
+
         struct Resolved { int pitch; float velScale; int channelOverride; };
         auto resolvePitches = [&] (const Note& n) -> std::vector<Resolved>
         {
@@ -508,8 +511,8 @@ namespace
                                                     leadSteps, r == 0, totalFires > 1, hits);
                     for (int h = 0; h < nHits; ++h)
                         addNote (rs, emitChan,
-                                 juce::jlimit (0, 127, shiftDegrees (res.pitch, act, degrees + (pitched ? hits[h].degrees : 0))
-                                                       + totalSemiOffset),
+                                 juce::jlimit (0, 127, keyChange.apply (shiftDegrees (res.pitch, act, degrees + (pitched ? hits[h].degrees : 0))
+                                                                        + totalSemiOffset)),
                                  (int) std::round (juce::jlimit (0.0f, 1.0f, v * hits[h].vel) * 127.0f),
                                  firePpq + (at + hits[h].at) * stepPpq, hits[h].hold * stepPpq, slide && hits[h].last);
                     if (r == 0 && ! otherwise && ! shapeSent && fx.shape != NoteShape::None

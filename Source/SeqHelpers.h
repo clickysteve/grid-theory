@@ -9,6 +9,7 @@
 
 #include "GridTheoryTypes.h"
 #include "Motion.h"
+#include "ScaleUtil.h"
 #include <juce_core/juce_core.h>
 #include <cmath>
 
@@ -167,6 +168,10 @@ namespace plock_id
     constexpr const char* chance    = "chance";     // override: absolute 0..1
     constexpr const char* swing     = "swing";      // override: 0..1, Block and Song cells only
 
+    // A key change, Block and Song cells only (KeyChange.h).
+    constexpr const char* key       = "key";        // 0..11
+    constexpr const char* scale     = "scale";      // a Scale as a number
+
     // How long the step lasts (StepTimes below).
     constexpr const char* ticks     = "ticks";      // 1..8 grid steps
     constexpr const char* skip      = "skip";       // left out on the last of every N passes, 1 = always
@@ -194,7 +199,7 @@ inline bool isPlainLock (const juce::String& id)
 {
     for (auto* k : { plock_id::velocity, plock_id::gate, plock_id::transpose, plock_id::octave, plock_id::ratchet,
                      plock_id::degree, plock_id::strum, plock_id::channel, plock_id::program, plock_id::chance,
-                     plock_id::swing, plock_id::glide })
+                     plock_id::swing, plock_id::glide, plock_id::key, plock_id::scale })
         if (id == k) return true;
     return false;
 }
@@ -777,46 +782,10 @@ inline double actSwingPpq (const Act& act, int raw, double stepPpq, float amount
 // ---------------------------------------------------------------------------
 inline int snapPitchToScale (int pitch, Scale scale, int key)
 {
-    const int* steps;
-    int count;
-    switch (scale)
-    {
-        case Scale::Chromatic:       return juce::jlimit (0, 127, pitch);
-        default: break;
-    }
-    // Fall back to scaleDefinition if defined — but we want to avoid pulling in
-    // ScaleUtil.h here to keep this header lean. Open-coded Major-pattern table:
-    // instead callers should pass the pre-fetched scale degrees. For simplicity
-    // we implement snap using the user's scale by walking semitone offsets.
-    static constexpr int major          [] = { 0, 2, 4, 5, 7, 9, 11 };
-    static constexpr int naturalMinor   [] = { 0, 2, 3, 5, 7, 8, 10 };
-    static constexpr int harmonicMinor  [] = { 0, 2, 3, 5, 7, 8, 11 };
-    static constexpr int melodicMinor   [] = { 0, 2, 3, 5, 7, 9, 11 };
-    static constexpr int dorian         [] = { 0, 2, 3, 5, 7, 9, 10 };
-    static constexpr int phrygian       [] = { 0, 1, 3, 5, 7, 8, 10 };
-    static constexpr int lydian         [] = { 0, 2, 4, 6, 7, 9, 11 };
-    static constexpr int mixolydian     [] = { 0, 2, 4, 5, 7, 9, 10 };
-    static constexpr int locrian        [] = { 0, 1, 3, 5, 6, 8, 10 };
-    static constexpr int pentatonicMaj  [] = { 0, 2, 4, 7, 9 };
-    static constexpr int pentatonicMin  [] = { 0, 3, 5, 7, 10 };
-    static constexpr int blues          [] = { 0, 3, 5, 6, 7, 10 };
-
-    switch (scale)
-    {
-        case Scale::Major:           steps = major;          count = 7; break;
-        case Scale::NaturalMinor:    steps = naturalMinor;   count = 7; break;
-        case Scale::HarmonicMinor:   steps = harmonicMinor;  count = 7; break;
-        case Scale::MelodicMinor:    steps = melodicMinor;   count = 7; break;
-        case Scale::Dorian:          steps = dorian;         count = 7; break;
-        case Scale::Phrygian:        steps = phrygian;       count = 7; break;
-        case Scale::Lydian:          steps = lydian;         count = 7; break;
-        case Scale::Mixolydian:      steps = mixolydian;     count = 7; break;
-        case Scale::Locrian:         steps = locrian;        count = 7; break;
-        case Scale::PentatonicMajor: steps = pentatonicMaj;  count = 5; break;
-        case Scale::PentatonicMinor: steps = pentatonicMin;  count = 5; break;
-        case Scale::Blues:           steps = blues;          count = 6; break;
-        default:                     return juce::jlimit (0, 127, pitch);
-    }
+    if (scale == Scale::Chromatic) return juce::jlimit (0, 127, pitch);
+    const auto def = scaleDefinition (scale);
+    const int* steps = def.steps;
+    const int  count = def.count;
 
     int rel = pitch - key;
     int oct = rel / 12;
@@ -857,6 +826,8 @@ struct PLockResolved
     int   transposeDegrees = 0;      // stays in the Act's scale (pitched modes)
     bool  overrideRatchet  = false;
     int   ratchet          = 1;
+    int   newKey           = -1;     // -1 = no change
+    int   newScale         = -1;
 };
 
 inline PLockResolved resolvePLocks (const std::vector<PLock>& locks)
@@ -891,6 +862,8 @@ inline PLockResolved resolvePLocks (const std::vector<PLock>& locks)
         else if (pl.paramID == plock_id::program) r.program = juce::jlimit (0, 127, (int) std::round (pl.value));
         else if (pl.paramID == plock_id::chance)  r.chance  = juce::jlimit (0.0f, 1.0f, pl.value);
         else if (pl.paramID == plock_id::swing)   r.swing   = juce::jlimit (0.0f, 1.0f, pl.value);
+        else if (pl.paramID == plock_id::key)     r.newKey   = juce::jlimit (0, 11, (int) std::round (pl.value));
+        else if (pl.paramID == plock_id::scale)   r.newScale = (int) scaleFromInt ((int) std::round (pl.value));
         else if (pl.paramID == plock_id::ratchet)
         {
             r.overrideRatchet  = true;
@@ -912,6 +885,8 @@ inline PLockResolved mergeLocks (PLockResolved inner, const PLockResolved& outer
     if (outer.program >= 0)     inner.program = outer.program;
     if (outer.chance >= 0.0f)   inner.chance  = outer.chance;
     if (outer.swing >= 0.0f)    inner.swing   = outer.swing;
+    if (outer.newKey >= 0)      inner.newKey   = outer.newKey;
+    if (outer.newScale >= 0)    inner.newScale = outer.newScale;
     inner.transposeSemis   += outer.transposeSemis;
     inner.transposeDegrees += outer.transposeDegrees;
     return inner;

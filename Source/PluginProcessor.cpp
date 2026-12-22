@@ -8,6 +8,7 @@
 // round-trips and presets.
 
 #include "PluginProcessor.h"
+#include "Progression.h"
 #include "PluginEditor.h"
 #include "Controllers/ControllerHub.h"
 #include "Develop.h"
@@ -62,6 +63,7 @@ namespace
 
     juce::String scaleToString (Scale s)
     {
+        if (isCustomScale (s)) return "notes:" + juce::String (scaleMask (s));
         switch (s)
         {
             case Scale::Chromatic:       return "Chromatic";
@@ -83,6 +85,7 @@ namespace
 
     Scale scaleFromString (const juce::String& s)
     {
+        if (s.startsWith ("notes:")) return scaleFromInt (kCustomScaleBit | (s.fromFirstOccurrenceOf (":", false, false).getIntValue() & 0xFFF));
         if (s == "Chromatic")       return Scale::Chromatic;
         if (s == "NaturalMinor")    return Scale::NaturalMinor;
         if (s == "HarmonicMinor")   return Scale::HarmonicMinor;
@@ -475,7 +478,7 @@ namespace
         act.velocityJitter  = (float) xml.getDoubleAttribute ("velocityJitter", 0.0);
         act.defaultGate     = (float) xml.getDoubleAttribute ("defaultGate", 0.5);
         act.microTiming     = (float) xml.getDoubleAttribute ("microTiming", 0.0);
-        act.chordFollow     = juce::jlimit (0, 2, xml.getIntAttribute ("chordFollow", 0));
+        act.chordFollow     = juce::jlimit (0, kNumFollowModes - 1, xml.getIntAttribute ("chordFollow", 0));
         act.chanceLoop      = juce::jlimit (0, kChanceLoopMax, xml.getIntAttribute ("chanceLoop", 0));
         act.chanceSeed      = (juce::uint32) xml.getStringAttribute ("chanceSeed", "0").getLargeIntValue();
         act.slideStyle      = juce::jlimit (0, 1, xml.getIntAttribute ("slideStyle", kSlideBend));
@@ -1344,6 +1347,45 @@ void GridTheoryProcessor::setActMode (int actIndex, gridtheory::Mode mode)
 void GridTheoryProcessor::auditionNote (int channel, int pitch, float velocity)
 {
     sequencer.queueAuditionNote (channel, pitch, velocity);
+}
+
+bool GridTheoryProcessor::editChordTrack (int openAct, const std::function<bool (Act&)>& edit)
+{
+    const int home = chordHome (project, openAct);
+    if (home < 0) return false;
+    const bool fresh = project.chordTrackAct < 0;
+    auto work = std::make_unique<Act>();
+    {
+        ScopedStateLock sl (stateLock);
+        *work = project.acts[(size_t) home];
+        if (fresh) { work->key = project.acts[(size_t) openAct].key; work->scale = project.acts[(size_t) openAct].scale; }
+    }
+    if (work->mode != Mode::Poly)
+    {
+        work->modeStash[(size_t) work->mode] = work->steps;
+        work->steps = work->modeStash[(size_t) Mode::Poly];
+        work->mode = Mode::Poly;
+    }
+    if (! edit (*work)) return false;
+    work->modeStash[(size_t) Mode::Poly] = work->steps;
+    const int  newKey   = work->key;
+    const auto newScale = work->scale;
+
+    pushUndoSnapshot();
+    ScopedStateLock sl (stateLock);
+    auto& to = project.acts[(size_t) home];
+    work->playCount = to.playCount;
+    std::swap (to, *work);
+    project.chordTrackAct = home;
+    if (fresh && home != openAct)
+    {
+        auto& here = project.acts[(size_t) openAct];
+        if (isEmptyAct (here)) { here.key = newKey; here.scale = newScale; }
+        // A Poly Act that has notes may well be chords already: left as it is.
+        if (here.chordFollow == kFollowOff && (here.mode == Mode::Mono || here.mode == Mode::Arp || (here.mode == Mode::Poly && isEmptyAct (here))))
+            here.chordFollow = kFollowSmooth;
+    }
+    return true;
 }
 
 void GridTheoryProcessor::injectLiveNote (int channel, int pitch, float velocity, bool noteOn)

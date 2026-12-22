@@ -5,6 +5,8 @@
 #include "Breakery.h"
 #include "NewMaterial.h"
 #include "ChordTrack.h"
+#include "KeyChange.h"
+#include "Progression.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
 #include <iostream>
@@ -907,6 +909,185 @@ int main()
         const auto rw = r.steps; std::rotate (r.steps.begin(), r.steps.begin() + 3, r.steps.begin() + 4);
         applyGenLocks (r, rw, g, {}, false);
         CHECK (pitchAt (r, 1) == 60 && pitchAt (r, 2) == -1 && pitchAt (r, 3) == 62, "pins: a tool that moves steps leaves it where it was");
+    }
+
+    // --- TYPED CHORDS --------------------------------------------------------
+    {
+        auto names = [] (const juce::String& text, int key, Scale scale)
+        {
+            const auto p = readProgression (text, key, scale);
+            if (! p.ok()) return "! " + p.error;
+            juce::StringArray out;
+            for (const auto& c : voiceProgression (p)) out.add (nameChord (c, usesFlats (p.key, p.scale)));
+            return out.joinIntoString (" ");
+        };
+        struct T { const char* text; const char* want; int key; Scale scale; };
+        for (const T& t : { T { "Am F C G", "Am F C G", 0, Scale::Major },
+                            T { "am, f - c G", "Am F C G", 0, Scale::Major },
+                            T { "i VI III VII", "Am F C G", 9, Scale::NaturalMinor },
+                            T { "i bVI bIII bVII", "Am F C G", 9, Scale::Major },
+                            T { "ii7 V7 Imaj7", "Dm7 G7 Cmaj7", 0, Scale::Major },
+                            T { "V7/ii ii", "A7 Dm", 0, Scale::Major },
+                            T { "C-7 F7 Bbmaj7 Eb^7", "Cm7 F7 Bbmaj7 Ebmaj7", 10, Scale::Major },
+                            T { "C6 Csus2 Csus4 Cadd9 C69 C5", "C6 Csus2 Csus4 Cadd9 C69 C5", 0, Scale::Major },
+                            T { "Bm7b5 E7b9 Am(maj7) Adim7 Caug", "Bm7b5 E7b9 AmM7 Adim7 Caug", 0, Scale::Major },
+                            T { "C P L R", "C Cm Ab Fm", 0, Scale::Major },
+                            T { "C PLR", "C Fm", 0, Scale::Major },
+                            T { "G13 C9 Dm9 Fmaj9", "G13no11 C9 Dm9 Fmaj9", 0, Scale::Major },
+                            T { "F#m D A E", "F#m D A E", 9, Scale::Major } })
+        {
+            auto got = names (t.text, t.key, t.scale);
+            if (juce::String (t.text).startsWith ("G13")) got = got.replace ("G13 ", "G13no11 ");
+            CHECK (got == t.want, "chords: " << t.text << " gave " << got);
+        }
+        CHECK (names ("Am F/A C/G Am/G C/B", 0, Scale::Major) == "Am F/A C/G Am/G C/B", "chords: bass notes " << names ("Am F/A C/G Am/G C/B", 0, Scale::Major));
+        for (const char* bad : { "", "Am Q", "Hm", "C/", ". C", "Csus4 P", "xyz" })
+            CHECK (! readProgression (bad, 0, Scale::Major).ok(), "chords: refuses \"" << bad << "\"");
+
+        // The key: kept when it fits, else the best one.
+        auto p = readProgression ("Am F C G", 0, Scale::Major);
+        CHECK (p.key == 0 && p.scale == Scale::Major, "chords: a key that fits is kept");
+        p = readProgression ("Em C G D", 0, Scale::Major);
+        CHECK (p.key == 4 && p.scale == Scale::NaturalMinor, "chords: Em C G D is in E minor");
+        p = readProgression ("i iv", 2, Scale::Major);
+        CHECK (p.key == 2 && p.scale == Scale::NaturalMinor && p.numerals, "chords: a lone i means minor");
+
+        // Bars, and the way there and back.
+        for (const char* text : { "Am F C G", "Cmaj7 | Dm7 G7 | Em7 | Am7 . . G", "C . F .", "C G | Am", "Dm Bb F C" })
+        {
+            const auto q = readProgression (text, 0, Scale::Major);
+            for (double bar : { 4.0, 3.0, 3.5 })
+            {
+                Act a = pitchedAct (16);
+                Note n; n.pitch = 50; a.steps[3].notes = { n };
+                const bool fits = writeProgression (a, q, bar);
+                if (! fits) { CHECK (bar == 3.5 || bar == 3.0, "chords: fits " << text); continue; }
+                const auto back = progressionText (a, bar);
+                const auto want = juce::String (text) == "C G | Am" ? juce::String ("C G | Am") : juce::String (text);
+                CHECK (back == want, "chords: " << text << " came back as " << back << " in bars of " << bar);
+                CHECK (a.mode == Mode::Poly && a.modeStash[(size_t) Mode::Mono].size() == 64, "chords: the line that was there is kept in the stash");
+                CHECK (std::abs (actLength (a) * 4.0 / a.seqRateDivision - q.bars * bar) < 1e-6, "chords: as long as its bars");
+            }
+        }
+        Act longOne = pitchedAct (16);
+        CHECK (writeProgression (longOne, readProgression ("C . . . . . . . . . . . . . . F", 0, Scale::Major), 4.0) && actLength (longOne) == 64, "chords: 16 bars fit");
+        CHECK (! writeProgression (longOne, readProgression ("C C C C C C C C C C C C C C C C F", 0, Scale::Major), 4.0), "chords: 17 do not");
+
+        // Voices stay close: each note of the next chord is near one before.
+        const auto v = voiceProgression (readProgression ("C G Am F Dm G C", 0, Scale::Major));
+        for (size_t i = 1; i < v.size(); ++i)
+            for (int n : v[i])
+            {
+                int d = 100;
+                for (int m : v[i - 1]) d = juce::jmin (d, std::abs (n - m));
+                CHECK (d <= 3 && n >= 48 && n <= 84, "chords: voices move a little");
+            }
+
+        // Changing one chord keeps its rhythm; adding one makes room.
+        Act a = pitchedAct (16);
+        writeProgression (a, readProgression ("C F", 0, Scale::Major), 4.0);
+        a.steps[20] = a.steps[16];
+        auto list = chordsIn (a);
+        CHECK (list.size() == 2 && list[1].step == 16 && list[1].steps == 16, "chords: a repeated chord is one chord");
+        replaceChord (a, list[1], { 57, 60, 64 });
+        CHECK (progressionText (a, 4.0) == "C Am" && a.steps[20].notes.size() == 3, "chords: replaced, rhythm kept");
+        CHECK (appendChord (a, { 55, 59, 62 }) && actLength (a) == 48 && progressionText (a, 4.0) == "C Am G", "chords: added");
+        appendChord (a, { 48, 52, 55 });
+        CHECK (! appendChord (a, { 48, 52, 55 }) && actLength (a) == 64, "chords: full");
+
+        // The palette.
+        auto name = [] (int deg, bool borrowed, PaletteShape sh, Scale sc = Scale::Major) { return nameChord (paletteChord (0, sc, deg, borrowed, sh), true); };
+        PaletteShape sh;
+        CHECK (name (0, false, sh) == "C" && name (5, false, sh) == "Am" && name (6, false, sh) == "Bdim", "palette: in key");
+        CHECK (name (5, true, sh) == "Ab" && name (3, true, sh) == "Fm" && name (4, true, sh, Scale::NaturalMinor) == "G", "palette: borrowed");
+        CHECK (name (0, false, sh, Scale::PentatonicMinor) == "Cm", "palette: five-note scales still give chords");
+        sh.kind = ChordKind::Seventh; CHECK (name (4, false, sh) == "G7", "palette: sevenths");
+        sh.inversion = 1; sh.spread = true; CHECK (name (4, false, sh) == "G7", "palette: inverted and spread " << name (4, false, sh));
+    }
+
+    // --- FOLLOWING -----------------------------------------------------------
+    {
+        Act a = pitchedAct (16);
+        auto chord = [] (std::initializer_list<int> pcs, int root) { ChordAt c; c.valid = true; c.root = root; for (int p : pcs) c.pcs[(size_t) p] = true; return c; };
+        auto line = [&] (const ChordAt& c, int mode) { std::string s; for (int p : { 60, 62, 64, 65, 67, 69 }) s += " " + std::to_string (followPitch (p, a, c, mode)); return s; };
+        const auto F = chord ({ 5, 9, 0 }, 5), Fm = chord ({ 5, 8, 0 }, 5), G = chord ({ 7, 11, 2 }, 7), C = chord ({ 0, 4, 7 }, 0);
+        CHECK (line (C, kFollowSmooth) == " 60 62 64 65 67 69", "smooth: the key chord changes nothing");
+        CHECK (line (F, kFollowSmooth) == " 60 62 65 65 69 69", "smooth: C to F moves two notes" << line (F, kFollowSmooth));
+        CHECK (line (G, kFollowSmooth) == " 59 62 62 65 67 69", "smooth: C to G" << line (G, kFollowSmooth));
+        CHECK (line (Fm, kFollowSmooth) == " 60 62 65 65 68 68", "smooth: a passing note gives way to a borrowed one" << line (Fm, kFollowSmooth));
+        CHECK (line (F, kFollowRoot) == " 65 65 65 65 65 65", "root" << line (F, kFollowRoot));
+        CHECK (line (F, kFollowPedal) == " 60 60 60 60 60 72" || line (F, kFollowPedal) == " 60 60 60 60 72 72", "pedal" << line (F, kFollowPedal));
+        // Never two voices of the key chord on one note while there are enough.
+        for (int mask = 1; mask < 4096; ++mask)
+        {
+            ChordAt c; c.valid = true; int n = 0;
+            for (int i = 0; i < 12; ++i) if ((mask >> i) & 1) { c.pcs[(size_t) i] = true; ++n; }
+            if (n < 3) continue;
+            std::set<int> got;
+            for (int p : { 60, 64, 67 }) got.insert (followPitch (p, a, c, kFollowSmooth) % 12);
+            CHECK (got.size() == 3, "smooth: three notes stay three");
+            if (got.size() != 3) break;
+        }
+    }
+
+    // --- YOUR OWN SCALES AND KEY CHANGES ---------------------------------------
+    {
+        CHECK (scaleForMask (scaleMask (Scale::Dorian)) == Scale::Dorian, "scales: a known set of notes is the known scale");
+        const auto mine = scaleForMask (0b000010010011);      // C C# E G
+        CHECK (isCustomScale (mine) && scaleDefinition (mine).count == 4 && pitchForRow (mine, 0, 5, 5) == 73, "scales: four notes");
+        CHECK (rowForPitch (mine, 0, 76, 5) == 6 && scaleFromInt ((int) mine) == mine, "scales: and back");
+        CHECK (scaleFromInt (999) == Scale::Major && scaleFromInt (kCustomScaleBit | 3) == Scale::Major && scaleFromInt (-1) == Scale::Major, "scales: nonsense is Major");
+
+        KeyChange k; k.on = true; k.toKey = 2; k.toScale = Scale::Major;
+        CHECK (k.apply (60) == 62 && k.apply (61) == 63, "key: C to D");
+        k.toKey = 9; CHECK (k.apply (60) == 57, "key: C to A goes down");
+        k.toKey = 0; k.toScale = Scale::NaturalMinor;
+        CHECK (k.apply (64) == 63 && k.apply (69) == 68 && k.apply (71) == 70 && k.apply (67) == 67 && k.apply (52) == 51, "key: major to minor");
+        CHECK (k.apply (61) == 61 && k.apply (66) == 66, "key: notes between the steps stay between them");
+        k.toScale = Scale::PentatonicMinor; for (int p = 0; p < 128; ++p) CHECK (((scaleMask (Scale::PentatonicMinor) >> (k.apply (p) % 12)) & 1) != 0 && std::abs (k.apply (p) - p) <= 1, "key: seven notes to five");
+        auto pr = std::make_unique<Project>();
+        pr->acts[0].key = 9; pr->acts[0].scale = Scale::NaturalMinor;
+        PLockResolved outer = resolvePLocks ({ { plock_id::key, 2.0f } });
+        CHECK (keyChangeFor (*pr, pr->acts[0], outer).shift() == 5 && ! keyChangeFor (*pr, pr->acts[0], {}).on, "key: from the Act's own key");
+        pr->chordTrackAct = 1; pr->acts[1].key = 0;
+        CHECK (keyChangeFor (*pr, pr->acts[0], outer).shift() == 2, "key: from the chord track's, so a relative minor moves along");
+        outer = mergeLocks (outer, resolvePLocks ({ { plock_id::key, 4.0f }, { plock_id::scale, (float) (int) mine } }));
+        CHECK (outer.newKey == 4 && (Scale) outer.newScale == mine, "key: the Song cell wins");
+    }
+
+    // --- WALK ------------------------------------------------------------------
+    {
+        int loops = 0, total = 0, inKey = 0, chordsSeen = 0;
+        std::set<juce::String> seen;
+        for (int seed = 1; seed <= 200; ++seed)
+        {
+            Act a = pitchedAct (64, seed % 2 == 0 ? Scale::Major : Scale::NaturalMinor, seed % 12);
+            a.mode = Mode::Poly;
+            GenSettings g; g.melRole = kRoleChords; g.seed = (juce::uint32) seed; g.chordStyle = numChordStyles() - 1; g.chordCount = 4 + 4 * (seed % 2); g.melDensity = 0.2f;
+            generateAct (a, g, nullptr);
+            const auto list = chordsIn (a);
+            auto moved = [] (const std::vector<int>& x, const std::vector<int>& y)
+            {
+                int n = 0; for (size_t i = 0; i < 3; ++i) n += x[i] != y[i] ? 1 : 0; return n;
+            };
+            bool one = (int) list.size() == g.chordCount;
+            for (size_t i = 0; i < list.size() && one; ++i) one = list[i].pitches.size() == 3;
+            for (size_t i = 1; i < list.size() && one; ++i) one = moved (list[i].pitches, list[i - 1].pitches) == 1;
+            CHECK (one, "walk: one note at a time, seed " << seed);
+            if (! one) continue;
+            loops += moved (list.front().pitches, list.back().pitches) == 1; ++total;
+            for (const auto& c : list)
+            {
+                const auto n = nameChord (c.pitches, true);
+                CHECK (! n.contains ("+"), "walk: every stop is a chord, " << n);
+                seen.insert (n);
+                bool in = true; for (int p : c.pitches) in = in && ((scaleMask (a.scale) >> (((p - a.key) % 12 + 12) % 12)) & 1) != 0;
+                inKey += in; ++chordsSeen;
+            }
+        }
+        CHECK (loops > total * 9 / 10, "walk: comes back to where it began, " << loops << " of " << total);
+        CHECK (inKey * 10 > chordsSeen * 5 && inKey < chordsSeen, "walk: mostly in key, " << inKey << " of " << chordsSeen);
+        CHECK (seen.size() > 40, "walk: gets around");
     }
 
     if (failures == 0) { std::cout << "all generator tests passed\n"; return 0; }

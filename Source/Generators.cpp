@@ -181,14 +181,91 @@ ChordMap chordMapBySourceStep (const Act& src)
 
 namespace
 {
-    enum ChordStyle { kChordClassic = 0, kChordWander, kChordBorrowed, kChordJazz, kChordTonnetz };
-    const char* const kChordStyleNames[] = { "Classic", "Wander", "Borrowed", "Jazz", "Tonnetz" };
+    enum ChordStyle { kChordClassic = 0, kChordWander, kChordBorrowed, kChordJazz, kChordTonnetz, kChordWalk };
+    const char* const kChordStyleNames[] = { "Classic", "Wander", "Borrowed", "Jazz", "Tonnetz", "Walk" };
 
     enum Quality { kMaj, kMin, kDim, kDom, kHalfDim };
 
     // A chord as semitones above the key, or as a scale degree (row >= 0),
     // which is then stacked in the Act's own scale.
-    struct ChordSpec { int row = -1; int semis = 0; Quality q = kMaj; };
+    // `notes` instead gives the chord's exact notes, semitones above the key.
+    struct ChordSpec { int row = -1; int semis = 0; Quality q = kMaj; std::vector<int> notes {}; };
+
+    // WALK: from one three-note chord to the next by moving a single note one
+    // or two semitones (voice leading as in Harrington 1200 and neo-Riemannian
+    // theory, with diminished, augmented and sus chords as stops too).
+    bool isWalkChord (const std::vector<int>& n)
+    {
+        int m = 0;
+        for (int v : n) m |= 1 << (((v % 12) + 12) % 12);
+        for (int r = 0; r < 12; ++r)
+        {
+            const int up = ((m >> r) | (m << (12 - r))) & 0xFFF;    // as seen from note r
+            for (int k : { 0x091, 0x089, 0x049, 0x111, 0x0A1, 0x085 }) if (up == k) return true;
+        }
+        return false;
+    }
+
+    struct WalkStep { int voice, move; float weight; };
+
+    std::vector<WalkStep> walkSteps (const std::vector<int>& from, int mask, int lastVoice)
+    {
+        std::vector<WalkStep> out;
+        for (int v = 0; v < (int) from.size(); ++v)
+            for (int d : { -2, -1, 1, 2 })
+            {
+                auto to = from;
+                to[(size_t) v] += d;
+                if (to.front() < -5 || to.back() > 19 || ! std::is_sorted (to.begin(), to.end())
+                    || std::adjacent_find (to.begin(), to.end()) != to.end() || ! isWalkChord (to)) continue;
+                float w = 1.0f;
+                int outside = 0;
+                for (int n : to) outside += ((mask >> (((n % 12) + 12) % 12)) & 1) != 0 ? 0 : 1;
+                w *= outside == 0 ? 1.0f : outside == 1 ? 0.45f : 0.2f;
+                if (v == lastVoice) w *= 0.35f;      // pass the movement around
+                out.push_back ({ v, d, w });
+            }
+        return out;
+    }
+
+    std::vector<ChordSpec> walkProgression (const std::vector<int>& home, int mask, int count, juce::uint32 seed)
+    {
+        std::vector<ChordSpec> best;
+        // Prefer a walk whose last chord is one move from the first, so the
+        // loop goes round without a jump.
+        for (int attempt = 0; attempt < 60; ++attempt)
+        {
+            Rng rng (seed + (juce::uint32) attempt * 977u, 43);
+            std::vector<ChordSpec> out;
+            auto at = home;
+            int last = -1;
+            for (int c = 0; c < count; ++c)
+            {
+                if (c > 0)
+                {
+                    const auto steps = walkSteps (at, mask, last);
+                    if (steps.empty()) break;
+                    float total = 0.0f;
+                    for (const auto& s : steps) total += s.weight;
+                    float roll = rng.uni() * total;
+                    size_t pick = 0;
+                    while (pick + 1 < steps.size() && (roll -= steps[pick].weight) > 0.0f) ++pick;
+                    at[(size_t) steps[pick].voice] += steps[pick].move;
+                    last = steps[pick].voice;
+                }
+                ChordSpec spec;
+                spec.notes = at;
+                out.push_back (spec);
+            }
+            if ((int) out.size() < count) continue;
+            int moved = 0, repeats = 0;
+            for (size_t v = 0; v < home.size(); ++v) moved += at[v] != home[v] ? 1 : 0;
+            for (size_t i = 2; i < out.size(); ++i) repeats += out[i].notes == out[i - 2].notes ? 1 : 0;
+            if (best.empty()) best = out;
+            if (moved == 1 && repeats == 0) return out;
+        }
+        return best;
+    }
 
     void chordTones (Quality q, int colour, std::vector<int>& out)
     {
@@ -218,7 +295,7 @@ namespace
         return juce::jmax (0, rng.weighted ((minor ? minorW : majorW)[juce::jlimit (0, 6, from)]));
     }
 
-    std::vector<ChordSpec> makeProgression (const GenSettings& g, bool minor, int deg, int count)
+    std::vector<ChordSpec> makeProgression (const GenSettings& g, bool minor, int deg, int mask, int count)
     {
         std::vector<ChordSpec> out;
         const int gen = juce::jmax (0, g.generation);
@@ -313,6 +390,9 @@ namespace
             return out;
         }
 
+        if (style == kChordWalk)
+            return walkProgression ({ 0, minor ? 3 : 4, 7 }, mask, count, g.seed ^ (juce::uint32) (gen * 7919));
+
         // Tonnetz: each change is a parallel, leading-tone or relative move,
         // so two of the three notes stay put and the harmony drifts anywhere.
         ChordSpec at { -1, 0, minor ? kMin : kMaj };
@@ -344,7 +424,7 @@ void generateChords (Act& act, const GenSettings& g)
     const int  deg = def.count;
     const bool minor = deg >= 3 && def.steps[2] == 3;
     const int  count = juce::jlimit (1, juce::jmin (8, len), g.chordCount);
-    const auto prog  = makeProgression (g, minor, deg, count);
+    const auto prog  = makeProgression (g, minor, deg, scaleMask (act.scale), count);
 
     const float dens   = juce::jlimit (0.0f, 1.0f, g.melDensity);
     const float smooth = juce::jlimit (0.0f, 1.0f, g.melSmooth);
@@ -371,7 +451,12 @@ void generateChords (Act& act, const GenSettings& g)
         // chord when SMOOTH asks for voice leading.
         std::vector<int> chord;
         const auto& spec = prog[(size_t) c];
-        if (spec.row >= 0)
+        if (! spec.notes.empty())
+        {
+            for (int n : spec.notes) chord.push_back (act.key + 12 * baseOct + n);
+            if (colour == 1 || colour == 2) chord.push_back (chord.front() - 12);     // a bass note under the walk
+        }
+        else if (spec.row >= 0)
         {
             // Stacked thirds in the Act's scale.
             for (int off : colour == 3 ? std::initializer_list<int> { 0, 3, 4 }
@@ -388,7 +473,7 @@ void generateChords (Act& act, const GenSettings& g)
         }
         const int voices = (int) chord.size();
 
-        if (! prev.empty() && smooth > 0.3f)
+        if (! prev.empty() && smooth > 0.3f && spec.notes.empty())
         {
             auto cost = [&prev] (const std::vector<int>& ch) {
                 int t = 0;

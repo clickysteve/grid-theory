@@ -15,6 +15,7 @@
 #include "UI/VoicesPanel.h"
 #include "UI/DevelopPanel.h"
 #include "UI/InspectorPanel.h"
+#include "UI/HarmonyEditors.h"
 #include "UI/VirtualLaunchpad.h"
 
 class GridTheoryEditor : public juce::AudioProcessorEditor,
@@ -61,6 +62,10 @@ public:
         if (pads) togglePads();
     }
     void showVoicesForSnapshot() { toggleVoicesPanel(); }
+    std::unique_ptr<gridtheory::ScaleEditor>  scaleEditorForTest() { return makeScaleEditor(); }
+    std::unique_ptr<gridtheory::ChordsEditor> chordsEditorForTest (int slot) { return makeChordsEditor (slot); }
+    void openScaleForTest() { openScaleEditor(); }
+    void setFollowForTest (int mode) { editAct ([mode] (gridtheory::Act& a) { a.chordFollow = mode; }); }
     void keepForTest() { keepDeveloped(); }
     void tapForTest (bool pitches) { startTap (pitches ? Tap::What::Pitches : Tap::What::Rhythm); }
     void continueForTest (int times) { continueAct (processor.getCurrentActIndex(), times); }
@@ -415,6 +420,18 @@ private:
     juce::TextButton followBtn { "Follow" };   // song-wide chord track
     void showFollowMenu();
     void refreshFollowButton();
+    // Chords, scales and following (PluginEditorHarmony.cpp).
+    void editAct (const std::function<void (gridtheory::Act&)>&);
+    void openScaleEditor();
+    void openChords (int slot);                    // -1 = none chosen
+    bool editChordTrack (const std::function<bool (gridtheory::Act&)>&);
+    juce::String writeChords (const juce::String& text);
+    void putChord (int slot, const std::vector<int>& pitches);
+    void refreshChordStrip();
+    std::unique_ptr<gridtheory::ScaleEditor>  makeScaleEditor();
+    std::unique_ptr<gridtheory::ChordsEditor> makeChordsEditor (int slot);
+    gridtheory::KeyChange chordKeyNow;
+    int chordKeyTicks = 0;
 
     // Inline ARP bar — pattern / rate / octaves / latch, shown only when the
     // current Act is in Arp mode (replaces digging through the Arp... menu).

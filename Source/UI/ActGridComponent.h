@@ -23,6 +23,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "../Progression.h"
 #include "../GridTheoryTypes.h"
 #include "../StepValues.h"
 
@@ -120,6 +121,18 @@ public:
     bool  deleteSelected();
     void  togglePin();      // the selected note, or every note in the selected steps
     bool  hasSelection() const { return selBegin >= 0 && selEnd >= selBegin; }
+    // The chord strip: the chords this Act is made of or follows, over the
+    // grid. Only there when the Act has to do with the chord track.
+    struct ChordStripNow
+    {
+        double ppq = -1.0;                 // -1 = stopped
+        double actStart = 0.0;             // where this pass of the Act began
+        gridtheory::KeyChange key;         // what the Block / Song cell asks for
+    };
+    bool chordStripShown() const;
+    juce::Rectangle<int> chordStripArea() const;
+    void setChordStripNow (const ChordStripNow&);
+    std::function<void (int chord)> onChordStrip;     // clicked
     std::function<void()> onFocusChanged;
 
     // ---- Value strip ------------------------------------------------------
@@ -301,6 +314,11 @@ private:
     float stripLastY = 0.0f;           // 0 bottom .. 1 top
     juce::String stripReadout;         // the value under the mouse
     int  stripHeight() const;
+    struct ChordSpan { int x0, x1, chord; };
+    std::vector<ChordSpan> chordSpans (const std::vector<gridtheory::ActChord>&) const;
+    void paintChordStrip (juce::Graphics&);
+    ChordStripNow chordNow;
+    int  chordNowIndex = -1;
     juce::Rectangle<int> stripArea() const;
     juce::Rectangle<int> stripBody() const;             // the bars, right of the label
     juce::Rectangle<int> stripTabBounds (int tab) const;

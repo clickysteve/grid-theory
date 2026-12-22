@@ -2926,8 +2926,69 @@ int main (int argc, char** argv)
         randomMotion (a, r);
         p->polyphonyCap = 64;                  // a limit for the synth: files do not have it
         if (a.motion.density < -0.2f) a.motion.density = -0.2f;
+        if (mode != Mode::Drum && r.nextInt (3) == 0)       // following chords, in some scale
+        {
+            auto& t = p->acts[5];
+            t.mode = Mode::Poly; t.length = 8 * (1 + r.nextInt (2)); t.key = r.nextInt (12);
+            for (int c = 0; c < t.length; c += 4)
+                for (int i = 0; i < 3; ++i) { Note n; n.pitch = 48 + 4 * i + r.nextInt (4); t.steps[(size_t) c].notes.push_back (n); }
+            p->chordTrackAct = 5;
+            a.chordFollow = 1 + r.nextInt (kNumFollowModes - 1);
+            a.key = r.nextInt (12);
+            a.scale = scaleForMask (r.nextInt (4096) | 0b10010001);
+        }
         for (auto& rule : a.motion.rules) if (rule.action == PassAction::Silence && rule.every == 1) rule.every = 2;   // leave something to compare
         checkExportMatches (*p, juce::jmin (12.0, midiexport::polymeterCycleSteps (a) / 4.0) - 0.1, ("developing, seed " + std::to_string (seed)).c_str());
+    }
+
+    // --- 71. Every way of following the chords, heard and exported alike ------
+    for (int mode = 0; mode < kNumFollowModes; ++mode)
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, mode % 2 == 0 ? Mode::Mono : Mode::Poly, 8);
+        const int tune[] { 60, 62, 64, 65, 67, 69, 71, 72 };
+        for (int s = 0; s < 8; ++s) put (a, s, tune[s], 0.8f).gate = 0.6f;
+        a.chordFollow = mode;
+        a.canon[0].on = mode == kFollowSmooth; a.canon[0].channel = 2; a.canon[0].transpose = 2; a.canon[0].delaySteps = 0;
+        auto& t = p->acts[3];
+        t.mode = Mode::Poly; t.length = 32; t.key = 0;
+        for (int c = 0; c < 4; ++c)
+            for (int i = 0; i < 3; ++i) { Note n; n.pitch = (c == 0 ? 60 : c == 1 ? 57 : c == 2 ? 65 : 55) + (i == 0 ? 0 : i == 1 ? (c == 1 ? 3 : 4) : 7); n.lengthSteps = 8; t.steps[(size_t) (c * 8)].notes.push_back (n); }
+        p->chordTrackAct = 3;
+        checkExportMatches (*p, mode == kFollowOff ? 1.9 : 7.9, ("following, way " + std::to_string (mode)).c_str());
+    }
+
+    // --- 72. A cell in another key --------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        const int tune[] { 60, 64, 67, 71 };
+        for (int s = 0; s < 4; ++s) put (a, s * 4, tune[s], 0.8f).gate = 0.5f;
+        auto& d = p->acts[1];
+        d.mode = Mode::Drum; d.length = 16;
+        put (d, 0, 36, 0.9f);
+        p->blockSequencerEnabled = true;
+        auto& b = p->blocks[0];
+        b.length = 4;
+        for (int c = 0; c < 4; ++c) b.cells[(size_t) c].actIndex = c == 3 ? 1 : 0;
+        b.cells[1].pLocks = { { plock_id::key, 2.0f } };
+        b.cells[2].pLocks = { { plock_id::scale, (float) (int) Scale::NaturalMinor } };
+        b.cells[3].pLocks = { { plock_id::key, 7.0f } };
+        AsHeard how; how.scope = AsHeard::Block; how.passes = 1;
+        Take file;
+        juce::TemporaryFile tmp (".mid");
+        midiexport::writeMidiFile (midiexport::exportBlock (*p, 0, 120.0), tmp.getFile());
+        CHECK (takeFromMidiFile (tmp.getFile(), {}, file), "key change file");
+        const std::string want = "60 64 67 71 62 66 69 73 60 63 67 70 36";
+        CHECK (pitchesOf (played (renderAsHeard (*p, how))) == want, "key change heard: " + pitchesOf (played (renderAsHeard (*p, how))));
+        CHECK (pitchesOf (played (file)) == want, "key change exported: " + pitchesOf (played (file)));
+        // The Song cell's key is on top of the Block cell's.
+        p->songModeEnabled = true; p->song.length = 1; p->song.loopStart = 0; p->song.loopEnd = 0;
+        p->song.cells[0].blockIndex = 0;
+        p->song.cells[0].pLocks = { { plock_id::key, 5.0f } };
+        how.scope = AsHeard::Song;
+        const std::string song = "65 69 72 76 65 69 72 76 65 68 72 75 36";
+        CHECK (pitchesOf (played (renderAsHeard (*p, how))) == song, "key change in the Song: " + pitchesOf (played (renderAsHeard (*p, how))));
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

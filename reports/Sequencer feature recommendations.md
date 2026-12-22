@@ -20,7 +20,8 @@ Sources are at the end. Where I couldn't confirm how a machine works, I say so.
 | **Built in v0.24.0** | 13, 14, 15. All in the MIDI button's menu, plus dropping a .mid on the grid |
 | **Built in v0.25.0** | 33, 34, 35, 36, 38, 39, 40. All in one panel (Move > Develop), except 35 (hold L) and one-lane turns (the lane menu) |
 | **Built in v0.26.0** | 41, 42, 43, 44, 45, 46, 47, 49. The Muse, Shapes, Counters and the Style map are choices in the Make panel; tapping, playing new pitches and Continue this are in its Tools menu; Bounce is an ornament in the step menu; P pins a note |
-| **Yes: harmony** | 50 to 57 |
+| **Built in v0.27.0** | 50, 51, 52, 53, 54, 55, 56. Chords are typed or picked in the window behind the Chords / Follow chip; own scales are in the scale menu; key changes are in the Block and Song cell menus; the walk is a chord style in the Make panel. |
+| **Left out** | 57 (microtuning): Logic has project tuning for its own instruments, and tuning over MIDI needs a channel per note, which clashes with slides and note shapes. |
 | **Yes: arranging and performing** | 58 to 66; 67 later |
 | **Yes, but designed for several Acts at once, needs a rethink** | 18, 19, 48 |
 | **Needs explaining or a decision** | 1 Hold to edit (how on a laptop?), 5 Focus view (no answer), 7 Typed commands (unsure), 32 Versions (isn't that what Acts are?) |

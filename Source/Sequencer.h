@@ -13,6 +13,7 @@
 #pragma once
 
 #include "GridTheoryTypes.h"
+#include "KeyChange.h"
 #include "TrigEval.h"
 #include "StepFx.h"
 #include "SeqHelpers.h"
@@ -66,6 +67,12 @@ public:
     // Host position (ppq) at the end of the last rendered block (UI only):
     // the controller layer reads the chord track at the playhead with it.
     double getHostPpq()        const { return hostPpq.load (std::memory_order_relaxed); }
+
+    // Pitch classes played into the plugin since the last call, a bit each
+    // (making a scale by playing it).
+    juce::uint32 takeKeysHeard() { return keysHeard.exchange (0u, std::memory_order_relaxed); }
+    // The key change the Block and Song cells ask for now. Under the state lock.
+    KeyChange keyChangeNow (const Act& act) const { return keyChangeFor (project, act, cellLocks()); }
 
     // ---- Live MIDI recording ----------------------------------------------
     // While armed, every incoming note (on the Arp input channel filter) is
@@ -502,6 +509,7 @@ private:
     struct CellPeek { bool exists = false; double at = 0.0; bool sameAct = false, restarts = false; };
     CellPeek peekBlockCell (double from) const;
     bool songCellDue() const;
+    std::atomic<juce::uint32> keysHeard { 0 };
     PLockResolved cellLocks() const;    // Block-cell and Song-cell locks now
 
     // Separate loops: the step assembled from them (ActVoices.h).

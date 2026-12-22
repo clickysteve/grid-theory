@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.22)
 #   0.3.1  README split into usage guide (README.md) + build instructions
 #          (BUILDING.md), local paths scrubbed
 # -----------------------------------------------------------------------------
-project(GridTheory VERSION 0.26.0 LANGUAGES C CXX)
+project(GridTheory VERSION 0.27.0 LANGUAGES C CXX)
 # NB: C is required alongside CXX because juce_graphics pulls in SheenBidi,
 # which is a C library. Without `C` here, CMake never generates a C compile
 # rule and the linker chokes on the missing juce_graphics_Sheenbidi.c.o.
@@ -127,6 +127,8 @@ function(grid_theory_configure_target T)
             Source/PatternHelpers.cpp
             Source/Generators.cpp
             Source/NewMaterial.cpp
+            Source/Progression.cpp
+            Source/ScaleNames.cpp
             Source/Breakery.cpp
             Source/MidiExport.cpp
             Source/MidiTake.cpp
@@ -134,6 +136,7 @@ function(grid_theory_configure_target T)
             Source/AsHeard.cpp
             Source/PluginEditorMidi.cpp
             Source/PluginEditorPlay.cpp
+            Source/PluginEditorHarmony.cpp
             Source/Controllers/ControllerHub.cpp
             Source/Controllers/LaunchpadSurface.cpp
             Source/Controllers/LinnStrumentGrid.cpp
@@ -266,6 +269,7 @@ add_executable(GeneratorTests EXCLUDE_FROM_ALL
     Tests/GeneratorTests.cpp
     Source/Generators.cpp
     Source/NewMaterial.cpp
+    Source/Progression.cpp
     Source/Breakery.cpp
 )
 target_compile_features(GeneratorTests PRIVATE cxx_std_17)
@@ -285,6 +289,7 @@ add_executable(LaunchpadTests EXCLUDE_FROM_ALL
     Source/Controllers/LaunchpadSurface.cpp
     Source/Generators.cpp
     Source/NewMaterial.cpp
+    Source/Progression.cpp
     Source/Breakery.cpp
 )
 target_compile_features(LaunchpadTests PRIVATE cxx_std_17)
@@ -305,6 +310,7 @@ add_executable(LinnStrumentTests EXCLUDE_FROM_ALL
     Source/Controllers/LaunchpadSurface.cpp
     Source/Generators.cpp
     Source/NewMaterial.cpp
+    Source/Progression.cpp
     Source/Breakery.cpp
 )
 target_compile_features(LinnStrumentTests PRIVATE cxx_std_17)
@@ -348,6 +354,7 @@ add_executable(SequencerSongTests EXCLUDE_FROM_ALL
     Source/AsHeard.cpp
     Source/Generators.cpp
     Source/NewMaterial.cpp
+    Source/Progression.cpp
     Source/Breakery.cpp
 )
 

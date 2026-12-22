@@ -1218,6 +1218,41 @@ and pluginval was not run locally.
 corner; Muse for a few minutes; T over a bassline; pin two notes and Dice. Then
 harmony (items 50-57).
 
+Harmony batch (2026-12-22, v0.27.0; items 50-56 of the report). No new buttons:
+the Follow chip (reads "Chords..." until there are chords), the scale menu, the
+Block / Song cell menu and one Launchpad view.
+**`Source/Progression.h`** (pure): `readProgression` ("Am F C G", "i VI III VII",
+"C | Dm G", `.` = hold, P / L / R moves), `nameChord`, `progressionText`,
+`writeProgression`, `putChord`, `paletteChord`. The song's chords are the notes of
+the chord track Act and nothing else; the text is read back from them.
+`processor.editChordTrack` is the ONE way to change them (editor and hub): it picks
+or makes the Act (`chordHome`), copies, edits outside the lock, one undo step.
+**CHORD STRIP** in ActGridComponent (`chordStripArea`, carved in `gridArea()` AND
+`stripHeight()`): only when the open Act is the chord track or follows it.
+**WINDOWS** (`UI/HarmonyEditors.h`, `Source/PluginEditorHarmony.cpp`): chords
+(typing + palette) and scale editor, call-outs parented to the editor.
+**OWN SCALES**: `Scale` values with `kCustomScaleBit` are a 12-bit set of notes
+above the key (`scaleForMask`, `scaleFromInt` checks what is read). RULE: never
+switch over Scale or cast an int to it; use `scaleDefinition` / `scaleFromInt`.
+Sessions store `notes:<mask>`; names are per machine (`scales.txt`, ScaleNames.h).
+**FOLLOWING** has six ways (`kFollowModes`, ChordTrack.h); saved as ints, append only.
+**KEY CHANGES**: cell locks `plock_id::key` / `scale` -> `KeyChange.h`, applied to
+the final pitch in Sequencer AND MidiExport, relative to the chord track's key when
+there is one. Drums are left alone.
+**WALK** = the last chord style in GEN: each chord moves one note of the last.
+**LAUNCHPAD** Shift + KEYS = CHORDS. Pads carry up to eight notes (`packNotes`),
+played on the MIDI thread. SCALE row 5 = the ways of following (was row 1). The
+LinnStrument has no chord view; its follow pads step through the ways.
+**LEFT OUT**: microtuning (57): Logic tunes its own instruments (Project Settings),
+and doing it over MIDI needs a channel per note, which slides and shapes use.
+**TESTS**: GeneratorTests (reading, naming, palette, following, scales, walk),
+SequencerSongTests 71-72 (and the random Acts of 70 follow chords), LaunchpadTests
+CHORDS, UISnapshot scenes `chords`, `chordstrip`, `chordtrack`, `scale`,
+`padschords`; `clicks` and `state` extended.
+NOT tried in Logic or on hardware, and pluginval was not run locally.
+**Next:** in Logic: type "Am F C G" over a Mono riff, try the ways of following,
+put a key change on a Song cell. Then arranging and performing (items 58-66).
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC

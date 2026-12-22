@@ -53,7 +53,8 @@ public:
         colourBox.addItem ("Sus4", 4);
         styleBox.setTooltip ("Classic: well-worn progressions. Wander: chords in the key, each leading to the "
                              "next. Borrowed: with chords from the parallel major or minor. Jazz: ii-V-I and "
-                             "friends, with substitutions. Tonnetz: moves one note at a time, anywhere.");
+                             "friends, with substitutions. Tonnetz: major and minor chords that share two notes. "
+                             "Walk: one note moves at a time.");
         colourBox.setTooltip ("What is stacked on each chord");
         styleBox .onChange = [this] { if (updating) return; current.chordStyle  = styleBox.getSelectedId() - 1;  changed(); };
         colourBox.onChange = [this] { if (updating) return; current.chordColour = colourBox.getSelectedId() - 1; changed(); };

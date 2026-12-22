@@ -2,6 +2,7 @@
 
 #include "Sequencer.h"
 #include "ChordTrack.h"
+#include "KeyChange.h"
 #include "ScaleUtil.h"
 #include "ChordUtil.h"
 #include "SeqHelpers.h"
@@ -296,6 +297,7 @@ void Sequencer::absorbInputMidi (const juce::MidiBuffer& input)
     for (const auto meta : input)
     {
         const auto& m = meta.getMessage();
+        if (m.isNoteOn()) keysHeard.fetch_or (1u << (m.getNoteNumber() % 12), std::memory_order_relaxed);
 
         // MIDI-learn capture: first CC received while learn mode is on
         // becomes the Act-selector controller. Off-thread write here is fine
@@ -2049,6 +2051,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     // Song-wide chord track: read once per fire, applied to every pitch.
     const Act* chordSrc = chordTrackFor (project, activeActIndex.load());
     const ChordAt chordNow = chordSrc != nullptr ? chordTrackAt (*chordSrc, fireBoundaryPpq - bars.anchorPpq) : ChordAt{};
+    const KeyChange keyChange = pitched ? keyChangeFor (project, act, outer) : KeyChange{};
     auto resolvePitches = [&] (const Note& n) -> void
     {
         result.clear();
@@ -2328,8 +2331,8 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                 for (int h = 0; h < nHits; ++h)
                 {
                     const auto& nh = hits[h];
-                    const int emitPitch = juce::jlimit (0, 127, shiftDegrees (res.pitch, act, degrees + (pitched ? nh.degrees : 0))
-                                                                + totalSemiOffset);
+                    const int emitPitch = juce::jlimit (0, 127, keyChange.apply (shiftDegrees (res.pitch, act, degrees + (pitched ? nh.degrees : 0))
+                                                                                 + totalSemiOffset));
                     const bool slides = applySlide && nh.last;
                     emitNote (emitChan, emitPitch, juce::jlimit (0.0f, 1.0f, v * nh.vel), nh.hold * stepSamples, sampleOffset,
                               (at + nh.at) * stepSamples, midi, slides,

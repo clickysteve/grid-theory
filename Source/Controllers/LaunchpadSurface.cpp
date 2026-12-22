@@ -248,6 +248,7 @@ const char* viewName (View v)
         case View::Gen:     return "GEN";
         case View::Scale:   return "SCALE";
         case View::Arrange: return "ARRANGE";
+        case View::Chords:  return "CHORDS";
     }
     return "";
 }
@@ -262,8 +263,9 @@ const char* viewHint (View v)
         case View::Note:    return "Bottom row picks VEL GATE CHANCE NUDGE RATCHET COND SLIDE MUTE; rows above set it per step. Hold + tap ramps.";
         case View::Mod:     return "Bottom row: LFO 1-4, CC 1-4. Draw CC values per step, or set an LFO (tap its pad again to draw its shape).";
         case View::Gen:     return "Style / role and faders up top, keep rhythm / keep pitch, DICE, NEXT and transforms on the bottom row. Undo / Redo step through takes.";
-        case View::Scale:   return "Key on the piano rows, scale below, then chord assist voicing / inversion, follow, chord track, octave.";
+        case View::Scale:   return "Key on the piano rows, scale below, then chord assist voicing / inversion, chord track, octave. Row 6: how the Act follows the chords.";
         case View::Arrange: return "Paint Acts (bottom two rows) into the Block's cells (top four rows); painting past the end adds cells. Row 3: BLANK, ERASE, number of Acts.";
+        case View::Chords:  return "Chords in key: triad, 7th, 9th, sus 2, sus 4 upwards, borrowed on top. Bottom row: hold for spread / inversions. Hold a chord of the song (second row) and press another to replace it.";
     }
     return "";
 }
@@ -526,6 +528,116 @@ void Surface::sync (const Project& proj, const Context& ctx)
     const auto& blk = proj.blocks[(size_t) juce::jlimit (0, (int) proj.blocks.size() - 1, ctx.focusBlock)];
     arrPage = juce::jlimit (0, (juce::jlimit (1, 64, blk.length) - 1) / 32, arrPage);
     if (brush >= (int) proj.acts.size()) brush = kBrushFocus;
+    if (view == View::Chords) refreshChords (proj, ctx);
+}
+
+// ---------------------------------------------------------------------------
+// CHORDS
+// ---------------------------------------------------------------------------
+
+int Surface::heldChordSlot() const
+{
+    for (int c = 0; c < 8; ++c)
+        if (pressed[(size_t) padId (1, c)] && chordPage * 8 + c <= chordCount) return chordPage * 8 + c;
+    return -1;
+}
+
+void Surface::refreshChords (const Project& proj, const Context& ctx)
+{
+    const bool has = proj.chordTrackAct >= 0 && proj.chordTrackAct < (int) proj.acts.size();
+    const auto& src = proj.acts[(size_t) (has ? proj.chordTrackAct : juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct))];
+    std::array<int, 64> starts {};
+    chordCount = has ? chordStarts (src, starts) : 0;
+    for (int i = 0; i < chordCount; ++i) chordSlots[(size_t) i] = packStep (src.steps[(size_t) starts[(size_t) i]]);
+    chordPage = juce::jlimit (0, chordCount / 8, chordPage);
+
+    // The pads only change with the key, what is held and the slot before.
+    // Working them out allocates, and this runs under the state lock.
+    const int  slot   = heldChordSlot();
+    const bool spread = pressed[(size_t) padId (0, 0)], first = pressed[(size_t) padId (0, 1)], second = pressed[(size_t) padId (0, 2)];
+    const auto before = slot >= 0 && chordCount > 0 && ! first && ! second ? chordSlots[(size_t) ((slot - 1 + chordCount) % chordCount)] : kNoNotes;
+    juce::uint64 sig = 1469598103934665603ULL;
+    for (juce::uint64 v : { (juce::uint64) src.key, (juce::uint64) (int) src.scale, (juce::uint64) chordOctave,
+                            (juce::uint64) (spread ? 1 : 0) + (first ? 2 : 0) + (second ? 4 : 0), before })
+        sig = (sig ^ v) * 1099511628211ULL;
+    if (sig == chordSig) return;
+    chordSig = sig;
+    const auto prev = unpackNotes (before);
+    for (int r = 2; r < 8; ++r)
+        for (int c = 0; c < 8; ++c)
+        {
+            PaletteShape sh;
+            sh.kind      = r == 7 ? ChordKind::Triad : (ChordKind) (r - 2);
+            sh.inversion = second ? 2 : first ? 1 : 0;
+            sh.spread    = spread;
+            sh.octave    = chordOctave + (c == 7 ? 1 : 0);
+            auto chord = paletteChord (juce::jlimit (0, 11, src.key), src.scale, c % 7, r == 7, sh);
+            if (! prev.empty()) chord = nearestVoicing (chord, prev);
+            chordPads[(size_t) r][(size_t) c] = packNotes (chord);
+        }
+}
+
+juce::uint64 Surface::padNotes (const Project& proj, int act, int row, int col) const
+{
+    if (view == View::Keys)
+    {
+        const int p = keysPitch (proj, act, row, col);
+        return p < 0 ? kNoNotes : (kNoNotes << 8) | (juce::uint64) p;
+    }
+    if (view != View::Chords || row == 0) return kNoNotes;
+    if (row == 1)
+    {
+        const int i = chordPage * 8 + col;
+        return i < chordCount ? chordSlots[(size_t) i] : kNoNotes;
+    }
+    return chordPads[(size_t) row][(size_t) col];
+}
+
+void Surface::handleChords (const Project& proj, const Context& ctx, int id, bool isDown, std::vector<Command>& out)
+{
+    const int row = padRow (id), col = padCol (id);
+    if (row == 0 && isDown && col >= 6) chordOctave = juce::jlimit (2, 8, chordOctave + (col == 7 ? 1 : -1));
+    refreshChords (proj, ctx);
+    if (! isDown || row < 2) return;
+    if (const int slot = heldChordSlot(); slot >= 0)
+    {
+        Command c { Command::Type::PutChord };
+        c.act   = ctx.focusAct;
+        c.value = slot;
+        c.notes = chordPads[(size_t) row][(size_t) col];
+        out.push_back (c);
+    }
+}
+
+void Surface::renderChords (const Project& proj, const Context& ctx, Frame& f) const
+{
+    juce::ignoreUnused (proj);
+    const Rgb inKey { 70, 30, 110 }, tonic { 120, 90, 0 }, borrowed { 0, 50, 90 }, slotCol { 60, 60, 60 };
+    int now = 0;
+    for (int i = 0; i < 12; ++i) if (ctx.chordValid && ctx.chordPcs[(size_t) i]) now |= 1 << i;
+    for (int r = 2; r < 8; ++r)
+        for (int c = 0; c < 8; ++c)
+        {
+            int mask = 0;
+            const auto v = chordPads[(size_t) r][(size_t) c];
+            for (int i = 0; i < 8; ++i) if (const int n = (int) ((v >> (8 * i)) & 0xFF); n < 128) mask |= 1 << (n % 12);
+            Rgb col = r == 7 ? dim (borrowed, 0.6f) : dim (c % 7 == 0 ? tonic : inKey, r == 2 ? 0.9f : r % 2 == 1 ? 0.2f : 0.4f);
+            if (now != 0 && mask == now) col = playingMix (ctx, Rgb { 0, 110, 50 }, 1.0f);
+            if (pressed[(size_t) padId (r, c)]) col = { 0, 127, 0 };
+            f[(size_t) padId (r, c)] = col;
+        }
+    for (int c = 0; c < 8; ++c)
+    {
+        const int i = chordPage * 8 + c;
+        Rgb col = i < chordCount ? slotCol : i == chordCount ? dim (slotCol, 0.1f) : kOff;
+        if (i < chordCount && i == ctx.chordIndex) col = playingMix (ctx, Rgb { 0, 110, 50 }, 1.0f);
+        if (pressed[(size_t) padId (1, c)] && i <= chordCount) col = kWhite;
+        f[(size_t) padId (1, c)] = col;
+    }
+    const Rgb holdCol { 0, 90, 110 };
+    for (int c = 0; c < 3; ++c) f[(size_t) padId (0, c)] = pressed[(size_t) padId (0, c)] ? kWhite : dim (holdCol, c == 0 ? 0.6f : 0.25f);
+    f[(size_t) padId (0, 6)] = dim (kColLength, chordOctave < 5 ? 1.0f : 0.15f);
+    f[(size_t) padId (0, 7)] = dim (kColLength, chordOctave > 5 ? 1.0f : 0.15f);
 }
 
 Surface::Hold* Surface::findHold (int id)
@@ -554,6 +666,7 @@ void Surface::scroll (const Project& proj, const Context& ctx, int rows)
         while (kb > 0 && rawSemitoneForRow (a.scale, a.key, kb, 0) > 120) --kb;
         return;
     }
+    if (view == View::Chords) { chordOctave = juce::jlimit (2, 8, chordOctave + (rows > 0 ? 1 : -1)); return; }
     if (view == View::Note)
     {
         // Drum: pick the lane the per-note parameters edit.
@@ -598,6 +711,7 @@ void Surface::handle (const Project& proj, const Context& ctx, int id, bool isDo
             case View::Scale:   handleScale   (proj, ctx, id, isDown, out);      break;
             case View::Acts:    handleActs    (proj, ctx, id, isDown, out);      break;
             case View::Arrange: handleArrange (proj, ctx, id, isDown, out);      break;
+            case View::Chords:  handleChords  (proj, ctx, id, isDown, out);      break;
             case View::Keys:    break;   // played on the MIDI thread by the hub; lit from `pressed`
         }
         return;
@@ -1050,6 +1164,7 @@ void Surface::handleScale (const Project& proj, const Context& ctx, int id, bool
     {
         case 7: if (const int pc = blackKeyPc (col); pc >= 0) cmd (Command::Type::SetKey, pc); break;
         case 6: if (col < 7) cmd (Command::Type::SetKey, kWhiteKeys[col]); break;
+        case 5: if (col < kNumFollowModes && a.mode != Mode::Drum) cmd (Command::Type::SetChordFollow, col); break;
         case 4: case 3:
         {
             const int idx = (4 - row) * 8 + col;
@@ -1062,7 +1177,6 @@ void Surface::handleScale (const Project& proj, const Context& ctx, int id, bool
             break;
         case 1:
             if (col == 0) cmd (Command::Type::SetAssist, proj.chordAssistOn ? 0 : 1, (int) AssistField::On);
-            if (col >= 2 && col <= 4 && a.mode != Mode::Drum) cmd (Command::Type::SetChordFollow, col - 2);
             if (col == 6 && a.mode == Mode::Poly) cmd (Command::Type::ToggleChordTrack, 0);
             break;
         case 0: if (col < 7) cmd (Command::Type::SetOctave, col - 3); break;
@@ -1254,6 +1368,7 @@ void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit h
             if (! isDown) return;
             const bool right = hit.button == Button::Right;
             if (view == View::Keys) { scroll (proj, ctx, right ? 1 : -1); return; }
+            if (view == View::Chords) { chordPage = juce::jlimit (0, chordCount / 8, chordPage + (right ? 1 : -1)); return; }
             if (view == View::Step || view == View::Note || (view == View::Mod && modTarget >= 4))
             {
                 if (right) page = shiftHeld ? pageCount (a) - 1 : juce::jmin (pageCount (a) - 1, page + 1);
@@ -1273,7 +1388,7 @@ void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit h
         }
         case Button::ViewActs:    if (isDown) pressViewButton (View::Acts, View::Arrange, View::Gen);   return;
         case Button::ViewStep:    if (isDown) pressViewButton (View::Step, View::Note,    View::Mod);   return;
-        case Button::ViewKeys:    if (isDown) pressViewButton (View::Keys, View::Scale,   View::Scale); return;
+        case Button::ViewKeys:    if (isDown) pressViewButton (View::Keys, View::Scale,   View::Chords); return;
         case Button::ViewGen:     if (isDown) setView (View::Gen);     return;
         case Button::ViewMod:     if (isDown) setView (View::Mod);     return;
         case Button::ViewArrange: if (isDown) setView (View::Arrange); return;
@@ -1727,8 +1842,8 @@ void Surface::renderScale (const Project& proj, const Context& ctx, Frame& f) co
         f[(size_t) padId (2, c + 5)] = c == proj.chordAssistInversion ? dim (Rgb { 127, 60, 0 }, onK) : dim (Rgb { 127, 60, 0 }, 0.08f);
     f[(size_t) padId (1, 0)] = proj.chordAssistOn ? asCol : dim (asCol, 0.1f);
     if (a.mode != Mode::Drum)
-        for (int c = 0; c < 3; ++c)
-            f[(size_t) padId (1, c + 2)] = c == a.chordFollow ? Rgb { 0, 120, 60 } : Rgb { 0, 12, 6 };
+        for (int c = 0; c < kNumFollowModes; ++c)
+            f[(size_t) padId (5, c)] = c == a.chordFollow ? Rgb { 0, 120, 60 } : Rgb { 0, 12, 6 };
     if (a.mode == Mode::Poly)
         f[(size_t) padId (1, 6)] = proj.chordTrackAct == ctx.focusAct ? Rgb { 127, 100, 0 } : Rgb { 14, 10, 0 };
     for (int c = 0; c < 7; ++c)
@@ -1853,6 +1968,7 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
         case View::Scale:   renderScale   (proj, ctx, f); break;
         case View::Acts:    renderActs    (proj, ctx, f); break;
         case View::Arrange: renderArrange (proj, ctx, f); break;
+        case View::Chords:  renderChords  (proj, ctx, f); break;
     }
 
     // ---- Entry velocity picker (Shift held, pads without dynamics) ----
@@ -1881,9 +1997,10 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
 
     const auto& blk = proj.blocks[(size_t) juce::jlimit (0, (int) proj.blocks.size() - 1, ctx.focusBlock)];
     const bool pagedView = view == View::Step || view == View::Note || (view == View::Mod && modTarget >= 4);
-    const bool canUp     = view == View::Step || view == View::Keys || (view == View::Note && a.mode == Mode::Drum);
+    const bool canUp     = view == View::Step || view == View::Keys || view == View::Chords || (view == View::Note && a.mode == Mode::Drum);
     bool leftOk = false, rightOk = false;
     if (view == View::Keys)        { leftOk = rightOk = true; }
+    else if (view == View::Chords) { leftOk = chordPage > 0; rightOk = chordPage < chordCount / 8; }
     else if (pagedView)            { leftOk = page > 0; rightOk = page < pageCount (a) - 1; }
     else if (view == View::Mod && lfoDraw) { leftOk = lfoHalf > 0; rightOk = lfoHalf < 1; }
     else if (view == View::Arrange) { leftOk = arrPage > 0; rightOk = arrPage < (juce::jlimit (1, 64, blk.length) - 1) / 32; }
@@ -1898,7 +2015,8 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
                            : view == View::Gen  ? kColGen  : dim (kColActs, 0.13f));
     light (Button::ViewStep, view == View::Step ? modeCol  : view == View::Note ? kColNote
                            : view == View::Mod  ? kColMod  : dim (modeCol, 0.12f));
-    light (Button::ViewKeys, view == View::Keys ? kColKeys : view == View::Scale ? kColScale : dim (kColKeys, 0.11f));
+    light (Button::ViewKeys, view == View::Keys ? kColKeys : view == View::Scale ? kColScale
+                           : view == View::Chords ? Rgb { 90, 40, 127 } : dim (kColKeys, 0.11f));
     light (Button::ViewGen,     view == View::Gen     ? kColGen     : dim (kColGen, 0.12f));
     light (Button::ViewMod,     view == View::Mod     ? kColMod     : dim (kColMod, 0.12f));
     light (Button::ViewArrange, view == View::Arrange ? kColArrange : dim (kColArrange, 0.12f));

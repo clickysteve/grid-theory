@@ -6,6 +6,7 @@
 // processor, asks what to do, and swaps the result in.
 
 #include "PluginEditor.h"
+#include "Progression.h"
 #include "AsHeard.h"
 #include "MidiExport.h"
 #include "MidiImport.h"
@@ -16,11 +17,6 @@ namespace
 {
     juce::String barsText (int n) { return n == 1 ? juce::String ("1 bar") : juce::String (n) + " bars"; }
     juce::String passesText (int n) { return n == 1 ? juce::String ("1 pass") : juce::String (n) + " passes"; }
-    bool isEmptyAct (const Act& a)
-    {
-        for (const auto& s : a.steps) if (! s.notes.empty()) return false;
-        return true;
-    }
     bool isMidiFile (const juce::String& f) { return f.endsWithIgnoreCase (".mid") || f.endsWithIgnoreCase (".midi") || f.endsWithIgnoreCase (".smf"); }
 }
 

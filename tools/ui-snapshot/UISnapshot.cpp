@@ -583,6 +583,70 @@ int runClicks()
     drag (grid.stripPoint (0, 0.2f), grid.stripPoint (0, 0.2f), left);
     check (notes (0)[0].velocity == Note{}.velocity && notes (0)[1].velocity < 0.3f, "the strip edits the selected drum only");
 
+    // --- Chords, following and scales ---
+    {
+        proc->setCurrentActIndex (0); proc->setActMode (0, Mode::Mono); ed->setSnapshotMode (Mode::Mono);
+        for (int s = 0; s < 64; ++s) notes (s).clear();
+        for (auto& a : p.acts) a.chordFollow = kFollowOff;
+        p.chordTrackAct = -1; p.acts[0].length = 16; p.acts[0].seqRateDivision = 16; p.acts[0].key = 0; p.acts[0].scale = Scale::Major;
+        Note n; n.pitch = 60; notes (0).push_back (n);
+        for (int s = 0; s < 64; ++s) p.acts[1].steps[(size_t) s].notes.clear();
+        ed->refreshForTest();
+        check (! grid.chordStripShown(), "no chord strip without chords");
+        const auto rowsBefore = grid.cellCentre (0, 0);
+        auto w = ed->chordsEditorForTest (0);
+        auto press = [&] (juce::Component& c, juce::Point<int> at)
+        {
+            const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), left, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                      &c, &c, juce::Time::getCurrentTime(), at.toFloat(), juce::Time::getCurrentTime(), 1, false);
+            c.mouseDown (e); c.mouseUp (e);
+        };
+        w->typeForTest ("Am Q");
+        check (w->problemForTest().isNotEmpty() && p.chordTrackAct < 0, "nonsense is refused and changes nothing");
+        w->typeForTest ("Am F C G");
+        const int track = p.chordTrackAct;
+        check (w->problemForTest().isEmpty() && track == 1 && p.acts[1].mode == Mode::Poly && chordsIn (p.acts[1]).size() == 4, "typed chords go into the next empty Act");
+        check (p.acts[0].chordFollow == kFollowSmooth && notes (0).size() == 1, "and the open Act follows them, its notes untouched");
+        check (grid.chordStripShown() && grid.cellCentre (0, 0) != rowsBefore, "the strip is there");
+        check (grid.getMessage().contains ("follows"), "and it says where the chords went");
+        press (*w, w->slotCentreForTest (1)); press (*w, w->padCentreForTest (4, false));
+        check (progressionText (p.acts[1], 4.0) == "Am G C G", "picking a chord replaces the chosen one");
+        undo();
+        check (progressionText (p.acts[1], 4.0) == "Am F C G", "one undo step");
+        w = ed->chordsEditorForTest (4);
+        press (*w, w->padCentreForTest (3, true));
+        check (chordsIn (p.acts[1]).size() == 5 || grid.getMessage().contains ("room"), "the last slot adds a chord, or says there is no room");
+        w.reset();
+        while (p.chordTrackAct >= 0 && proc->canUndo()) undo();
+        check (p.chordTrackAct == -1 && p.acts[0].chordFollow == kFollowOff && ! grid.chordStripShown(), "undone all the way, the strip goes");
+
+        // An empty song: the first chord picked makes the track.
+        w = ed->chordsEditorForTest (0);
+        press (*w, w->padCentreForTest (0, false)); press (*w, w->padCentreForTest (3, false));
+        check (p.chordTrackAct == 1 && progressionText (p.acts[1], 4.0) == "C F", "chords picked one after another");
+        w.reset();
+        int asked = -2;
+        const auto keep = grid.onChordStrip;
+        grid.onChordStrip = [&] (int i) { asked = i; };
+        const auto strip = grid.chordStripArea();
+        const juce::Point<float> second ((float) strip.getRight() - 40.0f, (float) strip.getCentreY());
+        drag (second, second, left);
+        grid.onChordStrip = keep;
+        check (asked == 1 && notes (15).empty(), "a click on the strip asks for that chord and places no note");
+
+        auto sc = ed->scaleEditorForTest();
+        press (*sc, sc->keyCentreForTest (1)); press (*sc, sc->keyCentreForTest (0)); press (*sc, sc->keyCentreForTest (2));
+        check (isCustomScale (p.acts[0].scale) && scaleMask (p.acts[0].scale) == (scaleMask (Scale::Major) ^ 0b110), "a scale made on the keyboard, the key note kept");
+        undo();
+        check (p.acts[0].scale == Scale::Major, "one undo step per visit");
+        sc.reset();
+        p.chordTrackAct = -1; p.acts[0].chordFollow = kFollowOff;
+        proc->setActMode (0, Mode::Drum); ed->setSnapshotMode (Mode::Drum);
+        for (int s = 0; s < 16; ++s) notes (s).clear();
+        for (int l = 0; l < 2; ++l) { Note d; d.pitch = p.acts[0].drum.lanes[(size_t) l].midiNote; notes (0).push_back (d); }
+        ed->refreshForTest();
+    }
+
     // --- Checkpoint ---
     key ('K');
     check (proc->hasCheckpoint(), "K saves a checkpoint");
@@ -644,6 +708,8 @@ int main (int argc, char* argv[])
         for (int i = 0; i < 8; ++i) fa.gen.muse[(size_t) i] = (juce::int8) (39 - i);
         fa.gen.museRest = false; fa.gen.melRole = kRoleShapes; fa.gen.drumEngine = kEngineCounters;
         fa.gen.shapes[3] = { 7, 5, 4 }; fa.gen.counters[11] = { 16, 4, 11 }; fa.gen.mapX = 0.25f; fa.gen.mapFill[4] = 0.75f; fa.gen.mapVary = 0.5f;
+        fa.scale = scaleForMask (0b000010010011); fa.chordFollow = kFollowPedal;
+        from->getProject().blocks[0].cells[1].pLocks = { { plock_id::key, 7.0f }, { plock_id::scale, (float) (int) fa.scale } };
         Note pinned; pinned.pinned = true; fa.steps[7].notes = { pinned, Note() };
         fa.passBase = 9; fa.holdLen = 3; fa.driftLive = 0.5f;            // of the moment: never saved
         juce::MemoryBlock mb;
@@ -654,13 +720,16 @@ int main (int argc, char* argv[])
         const bool motion = ta.motion == fa.motion && ta.transportMode == fa.transportMode && ta.drum.lanes.size() == fa.drum.lanes.size() && ta.drum.lanes[1].turn == 2
                          && ta.passBase == 0 && ta.holdLen == 0 && ta.driftLive == 0.0f && to->getProject().acts[1].motion == ActMotion();
         if (! motion) std::printf ("FAIL: how the Act develops is not saved\n");
+        const auto cell = resolvePLocks (to->getProject().blocks[0].cells[1].pLocks);
+        const bool harmony = ta.scale == fa.scale && ta.chordFollow == kFollowPedal && cell.newKey == 7 && (Scale) cell.newScale == fa.scale;
+        if (! harmony) std::printf ("FAIL: a scale of your own, following or a key change is not saved\n");
         const auto& tg = ta.gen;
         const bool gen = tg.muse == fa.gen.muse && ! tg.museRest && tg.melRole == kRoleShapes && tg.drumEngine == kEngineCounters
                       && tg.shapes[3].sides == 7 && tg.shapes[3].turn == 5 && tg.shapes[3].lane == 4 && tg.counters[11].count == 16 && tg.counters[11].rule == 4
                       && tg.counters[11].target == 11 && tg.mapX == 0.25f && tg.mapFill[4] == 0.75f && tg.mapVary == 0.5f
                       && ta.steps[7].notes.size() == 2 && ta.steps[7].notes[0].pinned && ! ta.steps[7].notes[1].pinned;
         if (! gen) std::printf ("FAIL: the generator's settings or a pin are not saved\n");
-        const bool saved = motion && gen && to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
+        const bool saved = motion && gen && harmony && to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
                         && [&] { const auto& x = fa.steps[5]; const auto& y = to->getProject().acts[2].steps[5];
                                  bool same = x.pLocks.size() == y.pLocks.size() && x.trig.type == y.trig.type && x.trig.ratioN == y.trig.ratioN && x.trig.ratioM == y.trig.ratioM;
                                  for (size_t i = 0; same && i < x.pLocks.size(); ++i)
@@ -748,6 +817,31 @@ int main (int argc, char* argv[])
             grid.setValueStripVisible (true);
             grid.setFocus (scene == "values" ? 8 : 4, 0);
         }
+        if (scene == "chords" || scene == "chordstrip" || scene == "chordtrack" || scene == "scale")
+        {
+            // A bassline over typed chords. "chordstrip" has cells in another key.
+            ed->setSize (std::getenv ("GT_SMALL") != nullptr ? 820 : 1020, std::getenv ("GT_SMALL") != nullptr ? 560 : 700);
+            auto& pr = proc->getProject();
+            auto& a = pr.acts[0];
+            a.key = 9; a.scale = Scale::NaturalMinor;
+            if (scene == "scale") { a.scale = scaleForMask (0b010110011011); gte->refreshForTest(); gte->openScaleForTest(); }
+            else
+            {
+                auto w = gte->chordsEditorForTest (-1);
+                w->typeForTest (scene == "chordtrack" ? "Am7 | F G | C/E | Bm7b5 E7 | Am7 | F G | C/E | Bbmaj7" : "Am F C G");
+                if (w->problemForTest().isNotEmpty()) std::printf ("FAIL: %s\n", w->problemForTest().toRawUTF8());
+                w.reset();
+                if (scene != "chordtrack") gte->setFollowForTest (kFollowSmooth);
+                if (scene == "chords") gte->gridForSnapshot().onChordStrip (1);
+                if (scene == "chordstrip")
+                {
+                    ActGridComponent::ChordStripNow now; now.ppq = 5.0; now.key.on = true; now.key.fromKey = 9; now.key.toKey = 0;
+                    now.key.fromScale = now.key.toScale = Scale::NaturalMinor;
+                    gte->gridForSnapshot().setChordStripNow (now);
+                }
+                if (scene == "chordtrack") { proc->setCurrentActIndex (pr.chordTrackAct); gte->gridForSnapshot().setCurrentActIndex (pr.chordTrackAct); gte->refreshForTest(); }
+            }
+        }
         if (scene == "voices")   gte->showVoicesForSnapshot();
         if (scene == "develop" || scene == "path")
         {
@@ -766,7 +860,19 @@ int main (int argc, char* argv[])
     ed->setSize (small ? 820 : 1020, small ? 560 : 700);
     if (scene.startsWith ("pads"))
         if (auto* gte = dynamic_cast<GridTheoryEditor*> (ed.get()))
+        {
+            if (scene == "padschords")
+            {
+                auto w = gte->chordsEditorForTest (-1);
+                w->typeForTest ("Am F C G");
+                w.reset();
+                gte->renderPadsForSnapshot();
+                auto& hub = proc->getControllers();
+                const int shift = launchpad::idForButton (launchpad::Model::X, launchpad::Button::Shift), keys = launchpad::idForButton (launchpad::Model::X, launchpad::Button::ViewKeys);
+                hub.virtualPad (shift, true, 1.0f); hub.virtualPad (keys, true, 1.0f); hub.virtualPad (keys, false, 0.0f); hub.virtualPad (shift, false, 0.0f);
+            }
             gte->renderPadsForSnapshot();
+        }
 
     // GT_SWITCH_TO=<n>: render once on the start theme, then switch live the
     // way Settings > Display does, to prove the runtime switch leaves no
