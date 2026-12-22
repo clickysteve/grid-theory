@@ -8,6 +8,7 @@
 #include <numeric>
 
 #include "GridTheoryTypes.h"
+#include "Motion.h"
 #include <juce_core/juce_core.h>
 #include <cmath>
 
@@ -121,6 +122,15 @@ inline int applyTransportMode (int rawIdx, int length, TransportMode mode)
             }
             return perm[idx];
         }
+        case TransportMode::Drunk:
+        case TransportMode::PendulumEnds:
+        case TransportMode::RandomPages:
+        case TransportMode::RandomFree:
+        {
+            int order[kMaxPassSlots];
+            fillPassMode (mode, rawIdx >= 0 ? rawIdx / length : -((-rawIdx + length - 1) / length), length, order);
+            return order[juce::jlimit (0, kMaxPassSlots - 1, idx)];
+        }
     }
     return idx;
 }
@@ -212,9 +222,10 @@ inline int floorDiv (int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b)
 inline int actTransport (const Act& act, int raw, int length)
 {
     const int g = gridSplitOf (act);
-    if (g == 1 || length % g != 0) return applyTransportMode (raw, length, act.transportMode);
+    const auto mode = timingMode (act);
+    if (g == 1 || length % g != 0) return applyTransportMode (raw, length, mode);
     const int whole = floorDiv (raw, g);
-    return g * applyTransportMode (whole, length / g, act.transportMode) + (raw - whole * g);
+    return g * applyTransportMode (whole, length / g, mode) + (raw - whole * g);
 }
 
 
@@ -242,7 +253,7 @@ struct StepTimes
 // Raw steps after which a plain transport starts over.
 inline int plainPeriod (const Act& act, int length)
 {
-    if (act.transportMode != TransportMode::PingPong) return juce::jmax (1, length);
+    if (timingMode (act) != TransportMode::PingPong) return juce::jmax (1, length);
     const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
     return g * juce::jmax (1, 2 * (length / g - 1));
 }
@@ -286,7 +297,7 @@ inline StepTimes stepTimes (const Act& act, int length)
             for (int s = 0; s < length; ++s)
             {
                 if (skippedOnPass (t, s, p)) continue;
-                const bool twice = act.transportMode == TransportMode::PingPong && s / g > 0 && s / g < whole - 1;
+                const bool twice = timingMode (act) == TransportMode::PingPong && s / g > 0 && s / g < whole - 1;
                 len += (twice ? 2 : 1) * t.ticks[(size_t) s];
             }
             t.passLen[(size_t) p] = len;
@@ -304,6 +315,8 @@ struct StepPos
     int offset = 0;                      // grid steps into it: only 0 plays
     int ticks = 1;                       // how long it lasts
     int pass = 0;                        // times round, from 0
+    int slot = 0;                        // place in the pass, in original steps
+    int slots = 1;                       // of this many
 };
 
 // One step through the transport, `virt` steps from the start.
@@ -315,57 +328,84 @@ inline int orderedStep (const Act& act, int virt, int length, bool reverse)
     return g * (length / g - 1 - idx / g) + idx % g;
 }
 
-// Calls f (step, ticks) for every step pass number `pass` plays, in order,
-// until f returns false. One pass at a time because Random has to shuffle the
-// whole pass to know any of it: asking step by step costs far too much on the
-// audio thread.
+// The original steps a pass plays, before anything in Motion.h.
+inline void plainPass (const Act& act, int steps, int slots, int pass, bool reverse, int* out)
+{
+    const auto mode = timingMode (act);
+    if (mode == TransportMode::Random)
+    {
+        // The same shuffle as applyTransportMode, all of it.
+        juce::Random r ((juce::int64) pass * 0x9E3779B1 + (juce::int64) steps * 17);
+        for (int i = 0; i < steps; ++i) out[i] = i;
+        for (int i = steps - 1; i > 0; --i) std::swap (out[i], out[r.nextInt (i + 1)]);
+    }
+    else
+        for (int i = 0; i < slots; ++i) out[i] = applyTransportMode (pass * slots + i, steps, mode);
+    if (reverse)
+        for (int i = 0; i < slots; ++i) out[i] = steps - 1 - out[i];
+}
+
+// Calls f (step, ticks, i) for every step pass number `pass` plays, in order,
+// until f returns false: `step` is the one heard, `i` its place in the pass
+// in grid steps. One pass at a time because Random has to shuffle the whole
+// pass to know any of it: asking step by step costs far too much on the audio
+// thread.
 template <typename Fn>
-inline void walkPass (const Act& act, int length, const StepTimes& t, int pass, bool reverse, Fn&& f)
+inline void walkSlots (const Act& act, int length, const StepTimes& t, int pass, bool reverse, Fn&& f)
 {
     const int inCycle = ((pass % t.cycle) + t.cycle) % t.cycle;
     const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
-    const bool shuffled = act.transportMode == TransportMode::Random;
-    int perm[64];
-    if (shuffled)
+    const int steps = length / g, slots = juce::jlimit (1, kMaxPassSlots, t.period / g);
+    int timed[kMaxPassSlots], heard[kMaxPassSlots];
+    plainPass (act, steps, slots, pass, reverse, timed);
+    const bool moved = movesSteps (act);
+    if (moved)
     {
-        // The same shuffle as applyTransportMode, all of it.
-        const int n = length / g;
-        juce::Random r ((juce::int64) pass * 0x9E3779B1 + (juce::int64) n * 17);
-        for (int i = 0; i < n; ++i) perm[i] = i;
-        for (int i = n - 1; i > 0; --i) std::swap (perm[i], perm[r.nextInt (i + 1)]);
+        for (int i = 0; i < slots; ++i) heard[i] = timed[i];
+        movePass (act, pass, slots, steps, reverse, heard);
     }
-    for (int i = 0; i < t.period; ++i)
+    for (int i = 0; i < slots * g; ++i)
     {
-        int s;
-        if (shuffled)
-        {
-            const int whole = perm[i / g];
-            s = g * (reverse ? length / g - 1 - whole : whole) + i % g;
-        }
-        else
-            s = orderedStep (act, pass * t.period + i, length, reverse);
+        const int s = g * timed[i / g] + i % g;
         if (skippedOnPass (t, s, inCycle)) continue;
-        if (! f (s, (int) t.ticks[(size_t) s])) return;
+        if (! f (moved ? g * heard[i / g] + i % g : s, (int) t.ticks[(size_t) s], i)) return;
     }
 }
+
+template <typename Fn>
+inline void walkPass (const Act& act, int length, const StepTimes& t, int pass, bool reverse, Fn&& f)
+{ walkSlots (act, length, t, pass, reverse, [&] (int s, int ticks, int) { return f (s, ticks); }); }
 
 inline StepPos stepPosAt (const Act& act, int raw, int length, const StepTimes& t, bool reverse = false)
 {
     StepPos p;
+    const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    p.slots = juce::jmax (1, t.period / g);
     if (! t.any)
     {
-        p.step = orderedStep (act, raw, length, reverse);
         p.pass = floorDiv (raw, t.period);
+        const int in = raw - p.pass * t.period;
+        p.slot = in / g;
+        if (! movesSteps (act))
+        {
+            p.step = orderedStep (act, raw, length, reverse);
+            return p;
+        }
+        int order[kMaxPassSlots];
+        plainPass (act, length / g, p.slots, p.pass, reverse, order);
+        movePass (act, p.pass, p.slots, length / g, reverse, order);
+        p.step = g * order[juce::jmin (kMaxPassSlots - 1, p.slot)] + in % g;
         return p;
     }
     const int round = floorDiv (raw, t.total);
     int left = raw - round * t.total, pass = 0;
     while (pass < t.cycle - 1 && left >= t.passLen[(size_t) pass]) left -= t.passLen[(size_t) pass++];
     p.pass = round * t.cycle + pass;
-    walkPass (act, length, t, p.pass, reverse, [&] (int s, int ticks)
+    walkSlots (act, length, t, p.pass, reverse, [&] (int s, int ticks, int i)
     {
         p.step  = s;
         p.ticks = ticks;
+        p.slot  = i / g;
         if (left < ticks) { p.offset = left; return false; }
         left -= ticks;
         return true;
@@ -438,6 +478,7 @@ struct LiveMods
     float length   = 1.0f;     // multiplies
     float swing    = 0.0f;     // added to the Act's swing
     int   act      = -1;       // Act to play, -1 = leave it alone
+    float drift    = 0.0f;     // added to every Act's drift
 };
 
 // How much a note matters, 0..1: strong beats and loud notes most, with a
@@ -453,7 +494,7 @@ inline float densityWeight (const Act& act, int step, float velocity)
         const int s = step / g;
         metric = s % 16 == 0 ? 1.0f : s % 8 == 0 ? 0.85f : s % 4 == 0 ? 0.7f : s % 2 == 0 ? 0.4f : 0.15f;
     }
-    const auto h = (juce::uint32) (step + 1) * 2654435761u;
+    const auto h = (juce::uint32) ((step % g == 0 ? step / g : 64 + step) + 1) * 2654435761u;
     const float variety = (float) (h >> 16) / 65536.0f;
     return 0.55f * metric + 0.3f * juce::jlimit (0.0f, 1.0f, velocity) + 0.15f * variety;
 }
@@ -570,7 +611,7 @@ inline bool actIsPolymetric (const Act& act)
     {
         const auto& lane = act.drum.lanes[(size_t) i];
         if (laneLength (act, lane) != al || ! laneRate (lane).isUnity()
-            || laneHasOwnSwing (act, lane))
+            || laneHasOwnSwing (act, lane) || lane.turn != 0)
             return true;
     }
     return false;
@@ -616,12 +657,37 @@ inline bool noteInLaneMask (const Act& act, const Note& n, juce::uint32 mask)
     return (mask >> bit) & 1u;
 }
 
-// The step a drum lane is on at its own clock's raw count.
-inline int laneStepAt (const Act& act, const DrumLane& lane, int laneRaw)
+// A lane that turns: the step it is on, `pass` times round.
+inline int turnedLaneStep (const Act& act, const DrumLane& lane, int step, int len, int pass)
+{
+    if (lane.turn == 0) return step;
+    const int g = len % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    const int steps = len / g;
+    return g * wrapInto (step / g - lane.turn * wrapInto (pass, steps), steps) + step % g;
+}
+
+// The step a drum lane is on at its own clock's raw count. `main` = where the
+// Act would be at that count. A lane with its own length keeps the plain
+// directions: a path or a rule about the Act's steps says nothing about it.
+inline int laneStepAt (const Act& act, const DrumLane& lane, int laneRaw, const StepPos& main)
 {
     const int len = laneLength (act, lane);
-    return len == actLength (act) ? stepPosAt (act, laneRaw, len).step : actTransport (act, laneRaw, len);
+    if (holdActive (act) && len != actLength (act))
+    {
+        const int g = len % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+        const int whole = floorDiv (laneRaw, g);
+        return g * ((act.holdFrom + wrapInto (whole - act.holdFrom, act.holdLen)) % (len / g)) + (laneRaw - whole * g);
+    }
+    if (len == actLength (act))
+        return holdActive (act) ? main.step : turnedLaneStep (act, lane, main.step, len, juce::jmax (0, main.pass + act.passBase));
+    const int g = len % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    const int whole = floorDiv (laneRaw, g);
+    const int step = g * applyTransportMode (whole, len / g, act.transportMode) + (laneRaw - whole * g);
+    return turnedLaneStep (act, lane, step, len, juce::jmax (0, floorDiv (laneRaw, len) + act.passBase));
 }
+
+inline int laneStepAt (const Act& act, const DrumLane& lane, int laneRaw)
+{ return laneStepAt (act, lane, laneRaw, stepPosAt (act, laneRaw, actLength (act))); }
 
 struct LaneStepGroup
 {
@@ -673,8 +739,7 @@ inline int laneStepGroups (const Act& act, int raw,
         if (laneRate (lane) != clock) continue;
         const int len  = laneLength (act, lane);
         if (len == al && held) continue;
-        const int step = (len == al) ? mainStep
-                                     : actTransport (act, raw, len);
+        const int step = laneStepAt (act, lane, raw, main);
         addToGroup (step, i, laneSwing (act, lane));
     }
     return count;

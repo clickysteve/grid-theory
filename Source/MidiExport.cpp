@@ -7,6 +7,7 @@
 #include "ChordUtil.h"
 #include "ArpHelpers.h"
 #include "ActVoices.h"
+#include "Develop.h"
 
 namespace gridtheory::midiexport
 {
@@ -240,6 +241,7 @@ namespace
         const auto& step = (loopsActive (act) || voice != nullptr)
                          ? assembleStep (act, raw, loopScratch, voice != nullptr && voice->reverse)
                          : act.steps[(size_t) stepIdx];
+        const StepPos here = rhythmPosAt (act, raw, voice != nullptr && voice->reverse);
 
         const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision)
                              * juce::jlimit (0.25, 4.0, stepScale);
@@ -270,6 +272,11 @@ namespace
             }
         }
 
+        GridStep devScratch;
+        int ruleSemis = 0;
+        evalStep = &developStep (act, *evalStep, stepIdx, voice != nullptr ? placeOf (act, here) : placeAt (act, raw, stepScale),
+                                 devScratch, ruleSemis);
+
         if (evalStep->muted || evalStep->notes.empty()) return;
         // The export is the pattern as it plays with Fill OFF: FILL steps are
         // the variation you perform, so they stay out (and !FILL steps stay in).
@@ -296,7 +303,7 @@ namespace
         const int ratchet    = juce::jlimit (1, 8, pl.overrideRatchet ? pl.ratchet
                                                                       : evalStep->ratchetCount);
         const int arpRateMul = (act.mode == Mode::Arp) ? arpRateMultiplier (act) : 1;
-        const int stepTicks  = ticksOfStep (act, stepIdx);
+        const int stepTicks  = here.ticks;
         const int totalFires = ratchet * arpRateMul * (act.mode == Mode::Arp ? stepTicks : 1);
         const int ratchetSpan = ratchetSpanOf (act, *evalStep, stepIdx, pl.overrideRatchet);
 
@@ -305,7 +312,7 @@ namespace
                           ? juce::jlimit (1, 16, voice->channel) : pl.channel > 0 ? pl.channel : leadChannel;
         const int axis = voice != nullptr ? canonAxis (act) : 60;
         const bool pitched = act.mode != Mode::Drum && act.mode != Mode::Chord;
-        const int totalSemiOffset = pl.transposeSemis + 12 * act.octaveTranspose;
+        const int totalSemiOffset = pl.transposeSemis + 12 * act.octaveTranspose + ruleSemis;
 
         bool anyDrumSoloed = false;
         if (act.mode == Mode::Drum)
@@ -410,7 +417,7 @@ namespace
                 if (! noteInLaneMask (act, n, laneMask)) continue;
 
                 const auto* lane = act.mode == Mode::Drum ? findDrumLane (written.pitch) : nullptr;
-                const int ticks = act.mode == Mode::Arp ? 1 : ticksOfStep (act, stepIdx, lane);
+                const int ticks = act.mode == Mode::Arp || (lane != nullptr && laneLength (act, *lane) != actLength (act)) ? 1 : stepTicks;
                 int bit = kOrphanLaneBit;
                 if (laneMask != kAllLanesMask)
                     if (const int li = drumLaneIndexForPitch (act, written.pitch); li >= 0) bit = li;
@@ -513,6 +520,7 @@ namespace
         double windowFrom  = 0.0;     // end of the last rendered window
         double earliest    = 0.0;     // steps do not start before this (see RenderState)
         bool   silent      = false;   // inside a BLANK cell window
+        bool   played      = false;   // since the section started
         PLockResolved cellLocks;      // Block-cell locks for the current cell
         PLockResolved songLocks;      // Song-cell locks for the current cell
     };
@@ -527,6 +535,7 @@ namespace
         const auto& act = proj.acts[(size_t) juce::jlimit (0, 15, fs.activeAct)];
         const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
         const auto locks = mergeLocks (fs.cellLocks, fs.songLocks);
+        fs.played = true;
         rs.earliest = fs.earliest;
         while (fs.nextStepPpq < to - 1.0e-9)
         {
@@ -541,7 +550,7 @@ namespace
     }
 
     // Process one Block cell arriving at absolute ppq `cellStart`.
-    void enterBlockCell (const Project& proj, const Block& block, int rawCell,
+    void enterBlockCell (Project& proj, const Block& block, int rawCell,
                          double cellStart, FlattenState& fs)
     {
         const int cellIdx = applyTransportMode (rawCell,
@@ -560,6 +569,13 @@ namespace
             const bool retrigger = cell.retriggerOverride.value_or (true);
             if (cell.actIndex != fs.activeAct || retrigger)
             {
+                // Passes go on counting over a restart (Sequencer::bankPasses).
+                if (retrigger && fs.activeAct >= 0 && fs.played)
+                {
+                    auto& ending = proj.acts[(size_t) fs.activeAct];
+                    ending.passBase += passesBegun (ending, fs.actAnchorPpq, cellStart);
+                    fs.played = false;
+                }
                 fs.activeAct   = cell.actIndex;
                 if (retrigger)
                 {
@@ -594,6 +610,24 @@ namespace
     }
 } // namespace
 
+// The project to render: a copy, because passes are counted in the Acts.
+static std::unique_ptr<Project> exportCopy (const Project& source)
+{
+    auto p = std::make_unique<Project> (source);
+    clearRuntime (*p);
+    return p;
+}
+
+// Grid steps until a loop of `len` steps plays the same again, paths, turns
+// and rules included.
+static int repeatSteps (const Act& act, int len)
+{
+    const auto t = stepTimes (act, len);
+    const int steps = len % gridSplitOf (act) == 0 ? len / gridSplitOf (act) : len;
+    return (int) juce::jmin ((juce::int64) kMaxExportSteps + 1,
+               (juce::int64) t.total * (std::lcm (t.cycle, motionCycle (act, steps)) / t.cycle));
+}
+
 static int lanesCycleSteps (const Act& act)
 {
     const int al = actLength (act);
@@ -603,7 +637,7 @@ static int lanesCycleSteps (const Act& act)
         // playhead is back at the start of that together (num and den are at
         // most 4, so in twelfths of a cycle everything is whole).
         const int base = loopsCycleSteps (act, kMaxExportSteps);
-        juce::int64 cycle = base;
+        juce::int64 cycle = std::lcm ((juce::int64) base, (juce::int64) repeatSteps (act, rhythmLength (act)));
         for (const auto& v : act.canon)
         {
             if (! v.on || cycle > kMaxExportSteps) continue;
@@ -618,8 +652,11 @@ static int lanesCycleSteps (const Act& act)
         if (cycle <= kMaxExportSteps) return (int) cycle;
         return juce::jmax (al, (kMaxExportSteps / al) * al);
     }
+    // (A plain Ping-pong exports one length of the Act, as it always has.)
     const auto times = stepTimes (act, al);
-    const int actPeriod = times.any ? times.total : al;
+    int actPeriod = times.any ? times.total : al;
+    if (motionCycle (act, al / (al % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1)) > 1) actPeriod = repeatSteps (act, al);
+    if (actPeriod > kMaxExportSteps) return juce::jmax (al, (kMaxExportSteps / al) * al);
     if (! actIsPolymetric (act)) return actPeriod;
 
     // Least common multiple of every lane's period in Act steps (the Act's
@@ -650,7 +687,11 @@ static int lanesCycleSteps (const Act& act)
     for (const auto& lane : act.drum.lanes)
     {
         const auto r = laneRate (lane);
-        const juce::int64 l = swungPeriod (laneLength (act, lane) == al ? actPeriod : laneLength (act, lane), laneSwing (act, lane))
+        const int own = laneLength (act, lane), split = own % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+        // A turning lane takes that many more rounds to come back.
+        const int rounds = lane.turn == 0 ? 1 : own / split / std::gcd (own / split, wrapInto (lane.turn, own / split));
+        const juce::int64 l = swungPeriod (own == al ? std::lcm ((juce::int64) actPeriod, (juce::int64) own * rounds)
+                                                     : (juce::int64) own * rounds, laneSwing (act, lane))
                             * r.den * (N / r.num);
         cycle = cycle / gcd64 (cycle, l) * l;
         if (cycle > cap) break;
@@ -675,8 +716,10 @@ int polymeterCycleSteps (const Act& act)
     return (int) (times * base);
 }
 
-juce::MidiFile exportAct (const Project& p, int actIndex, double bpm, int tsNum, int tsDen)
+juce::MidiFile exportAct (const Project& source, int actIndex, double bpm, int tsNum, int tsDen)
 {
+    const auto copy = exportCopy (source);
+    auto& p = *copy;
     RenderState rs;
     rs.proj = &p;
     const auto& act = p.acts[(size_t) juce::jlimit (0, 15, actIndex)];
@@ -703,8 +746,10 @@ juce::MidiFile exportAct (const Project& p, int actIndex, double bpm, int tsNum,
     return finalise (rs, bpm, act.name, barGridFor (tsNum, tsDen));
 }
 
-juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm, int tsNum, int tsDen)
+juce::MidiFile exportBlock (const Project& source, int blockIndex, double bpm, int tsNum, int tsDen)
 {
+    const auto copy = exportCopy (source);
+    auto& p = *copy;
     const auto bars = barGridFor (tsNum, tsDen);
     RenderState rs;
     rs.proj = &p;
@@ -722,8 +767,10 @@ juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm, int ts
     return finalise (rs, bpm, block.name, bars);
 }
 
-juce::MidiFile exportSong (const Project& p, double bpm, int tsNum, int tsDen)
+juce::MidiFile exportSong (const Project& source, double bpm, int tsNum, int tsDen)
 {
+    const auto copy = exportCopy (source);
+    auto& p = *copy;
     const auto bars = barGridFor (tsNum, tsDen);
     RenderState rs;
     rs.proj = &p;

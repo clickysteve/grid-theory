@@ -53,7 +53,41 @@ enum class TransportMode
     Forward,
     Reverse,
     PingPong,
-    Random
+    Random,           // a shuffle: every step once per pass
+    Drunk,            // these four: see Motion.h
+    PendulumEnds,
+    RandomPages,
+    RandomFree
+};
+
+// "Every N passes, do something to part of the pattern" (Motion.h).
+enum class PassAction { Backwards, Stutter, Shuffle, Silence, DoubleHits, OctaveUp, OctaveDown, FifthUp };
+enum class PassWhere  { All, Half, Quarter, Eighth };      // the last part of the pass
+struct PassRule
+{
+    int        every  = 0;                // 0 = off
+    PassAction action = PassAction::Backwards;
+    PassWhere  where  = PassWhere::Quarter;
+    bool operator== (const PassRule& o) const { return every == o.every && action == o.action && where == o.where; }
+};
+constexpr int kNumPassRules = 3;
+
+// How an Act develops while it plays. Nothing here changes the notes: at the
+// defaults, and again after going back to them, the Act plays as written.
+struct ActMotion
+{
+    float        drift     = 0.0f;        // 0..1, wandering from what was written
+    juce::uint32 driftSeed = 1;
+    float        density   = 0.0f;        // -1..0 thins, 0..1 fills
+    int          turn      = 0;           // steps later (+) or earlier (-) every pass
+    bool         pathOn    = false;
+    std::array<juce::int8, 64> path = [] { std::array<juce::int8, 64> a {}; a.fill (-1); return a; }();
+    std::array<PassRule, kNumPassRules> rules {};
+    bool operator== (const ActMotion& o) const
+    {
+        return drift == o.drift && driftSeed == o.driftSeed && density == o.density && turn == o.turn
+            && pathOn == o.pathOn && path == o.path && rules == o.rules;
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -281,6 +315,9 @@ struct DrumLane
     // SeqHelpers.h), so 2/2 and 1/1 are the same clock.
     int          rateNum         = 1;
     int          rateDen         = 1;
+
+    // Steps this lane moves later (+) or earlier (-) every time round.
+    int          turn            = 0;
 
     // Per-lane swing: < 0 follows the Act's swing (Act::microTiming, the
     // default); 0..1 is this lane's own amount, so the hats can swing while
@@ -599,7 +636,14 @@ struct Act
     std::array<CanonVoice, kNumCanonVoices> canon;
     int           slideStyle = kSlideBend;
 
-    // Runtime (not serialised)
+    // Act-level (not in modeStash), used in every mode.
+    ActMotion     motion;
+
+    // Runtime (not serialised; see keepRuntime / clearRuntime)
+    int   passBase  = 0;                          // passes played before the current anchor
+    float driftLive = 0.0f;                       // host automation, added to motion.drift
+    int   holdFrom  = 0;                          // loop these steps while a key is held
+    int   holdLen   = 0;                          // 0 = not held
     int  playCount      = 0;                      // Block counter for this Act
     int  lastFiredStep  = -1;
 };

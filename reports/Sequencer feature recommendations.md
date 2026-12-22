@@ -18,7 +18,7 @@ Sources are at the end. Where I couldn't confirm how a machine works, I say so.
 | **Built in v0.22.0** | 2 (matches the Launchpad), 3 (about 1.2 seconds), 4, 6 (plus Delete / Backspace), 8 |
 | **Built in v0.23.0** | 20 to 31. 28 has five fixed shapes, not free drawing |
 | **Built in v0.24.0** | 13, 14, 15. All in the MIDI button's menu, plus dropping a .mid on the grid |
-| **Yes: patterns that develop** | 33, 34, 35, 36, 38 (random, reverse and so on), 39, 40 |
+| **Built in v0.25.0** | 33, 34, 35, 36, 38, 39, 40. All in one panel (Move > Develop), except 35 (hold L) and one-lane turns (the lane menu) |
 | **Yes: new material** | 41 to 47, 49 |
 | **Yes: harmony** | 50 to 57 |
 | **Yes: arranging and performing** | 58 to 66; 67 later |

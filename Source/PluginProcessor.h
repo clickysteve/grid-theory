@@ -260,7 +260,7 @@ private:
     juce::AbstractFifo        liveNoteFifo { 256 };
     juce::SpinLock            liveNoteProducerLock;   // two producers: MIDI thread + on-screen pads
     juce::MidiBuffer          liveScratch;
-    std::array<std::atomic<float>*, 8> liveModParams {};
+    std::array<std::atomic<float>*, 9> liveModParams {};
     gridtheory::LiveMods readLiveMods() const;
 
     // External MIDI output
