@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "Theme.h"
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace gridtheory
@@ -159,30 +161,46 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        namespace gui = gridtheory::ui;
+        const auto& T = gui::theme();
+        const bool oneBit = T.oneBit;
         auto r = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (juce::Colour (0xFF161616));
-        g.fillRoundedRectangle (r, 6.0f);
-        g.setColour (juce::Colour (0xFF5AC8FA).withAlpha (0.45f));
-        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        if (oneBit)
+        {
+            g.setColour (T.panelBg);
+            g.fillRect (getLocalBounds());
+            g.setColour (T.divider);
+            g.drawRect (getLocalBounds(), 2);
+        }
+        else
+        {
+            g.setColour (juce::Colour (0xFF161616));
+            g.fillRoundedRectangle (r, 6.0f);
+            g.setColour (juce::Colour (0xFF5AC8FA).withAlpha (0.45f));
+            g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        }
 
-        static const juce::Font titleFont (juce::FontOptions (12.0f, juce::Font::bold));
-        static const juce::Font bigFont   (juce::FontOptions (15.0f, juce::Font::bold));
-        static const juce::Font smallFont (juce::FontOptions (11.0f));
+        static const juce::Font titleFontC (juce::FontOptions (12.0f, juce::Font::bold));
+        static const juce::Font bigFontC   (juce::FontOptions (15.0f, juce::Font::bold));
+        static const juce::Font smallFontC (juce::FontOptions (11.0f));
+        const juce::Font& titleFont = oneBit ? gui::font (gui::Role::Ui, 12.0f, true) : titleFontC;
+        const juce::Font& bigFont   = oneBit ? gui::font (gui::Role::Ui, 16.0f, true) : bigFontC;
+        const juce::Font& smallFont = oneBit ? gui::font (gui::Role::Ui, 11.0f) : smallFontC;
 
         g.setFont (titleFont);
-        g.setColour (juce::Colour (0xFF8FD8FF));
+        g.setColour (oneBit ? T.text : juce::Colour (0xFF8FD8FF));
         g.drawText ("INSPECT", titleArea, juce::Justification::centredLeft, false);
 
         if (data.hasNote)
         {
             g.setFont (bigFont);
-            g.setColour (juce::Colour (0xFFEDEDED));
+            g.setColour (oneBit ? T.textStrong : juce::Colour (0xFFEDEDED));
             g.drawText (data.noteName, pitchArea, juce::Justification::centred, true);
         }
         if (data.hasStep)
         {
             g.setFont (titleFont);
-            g.setColour (juce::Colour (0xFF9A9A9A));
+            g.setColour (oneBit ? T.textMuted : juce::Colour (0xFF9A9A9A));
             juce::String s = "STEP " + juce::String (data.step + 1);
             if (data.noteCount > 1) s << "  (" << data.noteCount << " notes)";
             g.drawText (s, stepHeader, juce::Justification::centredLeft, false);
@@ -190,7 +208,7 @@ public:
         if (! data.hasNote)
         {
             g.setFont (smallFont);
-            g.setColour (juce::Colour (0xFF8A8A8A));
+            g.setColour (oneBit ? T.textMuted : juce::Colour (0xFF8A8A8A));
             g.drawFittedText (data.hasStep ? "No note picked on this step.\nShift-click a note to inspect it."
                                            : "Shift-click a note to inspect it.\n\nPlacing a note or right-clicking "
                                              "one also shows it here.",

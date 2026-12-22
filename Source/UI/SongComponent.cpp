@@ -1,6 +1,7 @@
 // SongComponent.cpp
 
 #include "SongComponent.h"
+#include "Theme.h"
 #include "ContextMenus.h"
 
 using namespace gridtheory;
@@ -12,14 +13,50 @@ namespace
     constexpr int kPageTabW     = 24;
     constexpr int kPageTabH     = 16;
 
-    const juce::Colour bgColour      { 0xFF111111 };
-    const juce::Colour stampFill     { 0xFF7DD46A };   // Song cells use the same green as Chord mode.
-    const juce::Colour stampText     { 0xFF0F1A0F };
-    const juce::Colour emptyOutline  { 0xFF3E3E3E };
-    const juce::Colour playheadOutln { 0xFFF5CB3A };
-    const juce::Colour labelColour   { 0xFF888888 };
-    const juce::Colour labelMuted    { 0xFF777777 };
-    const juce::Colour trigColour    { 0xFF85B7EB };
+    namespace ui = gridtheory::ui;
+    const ui::ThemeColour bgColour      { &ui::Theme::arrangeBg };
+    const ui::ThemeColour stampFill     { &ui::Theme::songStamp };   // Classic: Chord-mode green
+    const ui::ThemeColour stampText     { &ui::Theme::songStampText };
+    const ui::ThemeColour emptyOutline  { &ui::Theme::cellEmpty };
+    const ui::ThemeColour playheadOutln { &ui::Theme::cellPlayhead };
+    const ui::ThemeColour labelColour   { &ui::Theme::textMuted };
+    const ui::ThemeColour labelMuted    { &ui::Theme::cellNumber };
+    const ui::ThemeColour trigColour    { &ui::Theme::trigText };
+
+    // Draws an arrangement cell outline: dashed (Classic, Phosphor) or a
+    // plain hairline (the other themes).
+    void drawEmptyCellOutline (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c)
+    {
+        const auto& T = gridtheory::ui::theme();
+        juce::Path path;
+        path.addRoundedRectangle (r, T.cellRadius);
+        g.setColour (c);
+        if (T.dashedEmptyCells)
+        {
+            juce::PathStrokeType stroke (1.0f);
+            float dashes[] = { 3.0f, 3.0f };
+            juce::Path dashed;
+            stroke.createDashedStroke (dashed, path, dashes, 2);
+            g.fillPath (dashed);
+        }
+        else
+        {
+            g.strokePath (path, juce::PathStrokeType (1.0f));
+        }
+    }
+
+    // A stamped cell: filled, or (stampsOutlined) a 1.5px outline in the
+    // stamp colour with the label drawn in that colour too.
+    void drawStampCell (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill)
+    {
+        const auto& T = gridtheory::ui::theme();
+        g.setColour (fill);
+        if (T.stampsOutlined)
+            g.drawRoundedRectangle (r.reduced (0.75f), T.cellRadius, 1.5f);
+        else
+            g.fillRoundedRectangle (r, T.cellRadius);
+    }
+
 }
 
 SongComponent::SongComponent (gridtheory::Project& p, StateLockType& l)
@@ -105,29 +142,41 @@ void SongComponent::paint (juce::Graphics& g)
 {
     g.fillAll (bgColour);
 
-    g.setColour (labelColour);
-    g.setFont (juce::FontOptions (11.0f));
-    g.drawText ("Song", 8, 2, kLabelWidth - 8, 16, juce::Justification::centredLeft);
+    if (ui::theme().oneBit)
+    {
+        // GEM window: title bar (stripes stop short of the page tabs) + frame.
+        ui::drawTitleBar (g, { 0, 0, getWidth(), 19 }, "Song", pageTabBounds (0).getX() - 6);
+        g.setColour (ui::theme().text);
+        g.drawRect (getLocalBounds(), 2);
+    }
+    else
+    {
+        g.setColour (labelColour);
+        g.setFont (ui::font (ui::Role::Caption, 11.0f));
+        g.drawText ("Song", 8, 2, kLabelWidth - 8, 16, juce::Justification::centredLeft);
+    }
 
     // Page tabs (A-D; 4 pages of 16 cells each = 64)
     for (int p = 0; p < 4; ++p)
     {
         auto r = pageTabBounds (p);
         bool active = (p == currentPage);
+        const auto& T = ui::theme();
+        const bool classic = ui::themeIndex() == 0;
         if (active)
         {
-            g.setColour (stampFill);
-            g.fillRoundedRectangle (r.toFloat(), 3.0f);
-            g.setColour (stampText);
+            g.setColour (classic ? stampFill.get() : T.controlOn);
+            g.fillRoundedRectangle (r.toFloat(), T.cellRadius);
+            g.setColour (classic ? stampText.get() : T.controlOnText);
         }
         else
         {
             g.setColour (emptyOutline);
-            g.drawRoundedRectangle (r.toFloat(), 3.0f, 1.0f);
+            g.drawRoundedRectangle (r.toFloat(), T.cellRadius, 1.0f);
             g.setColour (labelMuted);
         }
         char c = (char) ('A' + p);
-        g.setFont (juce::FontOptions (10.0f));
+        g.setFont (ui::font (ui::Role::Mono, 10.0f));
         g.drawText (juce::String::charToString ((juce_wchar) c), r, juce::Justification::centred);
     }
 
@@ -146,11 +195,10 @@ void SongComponent::paint (juce::Graphics& g)
 
         if (cell.blockIndex >= 0)
         {
-            auto fill = inactive ? stampFill.withAlpha (inactiveAlpha) : stampFill;
-            g.setColour (fill);
-            g.fillRoundedRectangle (r.toFloat(), 3.0f);
-            g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText);
-            g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+            auto fill = inactive ? stampFill.withAlpha (inactiveAlpha) : stampFill.get();
+            drawStampCell (g, r.toFloat(), fill);
+            g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText.get());
+            g.setFont (ui::font (ui::Role::Mono, 20.0f, true));
             // Song cells stamp a Block number (1-16). Show as "1"..."G" (hex)
             // when block.size > 9, or just the 1-based integer for <=9. We use
             // 1-based because that matches the BlockComponent "Block N" label.
@@ -162,33 +210,27 @@ void SongComponent::paint (juce::Graphics& g)
             // over cycle count, mirroring the engine's precedence.
             if (cell.explicitBars.has_value())
             {
-                g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText);
-                g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+                g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText.get());
+                g.setFont (ui::font (ui::Role::Mono, 9.0f, true));
                 g.drawText (juce::String (*cell.explicitBars) + "b",
                             r.reduced (2), juce::Justification::bottomRight);
             }
             else if (cell.cycleCount > 1)
             {
-                g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText);
-                g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+                g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText.get());
+                g.setFont (ui::font (ui::Role::Mono, 9.0f, true));
                 g.drawText (juce::String::fromUTF8 ("\xc3\x97") + juce::String (cell.cycleCount),
                             r.reduced (2), juce::Justification::bottomRight);
             }
         }
         else
         {
-            juce::Path path;
-            path.addRoundedRectangle (r.toFloat(), 3.0f);
-            juce::PathStrokeType stroke (1.0f);
-            float dashes[] = { 3.0f, 3.0f };
-            juce::Path dashed;
-            stroke.createDashedStroke (dashed, path, dashes, 2);
-            g.setColour (inactive ? emptyOutline.withAlpha (0.35f) : emptyOutline);
-            g.fillPath (dashed);
+            drawEmptyCellOutline (g, r.toFloat(),
+                                  inactive ? emptyOutline.withAlpha (0.35f) : emptyOutline.get());
             if (! inactive)
             {
                 g.setColour (labelMuted);
-                g.setFont (juce::FontOptions (14.0f));
+                g.setFont (ui::uiFont (14.0f));
                 g.drawText (juce::String::charToString ((juce_wchar) 0xB7),
                             r, juce::Justification::centred);
             }
@@ -196,35 +238,35 @@ void SongComponent::paint (juce::Graphics& g)
 
         if (inactive)
         {
-            g.setColour (juce::Colour (0xFF0A0A0A).withAlpha (0.55f));
-            g.fillRoundedRectangle (r.toFloat(), 3.0f);
+            g.setColour (ui::theme().cellFade);
+            g.fillRoundedRectangle (r.toFloat(), ui::theme().cellRadius);
         }
 
         // Trig-condition glyph — small dot in the top-right, same blue the
         // Block strip uses, so conditional Song cells are visible at a glance.
         if (cell.trig.type != gridtheory::TrigConditionType::None)
         {
-            g.setColour (inactive ? trigColour.withAlpha (0.4f) : trigColour);
+            g.setColour (inactive ? trigColour.withAlpha (0.4f) : trigColour.get());
             g.fillEllipse ((float) r.getRight() - 8.0f, (float) r.getY() + 3.0f, 5.0f, 5.0f);
         }
 
         if (cellGlobalIdx == playheadCell)
         {
             g.setColour (playheadOutln);
-            g.drawRoundedRectangle (r.toFloat().expanded (1.0f, 1.0f), 4.0f, 1.5f);
+            g.drawRoundedRectangle (r.toFloat().expanded (1.0f, 1.0f), ui::theme().cellRadius + 1.0f, 1.5f);
         }
 
         // Loop region markers: Song has loopStart/loopEnd; draw a brighter
         // underline on cells inside the loop so the user can see the region.
         if (cellGlobalIdx >= song.loopStart && cellGlobalIdx <= song.loopEnd && ! inactive)
         {
-            g.setColour (juce::Colour (0xFFFF5A3C));
+            g.setColour (ui::theme().accent);
             g.drawLine ((float) r.getX(), (float) (r.getBottom() + 2),
                         (float) r.getRight(), (float) (r.getBottom() + 2), 1.5f);
         }
 
-        g.setColour (inactive ? labelMuted.withAlpha (0.4f) : labelMuted);
-        g.setFont (juce::FontOptions (10.0f));
+        g.setColour (inactive ? labelMuted.withAlpha (0.4f) : labelMuted.get());
+        g.setFont (ui::font (ui::Role::Mono, 10.0f));
         g.drawText (juce::String (cellGlobalIdx + 1),
                     r.getX(), r.getBottom() + 4, r.getWidth(), 12,
                     juce::Justification::centred);

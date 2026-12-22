@@ -1,6 +1,7 @@
 // BlockComponent.cpp
 
 #include "BlockComponent.h"
+#include "Theme.h"
 #include "ContextMenus.h"
 
 using namespace gridtheory;
@@ -15,17 +16,53 @@ namespace
     constexpr int kConfigChipH  = 16;
     constexpr int kConfigChipGap = 4;
 
-    const juce::Colour bgColour      { 0xFF111111 };
-    const juce::Colour stampFill     { 0xFFFF5A3C };
-    const juce::Colour stampText     { 0xFF1A1A1A };
-    const juce::Colour emptyOutline  { 0xFF3E3E3E };   // was 0xFF2A2A2A — brighter so steps are clearly separated
-    const juce::Colour playheadOutln { 0xFFF5CB3A };
-    const juce::Colour labelColour   { 0xFF888888 };
-    const juce::Colour labelMuted    { 0xFF777777 };   // was 0xFF555555 — step numbers need to be legible
-    const juce::Colour trigColour    { 0xFF85B7EB };
-    const juce::Colour chipOutline   { 0xFF4A4A4A };
-    const juce::Colour chipFill      { 0xFF242424 };
-    const juce::Colour chipLabel     { 0xFFBBBBBB };
+    namespace ui = gridtheory::ui;
+    const ui::ThemeColour bgColour      { &ui::Theme::arrangeBg };
+    const ui::ThemeColour stampFill     { &ui::Theme::blockStamp };
+    const ui::ThemeColour stampText     { &ui::Theme::blockStampText };
+    const ui::ThemeColour emptyOutline  { &ui::Theme::cellEmpty };
+    const ui::ThemeColour playheadOutln { &ui::Theme::cellPlayhead };
+    const ui::ThemeColour labelColour   { &ui::Theme::textMuted };
+    const ui::ThemeColour labelMuted    { &ui::Theme::cellNumber };   // step numbers need to be legible
+    const ui::ThemeColour trigColour    { &ui::Theme::trigText };
+    const ui::ThemeColour chipOutline   { &ui::Theme::chipOutline };
+    const ui::ThemeColour chipFill      { &ui::Theme::chipFill };
+    const ui::ThemeColour chipLabel     { &ui::Theme::chipLabel };
+
+    // Draws an arrangement cell outline: dashed (Classic, Phosphor) or a
+    // plain hairline (the other themes).
+    void drawEmptyCellOutline (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c)
+    {
+        const auto& T = gridtheory::ui::theme();
+        juce::Path path;
+        path.addRoundedRectangle (r, T.cellRadius);
+        g.setColour (c);
+        if (T.dashedEmptyCells)
+        {
+            juce::PathStrokeType stroke (1.0f);
+            float dashes[] = { 3.0f, 3.0f };
+            juce::Path dashed;
+            stroke.createDashedStroke (dashed, path, dashes, 2);
+            g.fillPath (dashed);
+        }
+        else
+        {
+            g.strokePath (path, juce::PathStrokeType (1.0f));
+        }
+    }
+
+    // A stamped cell: filled, or (stampsOutlined) a 1.5px outline in the
+    // stamp colour with the label drawn in that colour too.
+    void drawStampCell (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill)
+    {
+        const auto& T = gridtheory::ui::theme();
+        g.setColour (fill);
+        if (T.stampsOutlined)
+            g.drawRoundedRectangle (r.reduced (0.75f), T.cellRadius, 1.5f);
+        else
+            g.fillRoundedRectangle (r, T.cellRadius);
+    }
+
 
     juce::String rateDivisionLabel (int d)
     {
@@ -164,22 +201,29 @@ void BlockComponent::paint (juce::Graphics& g)
     g.fillAll (bgColour);
 
     g.setColour (labelColour);
-    g.setFont (juce::FontOptions (11.0f));
+    g.setFont (ui::font (ui::Role::Caption, 11.0f));
     {
         const auto& blk = project.blocks[currentBlockIndex];
         juce::String hdr = "Block " + juce::String (currentBlockIndex + 1);
         if (blk.name.isNotEmpty()) hdr += ": " + blk.name;
-        g.drawText (hdr, 8, 2, kLabelWidth + 120, 16, juce::Justification::centredLeft);
+        if (ui::theme().oneBit)
+        {
+            ui::drawTitleBar (g, { 0, 0, getWidth(), 19 }, hdr, pageTabBounds (0).getX() - 6);
+            g.setColour (ui::theme().text);
+            g.drawRect (getLocalBounds(), 2);
+        }
+        else
+            g.drawText (hdr, 8, 2, kLabelWidth + 120, 16, juce::Justification::centredLeft);
 
         if (frozen)
         {
             // Ice-blue FROZEN badge next to the header — freeze used to be
             // invisible (the playhead just stopped), which read as broken.
             auto badge = juce::Rectangle<int> (kLabelWidth + 132, 2, 62, 16);
-            g.setColour (juce::Colour (0xFF23404F));
-            g.fillRoundedRectangle (badge.toFloat(), 3.0f);
-            g.setColour (juce::Colour (0xFF7FD4FF));
-            g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+            g.setColour (ui::theme().badgeBg);
+            g.fillRoundedRectangle (badge.toFloat(), ui::theme().cellRadius);
+            g.setColour (ui::theme().badgeText);
+            g.setFont (ui::font (ui::Role::Caption, 10.0f, true));
             g.drawText ("FROZEN", badge, juce::Justification::centred);
         }
     }
@@ -189,16 +233,24 @@ void BlockComponent::paint (juce::Graphics& g)
     auto drawChip = [&] (juce::Rectangle<int> r, juce::String label, juce::String value)
     {
         g.setColour (chipFill);
-        g.fillRoundedRectangle (r.toFloat(), 3.0f);
+        g.fillRoundedRectangle (r.toFloat(), ui::theme().cellRadius);
         g.setColour (chipOutline);
-        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 3.0f, 1.0f);
+        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), ui::theme().cellRadius, 1.0f);
 
         auto inner = r.reduced (5, 0);
+        const auto& labelFont = ui::font (ui::Role::Caption, 9.0f);
+        const auto& valueFont = ui::font (ui::Role::Mono, 10.0f);
+        // Wide (pixel) faces can't fit "rate" beside "1 bar": fall back to
+        // the label's initial rather than letting the two overprint.
+        const float need = juce::GlyphArrangement::getStringWidth (labelFont, label)
+                         + juce::GlyphArrangement::getStringWidth (valueFont, value) + 4.0f;
+        if (need > (float) inner.getWidth())
+            label = label.substring (0, 1);
         g.setColour (labelMuted);
-        g.setFont (juce::FontOptions (9.0f));
+        g.setFont (labelFont);
         g.drawText (label, inner, juce::Justification::centredLeft);
         g.setColour (chipLabel);
-        g.setFont (juce::FontOptions (10.0f));
+        g.setFont (valueFont);
         g.drawText (value, inner, juce::Justification::centredRight);
     };
     drawChip (lengthChipBounds(), "acts #", juce::String (blockForChips.length));
@@ -214,27 +266,34 @@ void BlockComponent::paint (juce::Graphics& g)
             auto r = pageTabBounds (p);
             bool isCurrent = (p == currentPage);
             bool isUsable  = (p < activeTabs);
+            const auto& T = ui::theme();
+            const bool classic = ui::themeIndex() == 0;
             if (isCurrent)
             {
-                g.setColour (stampFill);
-                g.fillRoundedRectangle (r.toFloat(), 3.0f);
-                g.setColour (stampText);
+                g.setColour (classic ? stampFill.get() : T.controlOn);
+                g.fillRoundedRectangle (r.toFloat(), T.cellRadius);
+                g.setColour (classic ? stampText.get() : T.controlOnText);
             }
             else if (isUsable)
             {
                 g.setColour (emptyOutline);
-                g.drawRoundedRectangle (r.toFloat(), 3.0f, 1.0f);
+                g.drawRoundedRectangle (r.toFloat(), T.cellRadius, 1.0f);
                 g.setColour (labelMuted);
+            }
+            else if (T.oneBit)
+            {
+                // Inert tab in 1-bit: no frame, dim text (no alpha greys).
+                g.setColour (T.textDim);
             }
             else
             {
                 // Inert tab — dimmer outline, dimmer text.
                 g.setColour (emptyOutline.withAlpha (0.25f));
-                g.drawRoundedRectangle (r.toFloat(), 3.0f, 1.0f);
+                g.drawRoundedRectangle (r.toFloat(), T.cellRadius, 1.0f);
                 g.setColour (labelMuted.withAlpha (0.35f));
             }
             char c = (char) ('A' + p);
-            g.setFont (juce::FontOptions (10.0f));
+            g.setFont (ui::font (ui::Role::Mono, 10.0f));
             g.drawText (juce::String::charToString ((juce_wchar) c),
                         r, juce::Justification::centred);
         }
@@ -255,15 +314,32 @@ void BlockComponent::paint (juce::Graphics& g)
         bool inactive = (cellGlobalIdx >= block.length);
         float inactiveAlpha = 0.28f;   // how much of the normal colour to render when disabled
 
-        if (cell.actIndex >= 0)
+        if (inactive && ui::theme().oneBit)
         {
-            auto fill = inactive ? stampFill.withAlpha (inactiveAlpha) : stampFill;
-            g.setColour (fill);
-            g.fillRoundedRectangle (r.toFloat(), 3.0f);
-            g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText);
+            // 1-bit: an inactive cell is a dim frame with its content drawn
+            // as an outline in the dim role. No fades, no greys.
+            const auto& T = ui::theme();
+            g.setColour (T.cellEmpty);
+            g.drawRect (r, 1);
+            g.setColour (T.textDim);
+            if (cell.actIndex >= 0)
+            {
+                g.setFont (ui::uiFont (22.0f, true));
+                g.drawText (juce::String::charToString ((juce_wchar) ('A' + juce::jlimit (0, 15, cell.actIndex))),
+                            r, juce::Justification::centred);
+            }
+            else if (cell.actIndex == gridtheory::kBlockCellBlank)
+                g.drawLine ((float) r.getX() + 6, (float) r.getBottom() - 6,
+                            (float) r.getRight() - 6, (float) r.getY() + 6, 1.4f);
+        }
+        else if (cell.actIndex >= 0)
+        {
+            auto fill = inactive ? stampFill.withAlpha (inactiveAlpha) : stampFill.get();
+            drawStampCell (g, r.toFloat(), fill);
+            g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText.get());
             // Big, bold letter — was 14pt regular; now 22pt bold so the Act
             // identity jumps out at a glance.
-            g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
+            g.setFont (ui::uiFont (22.0f, true));
             char c = (char) ('A' + juce::jlimit (0, 15, cell.actIndex));
             g.drawText (juce::String::charToString ((juce_wchar) c),
                         r, juce::Justification::centred);
@@ -272,32 +348,27 @@ void BlockComponent::paint (juce::Graphics& g)
         {
             // BLANK / silence — solid dark cell with a diagonal slash. Clearly
             // different from the dashed "empty (carry forward)" state.
-            g.setColour (juce::Colour (0xFF181818).withAlpha (inactive ? inactiveAlpha : 1.0f));
-            g.fillRoundedRectangle (r.toFloat(), 3.0f);
-            g.setColour (juce::Colour (0xFF3A3A3A));
-            g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 3.0f, 1.0f);
+            const auto& T = ui::theme();
+            g.setColour (T.blankCell.withAlpha (inactive ? inactiveAlpha : 1.0f));
+            g.fillRoundedRectangle (r.toFloat(), T.cellRadius);
+            g.setColour (T.blankOutline);
+            g.drawRoundedRectangle (r.toFloat().reduced (0.5f), T.cellRadius, 1.0f);
             // Slash
-            g.setColour (juce::Colour (0xFF555555).withAlpha (inactive ? 0.5f : 0.9f));
+            g.setColour (T.blankGlyph.withAlpha (inactive ? 0.5f : 0.9f));
             g.drawLine ((float) r.getX() + 6, (float) r.getBottom() - 6,
                         (float) r.getRight() - 6, (float) r.getY() + 6, 1.4f);
         }
         else
         {
             // Empty — carry forward previous Act. Dashed outline + dot.
-            juce::Path path;
-            path.addRoundedRectangle (r.toFloat(), 3.0f);
-            juce::PathStrokeType stroke (1.0f);
-            float dashes[] = { 3.0f, 3.0f };
-            juce::Path dashed;
-            stroke.createDashedStroke (dashed, path, dashes, 2);
-            g.setColour (inactive ? emptyOutline.withAlpha (0.35f) : emptyOutline);
-            g.fillPath (dashed);
+            drawEmptyCellOutline (g, r.toFloat(),
+                                  inactive ? emptyOutline.withAlpha (0.35f) : emptyOutline.get());
 
             // Dot marker — much dimmer (or absent) for out-of-range cells
             if (! inactive)
             {
                 g.setColour (labelMuted);
-                g.setFont (juce::FontOptions (14.0f));
+                g.setFont (ui::uiFont (14.0f));
                 g.drawText (juce::String::charToString ((juce_wchar) 0xB7),
                             r, juce::Justification::centred);
             }
@@ -305,17 +376,17 @@ void BlockComponent::paint (juce::Graphics& g)
 
         // Inactive cells also get a faint diagonal-hatch overlay so they're
         // unmistakably "off" regardless of their contents.
-        if (inactive)
+        if (inactive && ! ui::theme().oneBit)
         {
-            g.setColour (juce::Colour (0xFF0A0A0A).withAlpha (0.55f));
-            g.fillRoundedRectangle (r.toFloat(), 3.0f);
+            g.setColour (ui::theme().cellFade);
+            g.fillRoundedRectangle (r.toFloat(), ui::theme().cellRadius);
         }
 
         // Global playhead highlight (only visible on current page)
         if (cellGlobalIdx == playheadCell)
         {
             g.setColour (playheadOutln);
-            g.drawRoundedRectangle (r.toFloat().expanded (1.0f, 1.0f), 4.0f, 1.5f);
+            g.drawRoundedRectangle (r.toFloat().expanded (1.0f, 1.0f), ui::theme().cellRadius + 1.0f, 1.5f);
         }
 
         // Trig condition glyph
@@ -323,17 +394,19 @@ void BlockComponent::paint (juce::Graphics& g)
         {
             const juce::String label = gridtheory::trigConditionLabel (cell.trig, true);
             g.setColour (trigColour);
-            g.setFont (juce::FontOptions (9.0f));
+            g.setFont (ui::font (ui::Role::Mono, 9.0f));
             g.drawText (label, r.withTrimmedTop (r.getHeight() - 14),
                         juce::Justification::centredBottom);
         }
 
         // Step number under cell
         bool hl = (cellGlobalIdx == playheadCell);
-        juce::Colour numColour = hl ? playheadOutln
-                                    : (inactive ? labelMuted.withAlpha (0.4f) : labelMuted);
+        juce::Colour numColour = hl ? playheadOutln.get()
+                                    : (inactive ? (ui::theme().oneBit ? ui::theme().textDim
+                                                                      : labelMuted.withAlpha (0.4f))
+                                                : labelMuted.get());
         g.setColour (numColour);
-        g.setFont (juce::FontOptions (10.0f));
+        g.setFont (ui::font (ui::Role::Mono, 10.0f));
         g.drawText (juce::String (cellGlobalIdx + 1),
                     r.getX(), r.getBottom() + 2, r.getWidth(), 14,
                     juce::Justification::centred);

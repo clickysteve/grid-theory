@@ -1,0 +1,462 @@
+// Theme.cpp — theme definitions, typeface loading, font cache.
+
+#include "Theme.h"
+#include <BinaryData.h>
+#include <map>
+#include <cmath>
+
+namespace gridtheory::ui
+{
+
+namespace
+{
+    using C = juce::Colour;
+
+    // ------------------------------------------------------------------
+    // Classic: the pre-theme look. Every default in Theme.h IS Classic, so
+    // this is just a default-constructed struct.
+    // ------------------------------------------------------------------
+    Theme makeClassic()
+    {
+        Theme t;
+        t.name = "Classic";
+        return t;
+    }
+
+    // ------------------------------------------------------------------
+    // Slop Factory themes: the 1-bit Atari ST / GEM look shared with The
+    // Breakery, ANVIL and DOWNBEAT. A palette is the six shared colour roles
+    // of slopfactory-core's palette module (src/palette/model.ts):
+    //   desktop   behind the windows
+    //   paper     window and panel background
+    //   ink       frames, text, notes, stamps, inverted controls
+    //   dim       guide lines, tiny labels, empty cells
+    //   activity  playheads and now-playing marks
+    //   selection selected items (current Act, menu highlight, marquee)
+    // Values are copied from core's presets.ts (SHARED_PRESETS, same order).
+    // ------------------------------------------------------------------
+    struct SlopPalette
+    {
+        const char* name;
+        juce::uint32 desktop, paper, ink, dim, activity, selection;
+    };
+
+    Theme makeSlop (const SlopPalette& p)
+    {
+        Theme t;
+        t.name = p.name;
+        const C desk { p.desktop }, paper { p.paper }, ink { p.ink }, dim { p.dim },
+                act { p.activity }, sel { p.selection };
+
+        t.oneBit = true; t.desktop = desk;
+        t.windowBg = paper; t.railBg = paper; t.toolbarBg = paper; t.inset = paper;
+        t.arrangeBg = paper; t.panelBg = paper; t.cardBg = paper;
+        t.divider = ink; t.dividerSoft = dim; t.overlay = desk.withAlpha (0.6f);
+
+        t.control = paper; t.controlBorder = ink; t.controlText = ink;
+        t.controlOn = ink; t.controlOnText = paper; t.controlDisabled = paper;
+        t.glyph = ink;
+        t.menuBg = paper; t.menuText = ink; t.menuOutline = ink;
+        t.sliderTrack = ink; t.sliderBg = paper;
+
+        t.text = ink; t.textStrong = ink; t.textMuted = dim;
+        t.textDim = dim; t.caption = dim; t.textFaint = dim;
+
+        t.accent = sel; t.onAccent = paper;
+        t.ledOff = paper; t.ledTransport = act; t.ledMidi = act;
+
+        t.gridBg = paper; t.gridAlt = paper; t.gridLine = dim;
+        t.beatLine = ink; t.octaveLine = ink;
+        t.rowLabel = dim; t.rowLabelStrong = ink; t.laneName = ink;
+        t.shade = dim;
+        t.playheadFill = act; t.playheadGlow = act; t.playheadCore = act; t.lanePlayhead = act;
+
+        t.noteMono = ink; t.notePoly = ink; t.noteArp = ink; t.noteChord = ink;
+        t.noteTail = paper; t.noteInk = paper;
+        t.ratchet = ink; t.plock = ink; t.plockRing = paper; t.selection = sel;
+        t.tagBg = ink; t.tagText = paper; t.customHueShift = false;
+        t.lanes.fill (p.ink);
+
+        t.condRatio = ink; t.condPercent = ink; t.condPrev = ink; t.condNotPrev = ink;
+        t.condOnce = ink; t.condFirst = ink; t.condFill = ink; t.condNotFill = ink;
+        t.condText = ink; t.condOutlined = true;
+        t.condRecurrence = ink; t.chanceLock = sel; t.trigMark = ink;
+
+        t.blockStamp = ink; t.blockStampText = paper;
+        t.songStamp  = ink; t.songStampText  = paper;
+        t.cellEmpty = dim; t.cellNumber = dim; t.cellPlayhead = act; t.trigText = ink;
+        t.cellFade = paper.withAlpha (0.75f);
+        t.blankCell = paper; t.blankOutline = ink; t.blankGlyph = ink;
+        t.chipFill = paper; t.chipOutline = ink; t.chipLabel = ink;
+        t.badgeBg = ink; t.badgeText = paper;
+        t.actsBg = paper; t.actInUseFill = paper; t.actInUseLine = ink; t.actInUseText = ink;
+        t.actCurrent = sel; t.actCurrentText = paper;
+        t.arpBarBg = paper; t.chordBarBg = paper;
+        t.arpAccent = ink; t.chordAccent = ink; t.bannerText = ink;
+        t.variationLine = ink; t.variationText = ink;
+
+        t.controlRadius = 0.0f; t.cellRadius = 0.0f; t.noteRadius = 0.0f; t.panelRadius = 0.0f;
+        t.noteStyle = NoteStyle::Block; t.buttonStyle = ButtonStyle::Outline;
+        t.dashedEmptyCells = false;
+
+        t.uiFace = Face::Tiny5; t.uiBoldFace = Face::Tiny5Bold;
+        t.monoFace = Face::Silkscreen; t.captionFace = Face::Silkscreen;
+        t.displayFace = Face::SilkscreenBold; t.displaySize = 20.0f;
+        t.displayUpper = false; t.displayColour = ink; t.displayMark = false;
+        return t;
+    }
+
+    constexpr SlopPalette kSlopPalettes[] = {
+        //  name            desktop     paper       ink         dim         activity    selection
+        { "Atari",        0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000 },
+        { "Dark",         0xFF000000, 0xFF17191C, 0xFFD9D4C7, 0xFF8A857A, 0xFFE3B65C, 0xFF7FA7D1 },
+        { "Amber",        0xFF0A0500, 0xFF170C00, 0xFFFFB000, 0xFFA86A00, 0xFFFFD884, 0xFFFFB000 },
+        { "Green Screen", 0xFF000600, 0xFF031203, 0xFF41FF41, 0xFF1F8F2A, 0xFFC2FFC2, 0xFF41FF41 },
+        { "C64",          0xFF7869C4, 0xFF352879, 0xFFB0A8F5, 0xFF7869C4, 0xFFEEEE77, 0xFFB0A8F5 },
+        { "Phosphor",     0xFF0C100D, 0xFF1B221D, 0xFF9FB8A4, 0xFF5F7465, 0xFFDBE8C4, 0xFF9FB8A4 },
+        { "Pink Noise",   0xFF0B0609, 0xFF170C12, 0xFFFF8CC6, 0xFF9B4F74, 0xFFFFD1E6, 0xFFFF3D9A },
+        { "Rave",         0xFF05010A, 0xFF0D0716, 0xFF3FF3FF, 0xFF7A3F9E, 0xFFFF2BD6, 0xFFFF2BD6 },
+        { "Paper",        0xFF8C8170, 0xFFF4ECD8, 0xFF2B2622, 0xFF8F846F, 0xFFB8431F, 0xFF2B2622 },
+    };
+
+    // Grid Theory's own palette and the DEFAULT theme: white pads on
+    // near-black, a green playhead, red selection. Built for contrast and
+    // to read like a lit pad controller. Not a slopfactory-core preset.
+    constexpr SlopPalette kStagePalette =
+        { "Stage",        0xFF000000, 0xFF111111, 0xFFF2F2F2, 0xFF5A5A5A, 0xFF00E05A, 0xFFFF3B5C };
+    constexpr size_t kNumSlop   = std::size (kSlopPalettes);
+    // Index order (menu order is separate, see SettingsPanel): Classic,
+    // the Slop palettes, Stage, Custom. The choice is saved by NAME, so the
+    // order can change freely.
+    constexpr size_t kNumThemes = 1 + kNumSlop + 2;
+    constexpr size_t kStage     = kNumThemes - 2;
+    constexpr size_t kCustom    = kNumThemes - 1;
+
+    juce::File customPaletteFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("AMFAS").getChildFile ("Grid Theory").getChildFile ("ui-custom-palette.txt");
+    }
+
+    // Six "role #rrggbb" lines; missing or bad lines keep the Atari default.
+    SlopPalette& customPalette()
+    {
+        static SlopPalette p = []
+        {
+            SlopPalette c = kStagePalette;
+            c.name = "Custom";
+            const auto f = customPaletteFile();
+            if (f.existsAsFile())
+            {
+                juce::StringArray lines;
+                lines.addLines (f.loadFileAsString());
+                juce::uint32* slots[] = { &c.desktop, &c.paper, &c.ink, &c.dim, &c.activity, &c.selection };
+                for (int i = 0; i < juce::jmin (kNumPaletteRoles, lines.size()); ++i)
+                {
+                    const auto hex = lines[i].fromLastOccurrenceOf ("#", false, false).trim();
+                    if (hex.length() == 6 && hex.containsOnly ("0123456789abcdefABCDEF"))
+                        *slots[i] = 0xFF000000u | (juce::uint32) hex.getHexValue32();
+                }
+            }
+            return c;
+        }();
+        return p;
+    }
+
+    std::array<Theme, kNumThemes>& allThemes()
+    {
+        static std::array<Theme, kNumThemes> themes = []
+        {
+            std::array<Theme, kNumThemes> a;
+            a[0] = makeClassic();
+            for (size_t i = 0; i < kNumSlop; ++i)
+                a[i + 1] = makeSlop (kSlopPalettes[i]);
+            a[kStage]  = makeSlop (kStagePalette);
+            a[kCustom] = makeSlop (customPalette());
+            return a;
+        }();
+        return themes;
+    }
+
+    juce::uint32& roleSlot (SlopPalette& p, PaletteRole r)
+    {
+        switch (r)
+        {
+            case PaletteRole::Desktop:   return p.desktop;
+            case PaletteRole::Paper:     return p.paper;
+            case PaletteRole::Ink:       return p.ink;
+            case PaletteRole::Dim:       return p.dim;
+            case PaletteRole::Activity:  return p.activity;
+            case PaletteRole::Selection: break;
+        }
+        return p.selection;
+    }
+
+    void saveCustomPalette()
+    {
+        auto& p = customPalette();
+        juce::String text;
+        for (int i = 0; i < kNumPaletteRoles; ++i)
+        {
+            const auto r = (PaletteRole) i;
+            text << paletteRoleName (r) << " #"
+                 << juce::String::toHexString ((int) (roleSlot (p, r) & 0xFFFFFFu)).paddedLeft ('0', 6)
+                 << "\n";
+        }
+        const auto f = customPaletteFile();
+        f.getParentDirectory().createDirectory();
+        f.replaceWithText (text);
+    }
+
+    int  currentIndex = (int) kStage;   // Stage is the default look
+    bool themeChosen  = false;
+
+    juce::File themeSettingsFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("AMFAS").getChildFile ("Grid Theory").getChildFile ("ui-theme.txt");
+    }
+
+    // ---- typefaces ---------------------------------------------------
+    juce::Typeface::Ptr loadFace (Face f)
+    {
+        auto make = [] (const char* data, int size)
+        {
+            return juce::Typeface::createSystemTypefaceFor (data, (size_t) size);
+        };
+        switch (f)
+        {
+            case Face::Tiny5:                 return make (BinaryData::Tiny5Regular_ttf,                BinaryData::Tiny5Regular_ttfSize);
+            case Face::Tiny5Bold:             return make (BinaryData::Tiny5Bold_ttf,                   BinaryData::Tiny5Bold_ttfSize);
+            case Face::Silkscreen:            return make (BinaryData::SilkscreenRegular_ttf,           BinaryData::SilkscreenRegular_ttfSize);
+            case Face::SilkscreenBold:        return make (BinaryData::SilkscreenBold_ttf,              BinaryData::SilkscreenBold_ttfSize);
+            case Face::System:
+            case Face::Impact:                break;
+        }
+        return {};
+    }
+
+    juce::Typeface::Ptr face (Face f)
+    {
+        static std::map<int, juce::Typeface::Ptr> loaded;
+        auto it = loaded.find ((int) f);
+        if (it != loaded.end()) return it->second;
+        auto tf = loadFace (f);
+        loaded[(int) f] = tf;
+        return tf;
+    }
+
+    std::map<int, juce::Font>& fontCache()
+    {
+        static std::map<int, juce::Font> cache;
+        return cache;
+    }
+}
+
+int         numThemes()            { return (int) allThemes().size(); }
+const char* themeName (int index)  { return allThemes()[(size_t) juce::jlimit (0, numThemes() - 1, index)].name; }
+const Theme& theme()               { return allThemes()[(size_t) currentIndex]; }
+int         themeIndex()           { return currentIndex; }
+
+const char* paletteRoleName (PaletteRole r)
+{
+    switch (r)
+    {
+        case PaletteRole::Desktop:   return "desktop";
+        case PaletteRole::Paper:     return "paper";
+        case PaletteRole::Ink:       return "ink";
+        case PaletteRole::Dim:       return "dim";
+        case PaletteRole::Activity:  return "activity";
+        case PaletteRole::Selection: break;
+    }
+    return "selection";
+}
+
+int customThemeIndex() { return (int) kCustom; }
+int stageThemeIndex()  { return (int) kStage; }
+
+juce::Colour paletteColour (int themeIndex, PaletteRole r)
+{
+    if (themeIndex == (int) kCustom)
+        return juce::Colour (roleSlot (customPalette(), r));
+    auto p = (themeIndex == (int) kStage || themeIndex <= 0)
+                 ? kStagePalette                                        // Classic -> Stage
+                 : kSlopPalettes[(size_t) juce::jlimit (1, (int) kNumSlop, themeIndex) - 1];
+    return juce::Colour (roleSlot (p, r));
+}
+
+void setCustomColour (PaletteRole r, juce::Colour c)
+{
+    roleSlot (customPalette(), r) = c.withAlpha (1.0f).getARGB();
+    allThemes()[kCustom] = makeSlop (customPalette());
+    saveCustomPalette();
+}
+
+void copyPaletteToCustom (int fromThemeIndex)
+{
+    for (int i = 0; i < kNumPaletteRoles; ++i)
+        roleSlot (customPalette(), (PaletteRole) i) = paletteColour (fromThemeIndex, (PaletteRole) i).getARGB();
+    allThemes()[kCustom] = makeSlop (customPalette());
+    saveCustomPalette();
+}
+
+float contrastRatio (juce::Colour a, juce::Colour b)
+{
+    auto lum = [] (juce::Colour c)
+    {
+        auto ch = [] (juce::uint8 v)
+        {
+            const float x = (float) v / 255.0f;
+            return x <= 0.03928f ? x / 12.92f : std::pow ((x + 0.055f) / 1.055f, 2.4f);
+        };
+        return 0.2126f * ch (c.getRed()) + 0.7152f * ch (c.getGreen()) + 0.0722f * ch (c.getBlue());
+    };
+    const float la = lum (a), lb = lum (b);
+    return (juce::jmax (la, lb) + 0.05f) / (juce::jmin (la, lb) + 0.05f);
+}
+
+void loadSavedThemeOnce()
+{
+    if (themeChosen) return;
+    themeChosen = true;
+    const auto f = themeSettingsFile();
+    if (! f.existsAsFile()) return;
+    const auto name = f.loadFileAsString().trim();
+    for (int i = 0; i < numThemes(); ++i)
+        if (name == themeName (i)) { setTheme (i); return; }
+}
+
+void saveThemeChoice (int index)
+{
+    const auto f = themeSettingsFile();
+    f.getParentDirectory().createDirectory();
+    f.replaceWithText (themeName (index));
+}
+
+void setTheme (int index)
+{
+    themeChosen = true;
+    index = juce::jlimit (0, numThemes() - 1, index);
+    if (index == currentIndex && ! fontCache().empty()) return;
+    currentIndex = index;
+    fontCache().clear();
+    // Fonts built from FontOptions(size) resolve their typeface through the
+    // default LookAndFeel and cache it; drop that so they pick up the new face.
+    juce::Typeface::clearTypefaceCache();
+}
+
+juce::Typeface::Ptr typefaceForDefaultSans (bool bold)
+{
+    const auto& t = theme();
+    return face (bold ? t.uiBoldFace : t.uiFace);
+}
+
+const juce::Font& font (Role role, float size, bool bold)
+{
+    const int key = (int) role * 1000000 + (bold ? 100000 : 0) + juce::roundToInt (size * 10.0f);
+    auto& cache = fontCache();
+    if (auto it = cache.find (key); it != cache.end())
+        return it->second;
+
+    const auto& t = theme();
+    Face f = Face::System;
+    float kerning = 0.0f;
+    switch (role)
+    {
+        case Role::Ui:      f = bold ? t.uiBoldFace : t.uiFace; break;
+        case Role::Mono:    f = t.monoFace; break;
+        case Role::Caption: f = t.captionFace; kerning = t.captionKerning; break;
+        case Role::Display: f = t.displayFace; kerning = t.displayKerning; break;
+    }
+
+    // Pixel faces: bold picks the bold cut, and the size snaps so one font
+    // pixel is a whole number of device pixels at 2x (em in steps of 4;
+    // both faces are drawn on an 8-per-em grid).
+    if (bold && f == Face::Silkscreen) f = Face::SilkscreenBold;
+    if (bold && f == Face::Tiny5)      f = Face::Tiny5Bold;
+    if (f == Face::Tiny5 || f == Face::Tiny5Bold || f == Face::Silkscreen || f == Face::SilkscreenBold)
+    {
+        const float ratio = (f == Face::Tiny5 || f == Face::Tiny5Bold) ? 1.125f : 1.28f;
+        const float em = juce::jmax (8.0f, 4.0f * (float) juce::roundToInt (size / ratio / 4.0f));
+        size = em * ratio;
+    }
+
+    juce::FontOptions opts;
+    if (f == Face::Impact)
+        opts = juce::FontOptions ("Impact", size, juce::Font::plain);
+    else if (auto tf = face (f))
+        opts = juce::FontOptions (tf).withHeight (size);
+    else
+        opts = juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain);
+    if (kerning != 0.0f)
+        opts = opts.withKerningFactor (kerning);
+
+    return cache.emplace (key, juce::Font (opts)).first->second;
+}
+
+juce::Colour laneColour (juce::uint32 storedArgb, int laneIndex)
+{
+    // Factory defaults, in ensureDrumLanes() order. A stored colour equal to
+    // one of these was never customised, so it follows the theme.
+    static constexpr juce::uint32 factory[] = { 0xFFE53935, 0xFF43A047, 0xFFFB8C00, 0xFFFDD835,
+                                                0xFF1E3A8A, 0xFF8E24AA, 0xFFE91E63, 0xFFFFFFFF,
+                                                0xFF00BCD4, 0xFF9E9E9E };
+    const auto& t = theme();
+    if (storedArgb == 0)
+        return juce::Colour (t.lanes[(size_t) (((laneIndex % 10) + 10) % 10)]);
+    for (size_t i = 0; i < std::size (factory); ++i)
+        if (factory[i] == storedArgb)
+            return juce::Colour (t.lanes[i]);
+    return juce::Colour (storedArgb);
+}
+
+} // namespace gridtheory::ui
+
+namespace gridtheory::ui
+{
+
+int drawTitleBar (juce::Graphics& g, juce::Rectangle<int> bar, const juce::String& title,
+                  int fillRight)
+{
+    const auto& T = theme();
+    const juce::Colour ink = T.text, paper = T.arrangeBg;
+
+    g.setColour (paper);
+    g.fillRect (bar);
+
+    const auto& f = font (Role::Ui, 14.0f, true);
+    const int textW = juce::roundToInt (juce::GlyphArrangement::getStringWidth (f, title));
+    const int tabR  = bar.getX() + 6 + textW + 4;
+    constexpr int slantW = 12;
+
+    // Stripe fill behind the tab (GEM's active-window title): every other
+    // row, from the slant to fillRight.
+    const int stripeL = tabR + slantW / 2;
+    if (fillRight > stripeL)
+    {
+        g.setColour (ink);
+        for (int y = bar.getY() + 3; y < bar.getBottom() - 2; y += 2)
+            g.fillRect (stripeL, y, fillRight - stripeL, 1);
+    }
+
+    // The tab: paper under the title, slanted right edge.
+    juce::Path tab;
+    tab.startNewSubPath ((float) bar.getX(), (float) bar.getY());
+    tab.lineTo ((float) tabR, (float) bar.getY());
+    tab.lineTo ((float) (tabR + slantW), (float) bar.getBottom());
+    tab.lineTo ((float) bar.getX(), (float) bar.getBottom());
+    tab.closeSubPath();
+    g.setColour (paper);
+    g.fillPath (tab);
+    g.setColour (ink);
+    g.drawLine ((float) tabR, (float) bar.getY(), (float) (tabR + slantW), (float) bar.getBottom(), 1.0f);
+
+    g.setFont (f);
+    g.drawText (title, bar.getX() + 6, bar.getY(), textW + 4, bar.getHeight(),
+                juce::Justification::centredLeft, false);
+
+    g.fillRect (bar.getX(), bar.getBottom() - 1, bar.getWidth(), 1);
+    return tabR + slantW;
+}
+
+} // namespace gridtheory::ui

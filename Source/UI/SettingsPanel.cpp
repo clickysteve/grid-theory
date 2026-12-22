@@ -3,18 +3,20 @@
 #include "SettingsPanel.h"
 #include "../PluginEditor.h"
 #include "../PluginProcessor.h"
+#include "Theme.h"
 #include "../Controllers/ControllerHub.h"
 
 namespace
 {
     constexpr int kCornerRadius = 8;
 
-    const juce::Colour overlayColour { 0x99000000 };       // dim the editor behind
-    const juce::Colour panelColour   { 0xFF181818 };
-    const juce::Colour panelBorder   { 0xFF2A2A2A };
-    const juce::Colour sectionLabel  { 0xFF8C8C8C };
-    const juce::Colour textPrimary   { 0xFFE0E0E0 };
-    const juce::Colour accentColour  { 0xFFFF5A3C };
+    namespace ui = gridtheory::ui;
+    const ui::ThemeColour overlayColour { &ui::Theme::overlay };   // dim the editor behind
+    const ui::ThemeColour panelColour   { &ui::Theme::panelBg };
+    const ui::ThemeColour panelBorder   { &ui::Theme::divider };
+    const ui::ThemeColour sectionLabel  { &ui::Theme::textMuted };
+    const ui::ThemeColour textPrimary   { &ui::Theme::textStrong };
+    const ui::ThemeColour accentColour  { &ui::Theme::accent };
 
     // -----------------------------------------------------------------------
     // Shared "click row" widget used by every tab. A label sits on the left
@@ -32,14 +34,14 @@ namespace
             auto r = getLocalBounds();
             if (isMouseOver())
             {
-                g.setColour (juce::Colour (0xFF252525));
-                g.fillRoundedRectangle (r.toFloat(), 4.0f);
+                g.setColour (ui::theme().control);
+                g.fillRoundedRectangle (r.toFloat(), juce::jmin (4.0f, ui::theme().controlRadius));
             }
             g.setColour (textPrimary);
             g.setFont (juce::FontOptions (15.0f));
             g.drawText (label, r.reduced (10, 0), juce::Justification::centredLeft);
             g.setColour (accentColour);
-            g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+            g.setFont (ui::font (ui::Role::Mono, 14.0f, true));
             g.drawText (value, r.reduced (10, 0), juce::Justification::centredRight);
         }
         void mouseDown  (const juce::MouseEvent&) override { if (onClick) onClick(); }
@@ -93,7 +95,7 @@ namespace
             };
 
             list.setMultipleSelectionEnabled (false);
-            list.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xFF141414));
+            list.setColour (juce::ListBox::backgroundColourId, ui::theme().inset);
             list.setRowHeight (24);
             list.setModel (&model);
             refreshList();
@@ -135,7 +137,7 @@ namespace
             {
                 if (row < 0 || row >= names.size()) return;
                 if (selected) { g.setColour (accentColour); g.fillRect (0, 0, w, h); }
-                g.setColour (selected ? juce::Colour (0xFF1A1A1A) : textPrimary);
+                g.setColour (selected ? ui::theme().onAccent : textPrimary.get());
                 g.setFont (juce::FontOptions (12.0f));
                 g.drawText (names[row], 8, 0, w - 16, h, juce::Justification::centredLeft);
             }
@@ -347,13 +349,196 @@ namespace
     // -----------------------------------------------------------------------
     // DisplayTab — toggles for follow-page / follow-act / audition
     // -----------------------------------------------------------------------
+    // Custom palette: six role swatches (desktop, paper, ink, dim, activity,
+    // selection). Click a swatch to edit it live in a colour picker; "from"
+    // copies one of the Slop Factory palettes in as a starting point. Editing
+    // switches to the Custom theme. A contrast note follows slopfactory-core's
+    // rule of thumb (ink at least 4.5:1 on paper).
+    // -----------------------------------------------------------------------
+    class RoleColourEditor : public juce::Component, private juce::ChangeListener
+    {
+    public:
+        RoleColourEditor (juce::Colour start, std::function<void (juce::Colour)> cb)
+            : onChange (std::move (cb))
+        {
+            selector.setCurrentColour (start, juce::dontSendNotification);
+            selector.addChangeListener (this);
+            addAndMakeVisible (selector);
+            setSize (260, 280);
+        }
+        ~RoleColourEditor() override { selector.removeChangeListener (this); }
+        void resized() override { selector.setBounds (getLocalBounds()); }
+
+    private:
+        void changeListenerCallback (juce::ChangeBroadcaster*) override
+        {
+            if (onChange) onChange (selector.getCurrentColour());
+        }
+        juce::ColourSelector selector { juce::ColourSelector::showColourAtTop
+                                      | juce::ColourSelector::showSliders
+                                      | juce::ColourSelector::showColourspace };
+        std::function<void (juce::Colour)> onChange;
+    };
+
+    class PaletteRow : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        explicit PaletteRow (GridTheoryEditor& e) : editor (e) {}
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto& t = ui::theme();
+            auto r = getLocalBounds().reduced (10, 0);
+            g.setColour (textPrimary);
+            g.setFont (juce::FontOptions (15.0f));
+            g.drawText ("Custom palette", r.withHeight (36), juce::Justification::centredLeft);
+
+            for (int i = 0; i < ui::kNumPaletteRoles; ++i)
+            {
+                const auto sw = swatch (i);
+                g.setColour (ui::paletteColour (ui::customThemeIndex(), (ui::PaletteRole) i));
+                g.fillRect (sw);
+                g.setColour (t.text);
+                g.drawRect (sw, hover == i ? 2 : 1);
+            }
+            const auto fr = fromBox();
+            g.setColour (t.text);
+            g.drawRect (fr, hover == 99 ? 2 : 1);
+            g.setFont (ui::font (ui::Role::Mono, 12.0f));
+            g.drawText ("from", fr, juce::Justification::centred);
+
+            const auto ink   = ui::paletteColour (ui::customThemeIndex(), ui::PaletteRole::Ink);
+            const auto paper = ui::paletteColour (ui::customThemeIndex(), ui::PaletteRole::Paper);
+            const float cr = ui::contrastRatio (ink, paper);
+            juce::String note = "Ink on paper " + juce::String (cr, 1) + ":1";
+            if (cr < 4.5f) note << "  (low: aim for 4.5:1 or more)";
+            g.setColour (sectionLabel);
+            g.setFont (ui::font (ui::Role::Caption, 11.0f));
+            g.drawText (note, r.withTrimmedTop (34).withHeight (16), juce::Justification::centredLeft);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            int h = -1;
+            for (int i = 0; i < ui::kNumPaletteRoles; ++i)
+                if (swatch (i).contains (e.getPosition())) h = i;
+            if (fromBox().contains (e.getPosition())) h = 99;
+            if (h != hover)
+            {
+                hover = h;
+                setTooltip (h >= 0 && h < ui::kNumPaletteRoles
+                                ? juce::String (ui::paletteRoleName ((ui::PaletteRole) h))
+                                : h == 99 ? juce::String ("Start from a palette") : juce::String());
+                repaint();
+            }
+        }
+        void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            for (int i = 0; i < ui::kNumPaletteRoles; ++i)
+                if (swatch (i).contains (e.getPosition())) { editRole (i); return; }
+            if (fromBox().contains (e.getPosition()))
+                showFromMenu();
+        }
+
+        std::function<void()> onChanged;
+
+    private:
+        juce::Rectangle<int> swatch (int i) const
+        {
+            const int size = 22, gap = 6;
+            const int x0 = getWidth() - 10 - 52 - 10 - ui::kNumPaletteRoles * (size + gap) + gap;
+            return { x0 + i * (size + gap), 7, size, size };
+        }
+        juce::Rectangle<int> fromBox() const { return { getWidth() - 10 - 52, 7, 52, 22 }; }
+
+        // Editing the palette selects the Custom theme.
+        static void applyCustom (GridTheoryEditor& ed)
+        {
+            if (ui::themeIndex() != ui::customThemeIndex())
+                ed.setThemeIndex (ui::customThemeIndex());
+            else
+                ed.applyTheme();
+        }
+
+        void editRole (int i)
+        {
+            const auto role = (ui::PaletteRole) i;
+            juce::Component::SafePointer<GridTheoryEditor> ed (&editor);
+            juce::Component::SafePointer<PaletteRow> self (this);
+            auto content = std::make_unique<RoleColourEditor> (
+                ui::paletteColour (ui::customThemeIndex(), role),
+                [ed, self, role] (juce::Colour c)
+                {
+                    if (ed == nullptr) return;
+                    ui::setCustomColour (role, c);
+                    applyCustom (*ed);
+                    if (self != nullptr && self->onChanged) self->onChanged();
+                });
+            // Parent the call-out to the editor's window, so it closes with
+            // the plugin UI instead of outliving it on the desktop.
+            auto* top = getTopLevelComponent();
+            juce::CallOutBox::launchAsynchronously (std::move (content),
+                                                    top->getLocalArea (this, swatch (i)), top);
+        }
+
+        void showFromMenu()
+        {
+            juce::PopupMenu menu;
+            juce::Component::SafePointer<GridTheoryEditor> ed (&editor);
+            juce::Component::SafePointer<PaletteRow> self (this);
+            for (int i = 1; i < ui::customThemeIndex(); ++i)   // palettes + Stage
+                menu.addItem (ui::themeName (i), [ed, self, i]
+                {
+                    if (ed == nullptr) return;
+                    ui::copyPaletteToCustom (i);
+                    applyCustom (*ed);
+                    if (self != nullptr && self->onChanged) self->onChanged();
+                });
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+        }
+
+        GridTheoryEditor& editor;
+        int hover = -1;
+    };
+
+    // -----------------------------------------------------------------------
     class DisplayTab : public juce::Component
     {
     public:
         explicit DisplayTab (GridTheoryEditor& e) : editor (e)
         {
-            for (auto* r : { &auditionRow, &pageRow, &actRow, &scaleRow })
+            for (juce::Component* r : { (juce::Component*) &auditionRow, (juce::Component*) &pageRow,
+                                        (juce::Component*) &actRow, (juce::Component*) &scaleRow,
+                                        (juce::Component*) &themeRow, (juce::Component*) &paletteRow })
                 addAndMakeVisible (r);
+            paletteRow.onChanged = [this] { refresh(); };
+            themeRow.onClick = [this]
+            {
+                // Per machine, not per project. Stage (default) and Classic, then the Slop
+                // Factory palettes, then Custom.
+                juce::PopupMenu menu;
+                juce::Component::SafePointer<DisplayTab> safe (this);
+                auto add = [&] (int i)
+                {
+                    menu.addItem (ui::themeName (i), true, ui::themeIndex() == i, [safe, i]
+                    {
+                        if (safe == nullptr) return;
+                        auto& ed = safe->editor;
+                        ed.setThemeIndex (i);         // may rebuild the panel
+                        if (safe != nullptr) safe->refresh();
+                    });
+                };
+                add (ui::stageThemeIndex());
+                add (0);
+                menu.addSectionHeader ("Slop Factory");
+                for (int i = 1; i < ui::stageThemeIndex(); ++i)
+                    add (i);
+                menu.addSeparator();
+                add (ui::customThemeIndex());
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&themeRow));
+            };
             auditionRow.onClick = [this] { editor.toggleAudition(); refresh(); };
             pageRow    .onClick = [this] { editor.toggleBlockPageFollow(); refresh(); };
             actRow     .onClick = [this] { editor.toggleFollowActiveAct(); refresh(); };
@@ -382,6 +567,10 @@ namespace
             actRow     .setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
             scaleRow   .setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
+            themeRow   .setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
+            paletteRow .setBounds (r.removeFromTop (54));
         }
         void refresh()
         {
@@ -389,6 +578,8 @@ namespace
             pageRow    .setValue (editor.isBlockPageFollowEnabled()  ? "On" : "Off");
             actRow     .setValue (editor.isFollowActiveActEnabled()  ? "On" : "Off");
             scaleRow   .setValue (juce::String (juce::roundToInt (editor.getUiScale() * 100.0f)) + "%");
+            themeRow   .setValue (ui::themeName (ui::themeIndex()));
+            paletteRow .repaint();
         }
 
     private:
@@ -397,6 +588,8 @@ namespace
         ClickRow pageRow     { "Block page follows playhead","Off" };
         ClickRow actRow      { "Grid follows active Act",    "Off" };
         ClickRow scaleRow    { "UI scale (click to cycle)",  "100%" };
+        ClickRow themeRow    { "Theme",                      "Stage" };
+        PaletteRow paletteRow { editor };
     };
 
     // -----------------------------------------------------------------------
@@ -667,8 +860,13 @@ SettingsPanel::SettingsPanel (GridTheoryProcessor& p, GridTheoryEditor& e)
     tabs.setIndent (8);
     tabs.setColour (juce::TabbedComponent::backgroundColourId, panelColour);
     tabs.setColour (juce::TabbedButtonBar::tabOutlineColourId, juce::Colour (0x00000000));
+    if (ui::themeIndex() != 0)
+    {
+        tabs.setColour (juce::TabbedButtonBar::tabTextColourId,   ui::theme().textMuted);
+        tabs.setColour (juce::TabbedButtonBar::frontTextColourId, ui::theme().textStrong);
+    }
 
-    auto tabColour = juce::Colour (0xFF1F1F1F);
+    auto tabColour = ui::themeIndex() == 0 ? juce::Colour (0xFF1F1F1F) : ui::theme().inset;
     tabs.addTab ("Presets", tabColour, new PresetsTab (processor),    true);
     tabs.addTab ("MIDI",    tabColour, new MidiTab    (processor),    true);
     tabs.addTab ("Clock",   tabColour, new ClockTab   (processor, editor), true);
@@ -702,21 +900,35 @@ SettingsPanel::~SettingsPanel() = default;
 
 void SettingsPanel::paint (juce::Graphics& g)
 {
+    if (ui::theme().oneBit)
+    {
+        // 1-bit: no dimmed backdrop (that is a grey). A GEM dialog instead:
+        // paper box, 2px ink frame, solid 4px ink drop shadow.
+        g.setColour (panelBorder);
+        g.fillRect (panelBounds.translated (4, 4));
+        g.setColour (panelColour);
+        g.fillRect (panelBounds);
+        g.setColour (panelBorder);
+        g.drawRect (panelBounds, 2);
+    }
+    else
+    {
     // Backdrop — dim the entire editor behind us.
     g.fillAll (overlayColour);
 
     // Settings panel container.
     g.setColour (panelColour);
-    g.fillRoundedRectangle (panelBounds.toFloat(), (float) kCornerRadius);
+    const float corner = juce::jmin ((float) kCornerRadius, ui::theme().panelRadius + 2.0f);
+    g.fillRoundedRectangle (panelBounds.toFloat(), corner);
     g.setColour (panelBorder);
-    g.drawRoundedRectangle (panelBounds.toFloat().reduced (0.5f),
-                            (float) kCornerRadius, 1.5f);
+    g.drawRoundedRectangle (panelBounds.toFloat().reduced (0.5f), corner, 1.5f);
+    }
 
     // Title — important: don't mutate panelBounds here (resized() owns it).
     auto titleStrip = panelBounds.withHeight (44);
     g.setColour (textPrimary);
-    g.setFont (juce::FontOptions ("Impact", 24.0f, juce::Font::plain));
-    g.drawText ("SETTINGS",
+    g.setFont (ui::font (ui::Role::Display, 24.0f * ui::theme().displaySize / 26.0f));
+    g.drawText (ui::theme().displayUpper ? "SETTINGS" : "Settings",
                 titleStrip.reduced (16, 8),
                 juce::Justification::centredLeft);
 }
