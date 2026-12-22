@@ -37,6 +37,13 @@ inline juce::uint32 drumLaneARGB (const Act& act, int lane)
     return drumFallbackARGB (lane);
 }
 
+// Canon voices 2, 3 and 4 (the panel, the grid and the pads agree).
+inline juce::uint32 canonARGB (int voice)
+{
+    static constexpr juce::uint32 c[] = { 0xFFB48CFF, 0xFF5CE08A, 0xFFFF7AB8 };
+    return c[voice < 0 || voice > 2 ? 0 : voice];
+}
+
 inline juce::uint32 modeARGB (Mode m)
 {
     switch (m)

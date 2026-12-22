@@ -389,11 +389,23 @@ void BlockComponent::paint (juce::Graphics& g)
             g.drawRoundedRectangle (r.toFloat().expanded (1.0f, 1.0f), ui::theme().cellRadius + 1.0f, 1.5f);
         }
 
+        // 1-bit: a stamped cell is solid ink, so marks on it are drawn in paper.
+        const bool inkOnStamp = ui::theme().oneBit && ! inactive && cell.actIndex >= 0;
+
+        // Transpose and the other per-cell changes ("+3", "-1o", "*").
+        if (! cell.pLocks.empty())
+        {
+            g.setColour (inkOnStamp ? stampText.get() : ui::theme().cellLock);
+            g.setFont (ui::font (ui::Role::Mono, 9.0f, true));
+            g.drawText (gridtheory::lockSummary (cell.pLocks), r.reduced (3, 1).removeFromTop (11),
+                        juce::Justification::topLeft, false);
+        }
+
         // Trig condition glyph
         if (cell.trig.type != TrigConditionType::None)
         {
             const juce::String label = gridtheory::trigConditionLabel (cell.trig, true);
-            g.setColour (trigColour);
+            g.setColour (inkOnStamp ? stampText.get() : trigColour.get());
             g.setFont (ui::font (ui::Role::Mono, 9.0f));
             g.drawText (label, r.withTrimmedTop (r.getHeight() - 14),
                         juce::Justification::centredBottom);

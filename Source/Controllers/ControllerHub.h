@@ -138,6 +138,11 @@ private:
     void transformSteps (int act, const std::function<void (gridtheory::Act&)>& fn,
                          const char* coalesceTag, const gridtheory::GenSettings* gen = nullptr);
     void regenerate (int act, const gridtheory::GenSettings& g, const char* coalesceTag);
+    // The pattern the generator locks protect during a fader sweep.
+    std::unique_ptr<std::array<gridtheory::GridStep, 64>> genBase;
+    int              genBaseAct  = -1;
+    gridtheory::Mode genBaseMode = gridtheory::Mode::Poly;
+    juce::uint64     genBaseKey  = 0, genBaseSig = 0;
     void startFrom (int act, gridtheory::launchpad::StartKind);
     int  chordSourceFor (int act) const;   // chord track, else the first Poly Act with notes; -1 = none
     void updateLaunchpad();

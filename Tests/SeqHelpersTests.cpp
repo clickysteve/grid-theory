@@ -298,6 +298,12 @@ static void test_note_in_lane_mask()
     REQUIRE (noteInLaneMask (a, orphan, kAllLanesMask));
 }
 
+// 6144 of these per Project, copied by every undo snapshot: new fields belong
+// in the padding. (Release sizes; other standard libraries differ.)
+#if defined (__APPLE__)
+static_assert (sizeof (gridtheory::GridStep) == 80, "GridStep grew");
+#endif
+
 int main()
 {
     test_transport_forward();

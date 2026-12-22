@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.22)
 #   0.3.1  README split into usage guide (README.md) + build instructions
 #          (BUILDING.md), local paths scrubbed
 # -----------------------------------------------------------------------------
-project(GridTheory VERSION 0.18.0 LANGUAGES C CXX)
+project(GridTheory VERSION 0.20.0 LANGUAGES C CXX)
 # NB: C is required alongside CXX because juce_graphics pulls in SheenBidi,
 # which is a C library. Without `C` here, CMake never generates a C compile
 # rule and the linker chokes on the missing juce_graphics_Sheenbidi.c.o.
@@ -277,6 +277,7 @@ add_executable(LaunchpadTests EXCLUDE_FROM_ALL
     Tests/LaunchpadTests.cpp
     Source/Controllers/LaunchpadSurface.cpp
     Source/Generators.cpp
+    Source/Breakery.cpp
 )
 target_compile_features(LaunchpadTests PRIVATE cxx_std_17)
 target_compile_definitions(LaunchpadTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
@@ -295,6 +296,7 @@ add_executable(LinnStrumentTests EXCLUDE_FROM_ALL
     Source/Controllers/LinnStrumentGrid.cpp
     Source/Controllers/LaunchpadSurface.cpp
     Source/Generators.cpp
+    Source/Breakery.cpp
 )
 target_compile_features(LinnStrumentTests PRIVATE cxx_std_17)
 target_compile_definitions(LinnStrumentTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
@@ -331,6 +333,9 @@ add_executable(SequencerSongTests EXCLUDE_FROM_ALL
     Source/Sequencer.cpp
     Source/LFOEngine.cpp
     Source/PatternHelpers.cpp
+    Source/MidiExport.cpp
+    Source/Generators.cpp
+    Source/Breakery.cpp
 )
 
 # MIDI-export tests — offline .mid rendering (tick math, gate lengths,

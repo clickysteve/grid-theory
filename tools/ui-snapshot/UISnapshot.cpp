@@ -6,7 +6,7 @@
 // with actual JUCE output instead of hand-drawn mockups.
 //
 //   UISnapshot <out.png> <scene> [theme] [scale]
-//     scene: poly | drum | mod | arp | settings | gen (GEN + Inspector docks) | pads | padsdrum
+//     scene: poly | mono (every gate length + slides) | voices | drum | mod | arp | settings | gen (GEN + Inspector docks) | pads | padsdrum
 //     theme: index into gridtheory::ui::themeName() (default 0)
 //     scale: render scale, 1 or 2 (default 2)
 
@@ -16,6 +16,8 @@
 #include "UI/Theme.h"
 
 using namespace gridtheory;
+// GT_NOTE_GAPS=1 turns on "Mark the silence after short notes".
+// GT_STEP_LINES=2..4 draws lines inside steps; GT_SPLIT=1 splits the Act's steps.
 
 namespace
 {
@@ -75,6 +77,25 @@ namespace
         a.steps[14].ratchetCount = 2;
     }
 
+    // Every gate length, plus slides, so the short-note look is easy to judge.
+    void fillMono (Act& a)
+    {
+        fillPoly (a);
+        a.mode = Mode::Mono;
+        const float gates[] = { 0.25f, 0.5f, 0.75f, 1.0f };
+        for (int s = 0; s < 32; ++s)
+        {
+            auto& notes = a.steps[(size_t) s].notes;
+            if (notes.size() > 1) notes = { notes.back() };
+            for (auto& n : notes)
+            {
+                n.lengthSteps = 1;
+                n.gate = gates[s % 4];
+                n.slide = s % 8 == 3;
+            }
+        }
+    }
+
     void fillArrangement (Project& p)
     {
         // A few populated Acts so the Acts panel and Block strip show content.
@@ -108,6 +129,8 @@ int main (int argc, char* argv[])
 
     juce::ScopedJuceInitialiser_GUI juceInit;
     ui::setTheme (themeIdx);
+    ui::setShowNoteGaps (std::getenv ("GT_NOTE_GAPS") != nullptr, false);
+    if (const char* n = std::getenv ("GT_STEP_LINES")) ui::setStepLines (juce::String (n).getIntValue(), false);
 
     auto proc = std::make_unique<GridTheoryProcessor>();
     {
@@ -116,6 +139,18 @@ int main (int argc, char* argv[])
         auto& a = p.acts[0];
         if (scene == "drum" || scene == "padsdrum") { proc->setActMode (0, Mode::Drum); fillDrum (a); p.instanceMode = Mode::Drum; }
         else if (scene == "arp")   { fillPoly (a); a.mode = Mode::Arp; p.instanceMode = Mode::Arp; }
+        else if (scene == "mono" || scene == "voices")
+        {
+            fillMono (a);
+            p.instanceMode = Mode::Mono;
+            if (scene == "voices")
+            {
+                a.loops.rhythmLen = 24; a.loops.pitchLen = 5;
+                a.canon[0].on = true; a.canon[0].delaySteps = 3; a.canon[0].transpose = 2;
+                p.blocks[0].cells[0].pLocks = { { plock_id::degree, 3.0f } };
+                p.song.cells[1].pLocks = { { plock_id::degree, 4.0f } };
+            }
+        }
         else                       { fillPoly (a); p.instanceMode = Mode::Poly; }
     }
 
@@ -123,13 +158,16 @@ int main (int argc, char* argv[])
     if (auto* gte = dynamic_cast<GridTheoryEditor*> (ed.get()))
     {
         gte->setSnapshotMode (proc->getProject().acts[0].mode);
+        if (std::getenv ("GT_SPLIT") != nullptr) gte->splitCurrentAct();
         if (scene == "mod") gte->setModPageVisible (true);
         if (scene == "settings") gte->showSettingsForSnapshot (3);
         if (scene == "gen")      gte->showDocksForSnapshot (true, true, false);
         if (scene.startsWith ("pads")) gte->showDocksForSnapshot (false, false, true);
+        if (scene == "voices")   gte->showVoicesForSnapshot();
         gte->setSnapshotPlayhead (scene.contains ("drum") ? 6 : 9);
     }
-    ed->setSize (1020, 700);
+    const bool small = std::getenv ("GT_SMALL") != nullptr;   // the smallest window
+    ed->setSize (small ? 820 : 1020, small ? 560 : 700);
     if (scene.startsWith ("pads"))
         if (auto* gte = dynamic_cast<GridTheoryEditor*> (ed.get()))
             gte->renderPadsForSnapshot();

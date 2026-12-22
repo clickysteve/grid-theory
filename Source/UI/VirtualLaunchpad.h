@@ -95,9 +95,9 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        static const juce::Font titleFont (juce::FontOptions (13.0f, juce::Font::bold));
-        static const juce::Font hintFont  (juce::FontOptions (11.0f));
-        static const juce::Font padFont   (juce::FontOptions (8.5f, juce::Font::bold));
+        static const auto& titleFont = *new juce::Font (juce::FontOptions (13.0f, juce::Font::bold));
+        static const auto& hintFont = *new juce::Font (juce::FontOptions (11.0f));
+        static const auto& padFont = *new juce::Font (juce::FontOptions (8.5f, juce::Font::bold));
 
         // 1-bit themes theme the chrome only: the pads below show the real
         // LED colours, because this panel mirrors the hardware.

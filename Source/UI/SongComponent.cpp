@@ -242,12 +242,26 @@ void SongComponent::paint (juce::Graphics& g)
             g.fillRoundedRectangle (r.toFloat(), ui::theme().cellRadius);
         }
 
+        // 1-bit: a stamped cell is solid ink, so marks on it are drawn in paper.
+        const bool inkOnStamp = ui::theme().oneBit && ! inactive && cell.blockIndex >= 0;
+
         // Trig-condition glyph — small dot in the top-right, same blue the
         // Block strip uses, so conditional Song cells are visible at a glance.
         if (cell.trig.type != gridtheory::TrigConditionType::None)
         {
-            g.setColour (inactive ? trigColour.withAlpha (0.4f) : trigColour.get());
+            g.setColour (inkOnStamp ? stampText.get()
+                                    : inactive ? trigColour.withAlpha (0.4f) : trigColour.get());
             g.fillEllipse ((float) r.getRight() - 8.0f, (float) r.getY() + 3.0f, 5.0f, 5.0f);
+        }
+
+        // Transpose and the other per-cell changes ("+3", "-1o", "*").
+        if (! cell.pLocks.empty())
+        {
+            g.setColour (inkOnStamp ? stampText.get()
+                                    : ui::theme().cellLock.withAlpha (inactive ? 0.4f : 1.0f));
+            g.setFont (ui::font (ui::Role::Mono, 9.0f, true));
+            g.drawText (gridtheory::lockSummary (cell.pLocks), r.reduced (3, 1).removeFromTop (11),
+                        juce::Justification::topLeft, false);
         }
 
         if (cellGlobalIdx == playheadCell)
@@ -387,6 +401,14 @@ void SongComponent::showCellMenu (int globalIdx, juce::Point<int> screenPos)
     // current Block forward like an empty cell.
     gridtheory::addTrigConditionSubmenu (menu, &project.song.cells[globalIdx].trig, &stateLock,
                                          [this] { repaint(); if (onSongChanged) onSongChanged(); });
+
+    gridtheory::addLockSubmenu (menu, "Change while this cell plays", project.song.cells[globalIdx].pLocks,
+        [this, globalIdx] (std::vector<gridtheory::PLock> locks)
+        {
+            if (onBeginEdit) onBeginEdit();
+            { ScopedStateLock sl (stateLock); std::swap (project.song.cells[globalIdx].pLocks, locks); }
+            repaint(); if (onSongChanged) onSongChanged();
+        });
 
     // Song-wide transport mode (not per-cell, but this is the Song's only menu).
     {

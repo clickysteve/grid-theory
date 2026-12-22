@@ -6,6 +6,7 @@
 #include "ScaleUtil.h"
 #include "ChordUtil.h"
 #include "ArpHelpers.h"
+#include "ActVoices.h"
 
 namespace gridtheory::midiexport
 {
@@ -15,9 +16,12 @@ namespace
     // Fixed RNG seed — exports are deterministic (same project, same file).
     constexpr juce::int64 kExportSeed = 0x47726964;   // "Grid"
 
+    struct RenderedNote { double on, off; int channel, pitch, vel; bool slide; };
+
     struct RenderState
     {
         juce::MidiMessageSequence seq;
+        std::vector<RenderedNote> notes;    // written into seq by flushNotes
         juce::Random rng { kExportSeed };
         // Arp walk state — mirrors the Sequencer's members.
         int arpFireCounter = 0;
@@ -36,7 +40,7 @@ namespace
     void renderCcLanes (const Act& act, int raw, double atPpq, RenderState& rs)
     {
         if (rs.ccAct != &act) { rs.ccLast.fill (-1); rs.ccAct = &act; }
-        const int stepIdx = juce::jlimit (0, 63, applyTransportMode (raw, actLength (act), act.transportMode));
+        const int stepIdx = juce::jlimit (0, 63, actTransport (act, raw, actLength (act)));
         const int ch = juce::jlimit (1, 16, act.midiChannel);
         for (int li = 0; li < kNumCcLanes; ++li)
         {
@@ -50,25 +54,48 @@ namespace
     }
 
     void addNote (RenderState& rs, int channel, int pitch, int vel127,
-                  double onPpq, double durPpq)
+                  double onPpq, double durPpq, bool slide = false)
     {
         if (pitch < 0 || pitch > 127 || durPpq <= 0.0) return;
-        const double onTick  = onPpq * kTicksPerQuarter;
-        const double offTick = (onPpq + durPpq) * kTicksPerQuarter;
-        rs.seq.addEvent (juce::MidiMessage::noteOn  (channel, pitch,
-                             (juce::uint8) juce::jlimit (1, 127, vel127)), onTick);
-        rs.seq.addEvent (juce::MidiMessage::noteOff (channel, pitch), offTick);
+        rs.notes.push_back ({ onPpq, onPpq + durPpq, channel, pitch,
+                              juce::jlimit (1, 127, vel127), slide });
     }
 
-    // Merge outer-layer (Block-cell / Song-cell) p-locks onto step-level ones
-    // with the engine's precedence: outer overrides win, transposes add.
-    PLockResolved mergeLocks (PLockResolved inner, const PLockResolved& outer)
+    // Writes the collected notes, resolving the same pitch overlapping itself
+    // the way the engine does: a slide onto the same pitch is a tie, anything
+    // else ends the first note where the second starts.
+    void flushNotes (RenderState& rs)
     {
-        if (outer.overrideVelocity) { inner.overrideVelocity = true; inner.velocity = outer.velocity; }
-        if (outer.overrideGate)     { inner.overrideGate     = true; inner.gate     = outer.gate;     }
-        if (outer.overrideRatchet)  { inner.overrideRatchet  = true; inner.ratchet  = outer.ratchet;  }
-        inner.transposeSemis += outer.transposeSemis;
-        return inner;
+        auto& ns = rs.notes;
+        std::stable_sort (ns.begin(), ns.end(),
+                          [] (const RenderedNote& a, const RenderedNote& b) { return a.on < b.on; });
+        std::map<int, size_t> last;          // channel * 128 + pitch -> note
+        for (size_t i = 0; i < ns.size(); ++i)
+        {
+            auto& n = ns[i];
+            const int key = n.channel * 128 + n.pitch;
+            if (auto it = last.find (key); it != last.end() && ns[it->second].off > n.on + 1.0e-9)
+            {
+                auto& prev = ns[it->second];
+                if (prev.slide)
+                {
+                    prev.off = n.off;
+                    prev.slide = n.slide;
+                    n.off = n.on;            // dropped below
+                    continue;
+                }
+                prev.off = n.on;
+            }
+            last[key] = i;
+        }
+        for (const auto& n : ns)
+        {
+            if (n.off <= n.on) continue;
+            rs.seq.addEvent (juce::MidiMessage::noteOn (n.channel, n.pitch, (juce::uint8) n.vel),
+                             n.on * kTicksPerQuarter);
+            rs.seq.addEvent (juce::MidiMessage::noteOff (n.channel, n.pitch), n.off * kTicksPerQuarter);
+        }
+        ns.clear();
     }
 
     // Render one lane group of one act step: the step `stepIdx`, carrying only
@@ -78,7 +105,7 @@ namespace
     // stepScale: lane step length in Act steps (per-lane rate), 1 otherwise.
     void renderStepGroup (const Act& act, int raw, int stepIdx, juce::uint32 laneMask,
                           double atPpq, const PLockResolved& outerLocks, RenderState& rs,
-                          double stepScale, float swing);
+                          double stepScale, float swing, const CanonVoice* voice = nullptr);
 
     // Render ONE step of lane clock `clock` (raw counter `raw` on that clock)
     // firing at absolute ppq `atPpq`. A polymetric Drum Act fans out into one
@@ -120,12 +147,40 @@ namespace
         }
     }
 
+    // Canon voices whose steps start in [from, to), counted from the section
+    // anchor. Voices are already in (their delay wraps into the loop), which
+    // is what the plugin plays from the second time round.
+    void renderCanonVoices (const Act& act, double anchorPpq, double from, double to,
+                            const PLockResolved& outerLocks, RenderState& rs)
+    {
+        if (! canonActive (act)) return;
+        const double actStepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
+        for (const auto& v : act.canon)
+        {
+            if (! v.on) continue;
+            const double scale = canonRate (v).actStepsPerLaneStep();
+            const double clkPpq = actStepPpq * scale;
+            const double anchor = anchorPpq + canonDelayPpq (v, actStepPpq);
+            for (int raw = (int) std::ceil ((from - anchor) / clkPpq - 1.0e-9);; ++raw)
+            {
+                const double base = anchor + (double) raw * clkPpq;
+                if (base >= to - 1.0e-9) break;
+                const int at = canonWrapRaw (act, raw);
+                renderStepGroup (act, at, rhythmStepAt (act, at, v.reverse), kAllLanesMask,
+                                 base, outerLocks, rs, scale, act.microTiming, &v);
+            }
+        }
+    }
+
     void renderStepGroup (const Act& act, int raw, int stepIdx, juce::uint32 laneMask,
                           double atPpq, const PLockResolved& outerLocks, RenderState& rs,
-                          double stepScale, float swing)
+                          double stepScale, float swing, const CanonVoice* voice)
     {
         stepIdx = juce::jlimit (0, 63, stepIdx);
-        const auto& step  = act.steps[(size_t) stepIdx];
+        GridStep loopScratch;
+        const auto& step = (loopsActive (act) || voice != nullptr)
+                         ? assembleStep (act, raw, loopScratch, voice != nullptr && voice->reverse)
+                         : act.steps[(size_t) stepIdx];
 
         const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision)
                              * juce::jlimit (0.25, 4.0, stepScale);
@@ -163,8 +218,8 @@ namespace
 
         // Swing + per-step humanise nudge shift the audible fire time.
         const double firePpq = atPpq
-                             + swingOffsetPpq (raw, stepPpq, swing)
-                             + (double) juce::jlimit (-0.5f, 0.5f, step.timingNudge) * stepPpq;
+                             + actSwingPpq (act, raw, stepPpq, swing)
+                             + stepNudge (act, stepIdx) * stepPpq;
 
         PLockResolved pl = mergeLocks (resolvePLocks (evalStep->pLocks), outerLocks);
 
@@ -172,9 +227,13 @@ namespace
                                                                       : evalStep->ratchetCount);
         const int arpRateMul = (act.mode == Mode::Arp) ? arpRateMultiplier (act) : 1;
         const int totalFires = ratchet * arpRateMul;
-        const double fireSpacing = stepPpq / (double) juce::jmax (1, totalFires);
+        const int ratchetSpan = ratchetSpanOf (act, *evalStep, stepIdx, pl.overrideRatchet);
 
-        const int channel = juce::jlimit (1, 16, act.midiChannel);
+        const int leadChannel = juce::jlimit (1, 16, act.midiChannel);
+        const int channel = voice != nullptr && voice->channel > 0
+                          ? juce::jlimit (1, 16, voice->channel) : leadChannel;
+        const int axis = voice != nullptr ? canonAxis (act) : 60;
+        const bool pitched = act.mode != Mode::Drum && act.mode != Mode::Chord;
         const int totalSemiOffset = pl.transposeSemis + 12 * act.octaveTranspose;
 
         bool anyDrumSoloed = false;
@@ -262,7 +321,8 @@ namespace
 
         for (int r = 0; r < totalFires; ++r)
         {
-            const double fireAt = firePpq + (double) r * fireSpacing;
+            const RatchetHit hit = ratchetShapeAt (*evalStep, r, totalFires, ratchetSpan);
+            const double fireAt = firePpq + hit.start * stepPpq;
             bool firedThisRatchet = false;
 
             for (const auto& n : evalStep->notes)
@@ -271,6 +331,9 @@ namespace
                 if (! noteInLaneMask (act, n, laneMask)) continue;
 
                 auto pitches = resolvePitches (n);
+                if (voice != nullptr)
+                    for (auto& r2 : pitches)
+                        r2.pitch = canonPitch (r2.pitch, act, *voice, axis);
                 if (chordNow.valid)
                     for (auto& r : pitches)
                         r.pitch = followPitch (r.pitch, act, chordNow, act.chordFollow);
@@ -278,28 +341,38 @@ namespace
                                                ? 1 : juce::jmax (1, n.lengthSteps);
                 const double baseDur = (totalFires == 1)
                     ? stepPpq * (double) effectiveSteps
-                    : fireSpacing;
+                    : hit.length * stepPpq;
+                const bool slide = act.mode == Mode::Mono && n.slide && r == totalFires - 1
+                                && (voice == nullptr || channel != leadChannel);
 
                 for (const auto& res : pitches)
                 {
-                    float v = applyVelocityCurve (n.velocity, stepIdx,
+                    float v = applyVelocityCurve (n.velocity, accentStep (act, stepIdx),
                                                   act.velocityCurve,
                                                   act.velocityJitter, rs.rng);
                     v *= res.velScale;
                     if (pl.overrideVelocity) v = pl.velocity;
+                    v *= hit.velScale;
+                    if (voice != nullptr) v *= juce::jlimit (0.0f, 1.0f, voice->level);
                     v = juce::jlimit (0.0f, 1.0f, v);
 
                     float gate = pl.overrideGate ? pl.gate : n.gate;
                     gate = juce::jlimit (0.05f, 1.0f, gate);
 
-                    const int emitPitch = juce::jlimit (0, 127, res.pitch + totalSemiOffset);
+                    const int emitPitch = juce::jlimit (0, 127,
+                        shiftDegrees (res.pitch, act, pitched ? pl.transposeDegrees + hit.degrees : 0)
+                        + totalSemiOffset);
                     const int emitChan  = (res.channelOverride > 0)
                                           ? juce::jlimit (1, 16, res.channelOverride)
                                           : channel;
 
                     addNote (rs, emitChan, emitPitch,
                              (int) std::round (v * 127.0f),
-                             fireAt, baseDur * (double) gate);
+                             fireAt,
+                             ! slide ? baseDur * (double) gate
+                                     : (totalFires == 1 ? slideHoldSteps (act, raw, stepIdx, effectiveSteps)
+                                                        : slideHoldSteps (act, raw, stepIdx, ratchetSpan) - hit.start) * stepPpq,
+                             slide);
                     firedThisRatchet = true;
                 }
             }
@@ -338,6 +411,7 @@ namespace
         // Lanes at their own rate walk their own clocks from the section
         // anchor, like the live engine.
         renderRateLanes (act, fs.actAnchorPpq, from, to, locks, rs);
+        renderCanonVoices (act, fs.actAnchorPpq, from, to, locks, rs);
     }
 
     // Process one Block cell arriving at absolute ppq `cellStart`.
@@ -373,6 +447,7 @@ namespace
 
     juce::MidiFile finalise (RenderState& rs, double bpm, const juce::String& name)
     {
+        flushNotes (rs);
         juce::MidiMessageSequence meta;
         meta.addEvent (juce::MidiMessage::textMetaEvent (3, name), 0.0);
         if (bpm > 1.0)
@@ -394,6 +469,27 @@ namespace
 int polymeterCycleSteps (const Act& act)
 {
     const int al = actLength (act);
+    if (actHasVoices (act) && (loopsActive (act) || canonActive (act)))
+    {
+        // Separate loops: until they line up. Canon voices: until every
+        // playhead is back at the start of that together (num and den are at
+        // most 4, so in twelfths of a cycle everything is whole).
+        const int base = loopsCycleSteps (act, kMaxExportSteps);
+        juce::int64 cycle = base;
+        for (const auto& v : act.canon)
+        {
+            if (! v.on || cycle > kMaxExportSteps) continue;
+            const auto c = canonRate (v);
+            // The voice repeats every base * den / num Act steps; the first
+            // whole number of cycles that is a multiple of it:
+            const juce::int64 num = (juce::int64) base * c.den;
+            const juce::int64 g = std::gcd (num, cycle * c.num);
+            cycle *= num / g;
+        }
+        if ((act.microTiming > 0.0f) && (cycle & 1) != 0) cycle *= 2;
+        if (cycle <= kMaxExportSteps) return (int) cycle;
+        return juce::jmax (al, (kMaxExportSteps / al) * al);
+    }
     if (! actIsPolymetric (act)) return al;
 
     // Least common multiple of every lane's period in Act steps (the Act's
@@ -413,9 +509,11 @@ int polymeterCycleSteps (const Act& act)
     }
 
     // Swing alternates on the clock's raw parity, so a swung loop of odd
-    // length only repeats exactly after two passes.
-    auto swungPeriod = [] (juce::int64 len, float swing)
-    { return (swing > 0.0f && (len & 1) != 0) ? len * 2 : len; };
+    // length only repeats exactly after two passes. (On a split grid the
+    // swing itself repeats every two ORIGINAL steps.)
+    const juce::int64 swingPair = 2 * gridSplitOf (act);
+    auto swungPeriod = [swingPair, gcd64] (juce::int64 len, float swing)
+    { return swing > 0.0f ? len / gcd64 (len, swingPair) * swingPair : len; };
 
     const juce::int64 cap = (juce::int64) kMaxExportSteps * N;
     juce::int64 cycle = swungPeriod (al, juce::jlimit (0.0f, 1.0f, act.microTiming)) * N;
@@ -456,6 +554,7 @@ juce::MidiFile exportAct (const Project& p, int actIndex, double bpm)
     for (int raw = 0; raw < len; ++raw)
         renderOneStep (act, raw, (double) raw * stepPpq, {}, rs);
     renderRateLanes (act, 0.0, 0.0, (double) len * stepPpq, {}, rs);
+    renderCanonVoices (act, 0.0, 0.0, (double) len * stepPpq, {}, rs);
     return finalise (rs, bpm, act.name);
 }
 

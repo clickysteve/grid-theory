@@ -224,10 +224,10 @@ int lanePlayStep (const Act& a, int lane, const Context& c)
     {
         if (c.playPos < 0.0) return -1;
         const int raw = (int) std::floor (c.playPos * clk.num / clk.den + 1.0e-6);
-        return applyTransportMode (raw, len, a.transportMode);
+        return actTransport (a, raw, len);
     }
     if (len != actLength (a) && c.playRaw >= 0)
-        return applyTransportMode (c.playRaw, len, a.transportMode);
+        return actTransport (a, c.playRaw, len);
     return c.playStep;
 }
 
@@ -257,10 +257,10 @@ const char* viewHint (View v)
     {
         case View::Step:    return "Tap to add or remove notes. Hold a note and tap further right for its length. Arrows page and scroll.";
         case View::Keys:    return "Play the Act's scale (rows a fourth apart) or its drum pads. REC records what you play.";
-        case View::Acts:    return "Top: Acts (hold one, tap another to copy), Blocks, mode + length, SEQ / SONG / START, view launcher, step rate.";
+        case View::Acts:    return "Top: Acts (hold one, tap another to copy), Blocks, mode + length, SEQ / SONG / START, views + canon voices, step rate.";
         case View::Note:    return "Bottom row picks VEL GATE CHANCE NUDGE RATCHET COND SLIDE MUTE; rows above set it per step. Hold + tap ramps.";
         case View::Mod:     return "Bottom row: LFO 1-4, CC 1-4. Draw CC values per step, or set an LFO (tap its pad again to draw its shape).";
-        case View::Gen:     return "Style / role and faders up top, DICE, NEXT and transforms on the bottom row. Undo / Redo step through takes.";
+        case View::Gen:     return "Style / role and faders up top, keep rhythm / keep pitch, DICE, NEXT and transforms on the bottom row. Undo / Redo step through takes.";
         case View::Scale:   return "Key on the piano rows, scale below, then chord assist voicing / inversion, follow, chord track, octave.";
         case View::Arrange: return "Paint Acts (bottom two rows) into the Block's cells (top four rows); painting past the end adds cells. Row 3: BLANK, ERASE, number of Acts.";
     }
@@ -913,6 +913,19 @@ void Surface::handleMod (const Project& proj, const Context& ctx, int id, bool i
     }
 }
 
+namespace
+{
+    constexpr std::array<float, 3> kAcidWidths  { 0.1f, 0.45f, 1.0f };
+    constexpr std::array<int, 3>   kChordCounts { 2, 4, 8 };
+
+    // The role the generator will really use in this mode.
+    int pitchedRole (const Act& a)
+    {
+        const int r = a.gen.melRole;
+        return r == (a.mode == Mode::Poly ? (int) kRoleAcid : (int) kRoleChords) ? (int) kRoleMelody : r;
+    }
+}
+
 void Surface::handleGen (const Project& proj, const Context& ctx, int id, bool isDown,
                          std::vector<Command>& out)
 {
@@ -960,18 +973,37 @@ void Surface::handleGen (const Project& proj, const Context& ctx, int id, bool i
         return;
     }
 
+    const int role = pitchedRole (a);
+    const bool acid = role == kRoleAcid, chords = role == kRoleChords;
     switch (row)
     {
         case 7:
-            if (col == 0 || col == 1 || (col == 2 && a.mode == Mode::Poly)) set (GenField::Role, col, 0.0f);
-            if (col == 4) set (GenField::Follow, a.gen.melFollowAct < 0 ? 1 : 0, 0.0f);
-            if (col >= 5) set (GenField::Range, col - 4, 0.0f);
+            if (col < 3) set (GenField::Role, col < 2 ? col : a.mode == Mode::Poly ? (int) kRoleChords : (int) kRoleAcid, 0.0f);
+            if (col == 4 && ! chords) set (GenField::Follow, a.gen.melFollowAct < 0 ? 1 : 0, 0.0f);
+            if (col >= 5)
+            {
+                if (acid)        set (GenField::AcidColour, 0, kAcidWidths[(size_t) (col - 5)]);
+                else if (chords) set (GenField::ChordCount, kChordCounts[(size_t) (col - 5)], 0.0f);
+                else if (role == kRoleMelody) set (GenField::Range, col - 4, 0.0f);
+            }
             break;
         case 6: set (GenField::Density, 0, fv); break;
-        case 5: set (GenField::Change,  0, fv); break;
-        case 4: set (GenField::Smooth,  0, fv); break;
-        case 3: set (GenField::Length, kGenLengths[(size_t) col], 0.0f); break;
+        case 5:
+            if (chords) { if (col < numChordStyles()) set (GenField::ChordStyle, col, 0.0f); }
+            else        set (acid ? GenField::AcidSlide : GenField::Change, 0, fv);
+            break;
+        case 4: set (acid ? GenField::AcidAccent : GenField::Smooth, 0, fv); break;
+        case 3:
+            if (chords)    { if (col < 4) set (GenField::ChordColour, col, 0.0f); }
+            else if (acid) set (GenField::AcidJump, 0, fv);
+            else           set (GenField::Length, kGenLengths[(size_t) col], 0.0f);
+            break;
         case 2: if (col < 7) set (GenField::Octave, col + 1, 0.0f); break;
+        case 1:
+            if (col == 0) set (GenField::Keep, a.gen.lockRhythm ? 0 : 1, 0.0f);
+            if (col == 1) set (GenField::Keep, a.gen.lockPitch  ? 0 : 2, 0.0f);
+            if (col >= 3 && ! acid && ! chords) set (GenField::Phrase, 0, (float) (col - 3) / 4.0f);
+            break;
         default: break;
     }
 }
@@ -1057,6 +1089,8 @@ void Surface::handleActs (const Project& proj, const Context& ctx, int id, bool 
     {
         static const View launch[5] { View::Gen, View::Note, View::Mod, View::Scale, View::Arrange };
         if (col < 5) setView (launch[col]);
+        else if (const Mode m = proj.acts[(size_t) ctx.focusAct].mode; m == Mode::Mono || m == Mode::Poly)
+            out.push_back ({ Command::Type::ToggleCanon, ctx.focusAct, 0, 0, col - 5 });
         return;
     }
     if (row == 0 && col < (int) kActRates.size())
@@ -1528,22 +1562,46 @@ void Surface::renderGen (const Project& proj, const Context& ctx, Frame& f) cons
         return;
     }
 
-    const Rgb roleCol[3] { rgbFromARGB (palette::kMono), Rgb { 0, 40, 127 }, rgbFromARGB (palette::kPoly) };
+    const int role = pitchedRole (a);
+    const bool acid = role == kRoleAcid, chords = role == kRoleChords;
+    const Rgb cGold { 127, 90, 0 }, cMag { 110, 0, 90 }, cTeal { 0, 90, 110 }, cYel { 110, 110, 0 };
+    const Rgb roleCol[3] { rgbFromARGB (palette::kMono), Rgb { 0, 40, 127 },
+                           a.mode == Mode::Poly ? rgbFromARGB (palette::kPoly) : Rgb { 90, 127, 0 } };
+    const int rolePad = role == kRoleBass ? 1 : role == kRoleMelody ? 0 : 2;
     for (int c = 0; c < 3; ++c)
-    {
-        const bool avail = c < 2 || a.mode == Mode::Poly;
-        f[(size_t) padId (7, c)] = ! avail ? kOff : g.melRole == c ? roleCol[c] : dim (roleCol[c], 0.12f);
-    }
-    f[(size_t) padId (7, 4)] = g.melFollowAct >= 0 ? Rgb { 0, 120, 60 } : Rgb { 0, 12, 6 };
+        f[(size_t) padId (7, c)] = rolePad == c ? roleCol[c] : dim (roleCol[c], 0.12f);
+    if (! chords)
+        f[(size_t) padId (7, 4)] = g.melFollowAct >= 0 ? Rgb { 0, 120, 60 } : Rgb { 0, 12, 6 };
     for (int c = 5; c < 8; ++c)
-        f[(size_t) padId (7, c)] = c - 4 <= g.melRange ? (c - 4 == g.melRange ? kColGen : dim (kColGen, 0.3f)) : kFaint;
-    fader (f, 6, g.melDensity, Rgb { 127, 90, 0 });
-    fader (f, 5, g.melChange,  Rgb { 110, 0, 90 });
-    fader (f, 4, g.melSmooth,  Rgb { 0, 90, 110 });
-    for (int c = 0; c < 8; ++c)
-        f[(size_t) padId (3, c)] = kGenLengths[(size_t) c] == g.melLength ? Rgb { 110, 110, 0 } : dim (Rgb { 110, 110, 0 }, 0.1f);
+    {
+        Rgb col = kOff;
+        if (acid)        col = g.acidColour + 0.01f >= kAcidWidths[(size_t) (c - 5)] ? kColGen : kFaint;
+        else if (chords) col = g.chordCount == kChordCounts[(size_t) (c - 5)] ? kColGen : dim (kColGen, 0.12f);
+        else if (role == kRoleMelody)
+            col = c - 4 <= g.melRange ? (c - 4 == g.melRange ? kColGen : dim (kColGen, 0.3f)) : kFaint;
+        f[(size_t) padId (7, c)] = col;
+    }
+    auto pick = [&] (int row, int count, int chosen, Rgb col)
+    {
+        for (int c = 0; c < count; ++c) f[(size_t) padId (row, c)] = c == chosen ? col : dim (col, 0.12f);
+    };
+    fader (f, 6, g.melDensity, cGold);
+    if (chords) pick (5, numChordStyles(), g.chordStyle, cMag);
+    else        fader (f, 5, acid ? g.acidSlide : g.melChange, cMag);
+    fader (f, 4, acid ? g.acidAccent : g.melSmooth, cTeal);
+    if (chords)    pick (3, 4, g.chordColour, cYel);
+    else if (acid) fader (f, 3, g.acidJump, cYel);
+    else
+        for (int c = 0; c < 8; ++c)
+            f[(size_t) padId (3, c)] = kGenLengths[(size_t) c] == g.melLength ? cYel : dim (cYel, 0.1f);
     for (int c = 0; c < 7; ++c)
         f[(size_t) padId (2, c)] = c + 1 == g.melOctave ? kColLength : dim (kColLength, 0.12f);
+    const Rgb keep { 127, 40, 20 };
+    f[(size_t) padId (1, 0)] = g.lockRhythm ? keep : dim (keep, 0.12f);
+    f[(size_t) padId (1, 1)] = g.lockPitch  ? keep : dim (keep, 0.12f);
+    if (! acid && ! chords)
+        for (int c = 3; c < 8; ++c)
+            f[(size_t) padId (1, c)] = (float) (c - 3) / 4.0f <= g.melPhrase + 0.01f ? Rgb { 0, 100, 40 } : kFaint;
 }
 
 void Surface::renderKeys (const Project& proj, const Context& ctx, Frame& f) const
@@ -1660,6 +1718,12 @@ void Surface::renderActs (const Project& proj, const Context& ctx, Frame& f) con
     }
     const Rgb launch[5] { kColGen, kColNote, kColMod, kColScale, kColArrange };
     for (int c = 0; c < 5; ++c) f[(size_t) padId (1, c)] = dim (launch[c], 0.5f);
+    if (a.mode == Mode::Mono || a.mode == Mode::Poly)
+        for (int v = 0; v < kNumCanonVoices; ++v)
+        {
+            const Rgb col = rgbFromARGB (palette::canonARGB (v));
+            f[(size_t) padId (1, 5 + v)] = a.canon[(size_t) v].on ? col : dim (col, 0.12f);
+        }
     for (int c = 0; c < (int) kActRates.size(); ++c)
         f[(size_t) padId (0, c)] = juce::jlimit (1, 64, a.seqRateDivision) == kActRates[(size_t) c]
                                        ? Rgb { 90, 90, 90 } : Rgb { 8, 8, 8 };

@@ -919,6 +919,83 @@ slot rides on the factory colour, lane-menu colour kept, Classic ignores
 slots), LinnStrumentTests (yellow Poly -> Yellow LED).
 **Next:** in Logic, Settings > Display: give Mono / Poly / Arp colours and
 a few drum sounds theirs, check the rail, grid and Pads panel follow.
+Themes + generation merged (2026-12-22, v0.19.0): the theme work (v0.16.0 to
+v0.18.0 on main) and the generation batch below are one tree now. The Voices
+panel, voice / loop marks and the transpose tags are themed (new token
+`cellLock`; 1-bit: steps past the rhythm loop hatched UNDER the notes, canon
+voices outlined columns, marks on stamped Song / Block cells in paper). **Gates**:
+a short note's pad stops where the sound does and the rest of the step is
+left EMPTY (Steve: silence is space, not a line). Settings > Display > "Mark
+the silence after short notes" (machine pref `ui-note-gaps.txt`, default off,
+`ui::showNoteGaps()`) brings back the 1-bit line / Classic faded tail. Mono
+slides draw full (they hold to the next note).
+DRUM notes are always one full pad in every theme (Steve: drums are triggers).
+UISnapshot scenes `mono` (every gate length + slides) and `voices`.
+Generation batch (2026-12-22, v0.19.0; built as v0.16.0 beside the themes, renumbered in the merge), picked by Steve from the review:
+**EVENT QUEUE (bug fix)**: ratchet and arp repeats that belonged to a later
+buffer were clamped into the current one, so they bunched up (x4 at 512
+samples: 500 / 511 / 511 / 511 ms). `Sequencer::schedule` now books them in
+a fixed `pendingEvents[512]` and each block plays what is due; stop, panic,
+mute and relocate empty it. The bend sweep is queued too.
+**`Source/ActVoices.h`** = pure functions shared by the Sequencer and the
+MIDI export: ratchet shape, separate loops, canon voices, slide hold.
+Anything that changes what a Mono / Poly step plays goes there, never into
+one of the two callers. SequencerSongTests `checkExportMatches` plays an Act
+live at two buffer sizes and compares it with the exported file: add a case
+there for every new playback feature.
+**SHAPED RATCHETS**: `GridStep::ratchetCurve / Fade / Pitch` (int8, sit in
+the padding after `trig`; GridStep is still 80 bytes, static_asserted).
+**SEPARATE LOOPS**: `Act::loops` (rhythm / pitch / velocity length, per
+note or per step). The published `currentActStep` is the rhythm's step; CC
+lanes follow the Act's own step. **CANON VOICES**: `Act::canon[3]` (delay,
+rate, reverse, invert, transpose, level, channel), type-3 boundaries.
+**SLIDES** hold until the next onset (swing and nudge included);
+`Act::slideStyle` Bend (default) or Legato (overlap only, for 303s).
+**CELL TRANSPOSE**: `plock_id::degree` (scale steps) plus the existing
+p-locks, one shared menu (`addLockSubmenu`) for steps, Block and Song cells;
+`lockSummary` draws the corner tag.
+**GEN**: `generateAct` is the one entry point (editor, hub, tests).
+ACID role (`kRoleAcid`, Mono only; CHORDS is Poly only), PHRASE
+(`melPhrase`, 0 in old sessions = the raw Turing machine), five chord
+styles with colour and count. **DICE LOCKS**: `applyGenLocks` (keep rhythm /
+keep pitches / padlocked drum lanes / selected steps) runs after every
+generator or random tool. During a knob sweep it protects the pattern from
+BEFORE the take (`variation.versions[index-1]` in the editor, `genBase` in
+the hub), or density down and up again would lose notes.
+**UI**: rail Voices button -> `UI/VoicesPanel.h` (shares GEN's dock, one at
+a time), GEN Keep... menu, Inspector shape sliders, voice / loop markers in
+the grid (`setVoiceMarks`, repaints only the columns that moved).
+**CONTROLLERS**: Launchpad GEN view has Acid / Chords pages, keep pads and
+phrase (row 1); ACTS row 1 cols 5-7 toggle canon voices. LinnStrument goes
+through the same commands.
+**TD-3**: accent (velocity > ~96) and slide (overlap) facts come from user
+forums, not a manual. Untested on hardware.
+**Next:** in Logic: Acid on a TD-3 (accents, slides), a x4 ratchet with
+Speed up + Climb, Pitch loop 5 over 16 steps, Voice 2 three steps late a
+third up, one Act stamped four times with cell transposes.
+Finer steps batch (2026-12-22, v0.20.0): **LINES INSIDE STEPS** (Settings >
+Display, `ui::stepLines()`, machine pref `ui-step-lines.txt`, off / 2 / 3 / 4):
+ticks on the row rules in 1-bit themes, faint lines in Classic, not in Drum.
+Mono / Poly note ends snap to them (`endSnapParts`), Alt = free. **NOTE ENDS
+ARE DRAWN WHERE THEY SOUND**: the engine plays `lengthSteps * gate`, but the
+grid used to draw `lengthSteps - 1 + gate`, so long notes with a short gate
+looked longer than they were. Playback is unchanged; the drawing is fixed, and
+an edge drag now sets the gate too so the note ends in the step you drag to.
+**SPLIT STEPS** (rate menu, `Source/GridSplit.h`, `splitCurrentAct`): doubles
+steps, length and rate, same sound. What is measured in steps doubles there;
+what COUNTS steps (swing, transport modes, accents, locked chance, nudge
+range) reads `Act::gridSplit` through `actTransport` / `actSwingPpq` /
+`accentStep` / `chanceStep` / `stepNudge` in SeqHelpers.h. RULE: never call
+`applyTransportMode` or `swingOffsetPpq` directly for an Act. Split ratchets
+keep their timing through `GridStep::ratchetSpan` (still 80 bytes). Drum pads
+stay one step wide, so their note-off comes sooner. Not split: Arp (columns
+are triggers), over 32 steps, finer than 1/32T. The other modes' stashed
+patterns split too (a stashed Arp pattern only sounds the same if it fired an
+even number of times per step); steps past 32 that were not playing are lost
+(undo brings them back). SequencerSongTests 41 splits 240 random Acts (twice
+where possible) and compares every note.
+**Next:** in Logic: Lines at 4, drag note ends; split a swung bassline, add
+notes in between.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
@@ -1002,7 +1079,10 @@ a few drum sounds theirs, check the rail, grid and Pads panel follow.
   `g.getClipBounds()`; the 60fps playhead repaint pays for everything else in
   the function otherwise.
 - **`juce::Font(FontOptions)` heap-allocates on every construction** in JUCE 8.
-  Hoist to `static const juce::Font` rather than constructing per row/cell.
+  Hoist to a static rather than constructing per row/cell, and never let it be
+  destroyed: `static const auto& f = *new juce::Font (...)`. A static Font torn
+  down at process exit aborts the host as it quits (mutex lock failed in
+  `~CoreTextTypeface`; found 2026-12-22 in the theme font cache).
 - **Timers must be change-gated.** An unconditional `repaint()` in a
   `timerCallback` draws identical pixels forever. Keep a low-frequency safety
   net (~every 30th tick) rather than repainting every tick.
@@ -1044,7 +1124,7 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Modes:** Mono / Poly / Drum / Arp / Chord
 - **Settings modal tabs:** Presets / MIDI / Clock / Display / Controllers
 - **Controllers:** Launchpad (8 views + on-screen Pads), LinnStrument (scale lights or 16x8 UFM grid)
-- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Inspect, MOD, Pads)
+- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Voices, Inspect, MOD, Pads)
 - **LFOs:** rail MOD button, not a Settings tab (moved out 2026-07-30)
 - **LFOs:** 4 per Act
 

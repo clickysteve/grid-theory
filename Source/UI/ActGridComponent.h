@@ -70,6 +70,21 @@ public:
         transportActive = transportPlaying;
     }
 
+    // Where the separate loops and the canon voices are (absolute steps, -1 =
+    // nothing to show). Repaints only the columns that changed.
+    struct VoiceMarks
+    {
+        int rhythm = -1, pitch = -1, velocity = -1;
+        std::array<int, 3> canon { -1, -1, -1 };
+        bool operator== (const VoiceMarks& o) const
+        { return rhythm == o.rhythm && pitch == o.pitch && velocity == o.velocity && canon == o.canon; }
+    };
+    void setVoiceMarks (const VoiceMarks& m);
+
+    // The Cmd-drag column selection: false when there is none.
+    bool getSelectedSteps (int& from, int& to) const
+    { from = selBegin; to = selEnd; return hasSelection(); }
+
     // Vertical zoom for pitched modes (Mono/Poly/Arp): change how many scale
     // rows are visible — fewer rows = taller cells. Positive delta zooms IN.
     // Clamped 8..21; persisted on Project::pitchedVisibleRows.
@@ -94,6 +109,7 @@ public:
     Focus getFocus() const;
     void  setFocus (int absStep, int noteIdx);
     void  clearFocus();
+    void  clearSelection();
     void  setShowFocus (bool shouldShow) { if (showFocus != shouldShow) { showFocus = shouldShow; repaint(); } }
     std::function<void()> onFocusChanged;
 
@@ -151,6 +167,8 @@ private:
     // Per-lane playhead step for polymetric drum lanes (-1 = lane follows the
     // Act, drawn by the ordinary column playhead).
     std::array<int, 16> lanePlayheadStep;
+    VoiceMarks voiceMarks;
+    void paintVoiceMarks (juce::Graphics& g);
     float playheadPhase = 0.0f;      // 0..1 within the current step
     bool  transportActive = false;
     // Region painted by the playhead last frame — timerCallback repaints only
@@ -196,7 +214,6 @@ private:
     std::vector<gridtheory::GridStep> stepClipboard;
 
     bool hasSelection() const { return selBegin >= 0 && selEnd >= selBegin; }
-    void clearSelection();
     void showSelectionMenu (juce::Point<int> screenPos, int clickAbsStep);
     void paintSelectionOverlay (juce::Graphics& g);
     ControllerWindow controllerWindow;
@@ -237,6 +254,15 @@ private:
     void showCcLaneMenu (juce::Point<int> screenPos);
     bool showFocus = false;
     void notifyFocus() { repaint(); if (onFocusChanged) onFocusChanged(); }
+    // Width of one column, padding included.
+    int   columnWidth() const;
+    // Does this note stop at its gate's share of the steps it covers? Not
+    // drums (triggers), Mono slides (held to the next note) or Arp columns.
+    static bool endsWhereDrawn (const gridtheory::Act& act, const gridtheory::Note& n);
+    // Parts per step a note's end snaps to, 1 = whole steps only.
+    static int  endSnapParts (const gridtheory::Act& act, const gridtheory::Note& n);
+    // Is x on this note's end, where a drag resizes it?
+    bool  onNoteEnd (int x, const gridtheory::Act& act, const gridtheory::Note& n, int originCol, int row) const;
     float dragStartVelocity = 0.0f;
     float dragStartGate     = 0.0f;
     int   dragStartLengthSteps = 1;

@@ -45,7 +45,7 @@ route through IAC loopback instead:
 
 1. Open **Audio MIDI Setup** (`/Applications/Utilities`). Double-click the
    IAC Driver, tick "Device is online". Bus 1 is created by default.
-2. In Grid Theory: **Tools → MIDI output → Send to device → IAC Driver
+2. In Grid Theory: **Settings → MIDI → MIDI output device → IAC Driver
    Bus 1**. The plugin now mirrors its output to that virtual MIDI port.
 3. Create a second track in Logic, set its input to *IAC Driver Bus 1*, arm
    it, hit record. Notes land as a normal MIDI region.
@@ -63,7 +63,8 @@ Mode is set per plugin instance and determines what the grid represents:
 | Chord | Scale degree (I–VII)      | 1 (chord)       | Yes               | Chord on scale degree     |
 
 - **Mono** — one note per step; placing a note on a different row in the same
-  column replaces it. Supports slide (portamento) between consecutive notes.
+  column replaces it. A note with **Slide** is held until the next one starts,
+  so a mono synth glides into it: see Slides below.
 - **Poly** — multiple notes per step (default cap 8, max 16). See Chord
   Assist below for building chords quickly.
 - **Drum** — rows are lanes, each mapped to a MIDI note (default GM drum
@@ -92,27 +93,27 @@ Interaction patterns are consistent across Act, Block, and Song panels:
 - **Right-click** for context menu (trig conditions, ratchet count, etc).
 - **Drag-select** (Cmd+drag) across step columns for range operations —
   right-click inside the selection for copy / cut / paste / nudge / reverse
-  / clear.
+  / clear. While steps are selected, the generator and the random tools
+  change only those steps.
 - **Click-and-drag on a placed note**: vertical drag adjusts velocity,
   horizontal drag adjusts gate length. Grabbing the right edge of a note and
-  dragging extends its length across multiple steps.
-
-### Start from...
-
-An empty Act shows a card over the grid: **Beat**, **Bassline**, **Chords**
-or **Melody**. Each one picks the mode, writes a first pattern with the
-generator and opens the GEN panel so you can steer it. A bassline or melody
-follows the song's chord track (or the first Poly Act with chords) and takes
-its length, so the two loop together. Starting from Chords also makes that
-Act the chord track if there is none yet. Clicking the grid anywhere else
-still draws notes as usual.
+  dragging extends its length across multiple steps. A note shorter than its
+  step is drawn shorter and the silence after it is left empty; Settings >
+  Display > **Mark the silence after short notes** draws it instead. Drum
+  notes are always full blocks.
+- **Finer note lengths**: Settings > Display > **Lines inside steps** draws
+  lines that cut each step into 2, 3 or 4, and note ends snap to them. Hold
+  Alt while dragging to end a note anywhere. Mono and Poly only.
+- **Split steps** (in the step rate menu): turns 16 steps of 1/16 into 32
+  steps of 1/32 that sound the same, so you can put notes in between. Works
+  on patterns of up to 32 steps, down to 1/32, in every mode except Arp.
 
 ### Inspector
 
 **Inspect** on the left rail docks a column beside the grid showing one note
 and its step, every setting editable: pitch up or down (Shift for an
 octave), velocity, length, gate, chance, slide (Mono), delete, and for the
-step its ratchet, nudge, condition and mute. Placing a note, grabbing its
+step its ratchet (and the ratchet's shape), nudge, condition and mute. Placing a note, grabbing its
 edge or right-clicking it shows it there; **Shift-click** shows a note
 without changing it (a plain click on a note removes it). Each slider drag
 is one undo step.
@@ -141,13 +142,62 @@ through so you can hear it.
 
 ### Chord track
 
-Pick one Poly Act as the song's chord track with the **Follow** chip (or let
-the start card do it). Mono, Poly and Arp Acts can then follow it as they
+Pick one Poly Act as the song's chord track with the **Chords...** chip. Mono, Poly and Arp Acts can then follow it as they
 play: **Transpose in key** moves a riff by each chord's root, counted in the
 Act's scale, so it stays in key; **Snap to chord tones** pulls each note to
 the nearest note of the chord. The notes you wrote stay as they are. The
 progression runs against the song's timeline, so it carries on across Act
 and Block switches, and a gap in the track holds the last chord.
+
+### Ratchets and their shape
+
+Right-click a step for **Ratchet**: 2 to 8 repeats inside the step. Under
+**Shape** the repeats can speed up or slow down, fade out or build up, and
+climb or fall through the scale (Bouncing ball and Riser combine them). The
+Inspector has a slider for each. Repeats land where they should at any
+buffer size, and MIDI export writes them out.
+
+### Transposing a Block or Song cell
+
+Right-click a cell in the Block or Song strip and open **Change while this
+cell plays**: transpose in key (by scale steps), by semitones or by octave,
+or override velocity, gate or ratchet. One Act can then be a whole
+progression: stamp it four times and move the second, third and fourth. The
+change shows in the cell's corner (`+3` scale steps, `-2s` semitones, `+1o`
+octaves, `*` anything else). The same menu on a step is **P-locks**. In a
+Drum Act, transposing in key does nothing; semitones and octave change the
+MIDI note, so they reach other drums.
+
+### Voices: separate loops and canons (Mono and Poly)
+
+**Voices** on the left rail opens a panel under the grid.
+
+**Loops** split the pattern into its parts. **Rhythm** loops over the first
+steps of the Act, **Pitch** and **Velocity** each loop over their own
+number of notes, so a 5-note tune over a 16-step rhythm keeps landing
+differently. **Moves per note** advances the pitch and velocity loops each
+time a note plays; switch it to **Moves per step** and they run with the
+clock instead. All the way left is off.
+
+**Voice 2 to 4** are extra playheads on the same notes. Each one enters
+**After** some steps, at its own speed (x1/4 to x4), moved up or down in
+key, at its own level, backwards (**Reverse**) or mirrored (**Invert**), and
+on its own MIDI channel if you want it on another synth. Two voices a few
+steps apart make a round; speeds of x1 and x3/4 drift apart and meet again.
+On a mono synth give each voice its own channel, or they steal each other's
+notes.
+
+On the grid each voice's position is a tinted column in its colour. The
+rhythm (red) and pitch (yellow) loops have a cap at the top, velocity
+(blue) one at the bottom, and steps past the rhythm's end are dimmed.
+Dragging the Act out as MIDI exports the full cycle, up to 64 bars.
+
+### Slides
+
+**Feel → Slides** (Mono) picks how a slide is sent: **Overlap + pitch-bend
+sweep** also bends between notes up to 2 semitones apart, **Overlap only**
+just holds the note into the next one, which is what a 303-style synth or
+any mono synth with glide listens for. Turning on Acid picks Overlap only.
 
 ### Step conditions
 
@@ -216,9 +266,14 @@ parts without switching to Chord mode.
 Click **Gen** on the left rail to open the generator under the grid. It
 writes the current Act from a handful of knobs, and every knob re-renders
 the pattern as you move it, so you can steer it while it plays. **Dice**
-rolls a new seed (same knobs, new pattern); the bar over the grid lets you
-step back through the seeds you have tried, keep one or revert to what you
-had. Undo works throughout. Settings are saved with each Act.
+rolls a new seed (same knobs, new pattern); Cmd+Z steps back through the
+takes, then to what you had. Settings are saved with each Act.
+
+**Keep...** protects part of what is there. In Mono and Poly, keep the
+rhythm and roll new pitches, or keep the pitches and roll a new rhythm. In
+Drum, padlock any drum (also in its lane menu; it shows a `K`) and Dice,
+Thin, Thicken and the Tools leave it alone. Select steps on the grid first
+(Cmd+drag) to change only those.
 
 **Melody and Bass (Mono and Poly)** work like a Turing Machine: a loop of
 **Length** steps that repeats, with **Change** deciding how often a note
@@ -227,14 +282,31 @@ little drifts it slowly; all the way up is a new note every step. **Next**
 turns the loop one more pass, so with a bit of Change you can nudge a phrase
 along until it says what you want. Notes always sit in the Act's scale.
 **Density** sets how many steps play, **Range** and **Octave** where it
-sits, and **Smooth** keeps it moving by step instead of leaping. Pick a Poly
+sits, and **Smooth** keeps it moving by step instead of leaping. **Phrase**
+gives it a shape: an opening idea, an answer, the idea again and an ending
+on the key note. At 0 the machine runs free. Pick a Poly
 Act under **Chords** and the melody lands chord tones on the beats, or, in
 **Bass**, plays roots, fifths and octaves that follow the chords.
 
-**Chords (Poly)** writes a four-chord progression in the Act's key (one
-chord per quarter of the Act), stacked in thirds, with **Smooth** choosing
-inversions that move as little as possible and **Density** setting the
-rhythm from held chords to stabs and pushes. **Next** picks the next
+**Acid (Mono)** writes 303-style basslines: mostly the root, with octave
+**Jumps**, **Slides** into the next note and loud **Accents**. **Notes**
+goes from root only to the full scale, **Length** sets the loop. It can
+follow a chord Act too.
+
+To play a real 303-style box such as a Behringer TD-3 over MIDI, put Grid
+Theory's Act on the synth's channel and send it to the device (Settings →
+MIDI → MIDI output device). Accents go out at velocity 121 and other notes
+at 57; slides are overlapping notes. Those two rules come from TD-3 owners'
+reports, not from a manual, and have not been tried on the hardware yet. If
+accents do not trigger, check the synth's accent threshold.
+
+**Chords (Poly)** writes a progression in the Act's key with 1 to 8
+**Changes**. The style picks how it moves: **Classic**, **Wander**,
+**Borrowed** (chords from the parallel key), **Jazz** or **Tonnetz** (each
+chord shares two notes with the last). Stack triads, 7ths, 9ths or sus
+chords. **Smooth** chooses inversions that move as little as possible and
+**Density** sets the rhythm from held chords to stabs and pushes. Borrowed
+and Tonnetz chords can leave the scale on purpose. **Next** picks the next
 progression.
 
 **Beat (Drum)** writes a groove in a style (House, Techno, Electro, Funk,
@@ -263,8 +335,7 @@ left exactly as you had it, so you can keep a hand-played kick and let
 Breakery write the hats. It never changes the Act length, lane loop lengths,
 swing or rate, never touches lanes it does not recognise (the default kit's
 FX lane included), and only turns a stroke into a ratchet when that drum is
-alone on its step. Dice, Next and Keep / Revert work as for every other
-generator. The Breakery is MIT licensed.
+alone on its step. The Breakery is MIT licensed.
 
 Right-click **Gen** (or press **Tools** in the panel) for the transforms
 below.
@@ -275,20 +346,10 @@ Available from the rail's Gen button (right-click, or Tools in the panel):
 
 - **Euclidean** — distribute N notes evenly across M steps.
 - **Randomise-within-scale** — fill empty cells with random in-scale notes.
-- **Musical pattern presets** — four-on-floor, syncopated, Latin, breakbeat,
-  etc. (especially useful in Drum mode).
+- **Pattern presets** — four on the floor, offbeat eighths, backbeat.
 - **Invert** — flip grid content vertically (pitch mirror).
 - **Reverse** — flip grid content horizontally (step mirror).
 - **Transpose** — shift all notes ±N semitones or ±N scale degrees.
-
-### Keep or revert a variation
-
-The generator's Dice and Next, and Mutate, Evolve, Humanize and Randomise
-(in the Tools menu), open a small bar over the grid. **Again** rolls another variation from the one showing,
-the arrows step back and forth through the versions made so far, **Keep**
-closes the bar on the current one and **Revert** goes back to the pattern
-as it was before the first variation. Any other edit to the Act ends the
-run, and every step is undoable with Cmd+Z.
 
 ### Preview / audition
 
@@ -303,8 +364,7 @@ Four LFO slots per Act (sine, triangle, saw, square, sample-and-hold, AHD
 envelope, velocity follower, or a shape you draw: 16 points, stepped or
 smoothed, drawn with the mouse in the MOD panel or on a Launchpad; choosing
 Drawn starts from the shape you were on), tempo-synced or free-rate. Each can target an
-internal parameter (velocity, gate length, swing offset, probability bias,
-Act rate, any p-lockable parameter) and/or emit as MIDI CC output — so an
+internal parameter (velocity, gate length or note chance) and/or emit as MIDI CC output — so an
 LFO can modulate Grid Theory's own playback and drive an external synth's
 mod wheel or filter cutoff simultaneously.
 
@@ -312,14 +372,12 @@ mod wheel or filter cutoff simultaneously.
 
 - **Note out** — each Act has its own MIDI channel, so different Acts can
   drive different synths.
-- **CC out**: from LFOs configured with a CC destination, from CC lanes,
-  or from p-locks targeting CC parameters.
+- **CC out**: from LFOs with a CC destination and from CC lanes.
 - **Note in**: recording into the grid with **Rec** (overdub while
   playing, step input while stopped; see Recording). In Arp mode, Note In
   is the held-chord source.
-- **CC in** — MIDI Learn: right-click any knob/parameter → "MIDI Learn" →
-  move your hardware controller.
-- **Program Change in** — switches Acts (PC 0–15 → Act A–P).
+- **CC in** — one controller can pick the Act: Settings → MIDI → **Learn
+  next CC**, then move it.
 
 ### DAW routing recipes
 
@@ -377,9 +435,13 @@ row, and the Pro MK3 and 2015 Pro have direct buttons (table below).
     tap to draw a ramp.
 - **GEN**: the generator on the pads. Drum: the top two rows pick the beat
   style, then faders for density, syncopation, ghosts, hats and fills.
-  Mono / Poly: role (melody, bass, chords), follow-the-chords and range on
-  top, faders for density, change and smooth, then register length and
-  octave. Bottom row: DICE, NEXT, then THIN / THICKEN (Drum) or octave
+  Mono / Poly: role on top (melody, bass, and acid in Mono or chords in
+  Poly), follow-the-chords and range beside it. Melody and Bass have faders
+  for density, change and smooth, then register length and octave. Acid has
+  density, slides, accents and jumps, with the note choice top right. Chords
+  has density, five styles, smooth, then what is stacked (triads, 7ths,
+  9ths, sus), with 2 / 4 / 8 changes top right. Second row from the bottom:
+  keep the rhythm, keep the pitches, then the phrase amount. Bottom row: DICE, NEXT, then THIN / THICKEN (Drum) or octave
   down / up, then MUTATE, HUMANIZE, rotate left / right. Moving a fader
   re-renders the current take; UNDO steps back through takes. Arp Acts get
   the transforms only.
@@ -393,9 +455,10 @@ row, and the Pro MK3 and 2015 Pro have direct buttons (table below).
 - **ACTS**: top two rows pick Acts (hold one and tap another to copy it
   there), next two rows pick Blocks, then Mono / Poly / Drum / Arp and Act
   lengths, SEQ / SONG and the four START pads (Beat, Bass, Chords,
-  Melody: they pulse while the Act is empty and do what the START card
-  does), a launcher row for GEN / NOTE / MOD / SCALE / ARRANGE, and the
-  Act's step rate.
+  Melody: they pulse while the Act is empty; each picks the mode and writes
+  a first pattern), a launcher row for GEN / NOTE / MOD / SCALE / ARRANGE
+  with canon voices 2-4 on its right (Mono / Poly), and the Act's step
+  rate.
 - **ARRANGE**: the focused Block's cells (32 at a time, Left / Right). The
   bottom two rows are Act brushes (default: the Act you have selected);
   tap a cell to paint it, tap it again to empty it, hold one cell and tap
@@ -535,8 +598,7 @@ repository's unreleased 2.4.0) sets the size by itself.
 
 - **Clock source** — Host-sync (default), Internal, or MIDI-slave. Tap tempo
   available on Internal clock.
-- **Swing** — per-Block.
-- **Micro-timing** — per-Act humanisation knob.
+- **Swing** — per Act, under **Feel**; a drum lane can have its own.
 - **Panic** (all notes off) and **Global Mute** — top-bar buttons, both
   automatable.
 - **Block Freeze** — pauses Block advancement while the current Act keeps

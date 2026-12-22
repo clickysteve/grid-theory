@@ -1,6 +1,9 @@
 // Generators.cpp: see Generators.h for the musical design.
 
 #include "Generators.h"
+#include "Breakery.h"
+#include "ActVoices.h"
+#include <cstring>
 #include "ChordTrack.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
@@ -175,34 +178,178 @@ ChordMap chordMapBySourceStep (const Act& src)
 // Chords
 // ===========================================================================
 
+namespace
+{
+    enum ChordStyle { kChordClassic = 0, kChordWander, kChordBorrowed, kChordJazz, kChordTonnetz };
+    const char* const kChordStyleNames[] = { "Classic", "Wander", "Borrowed", "Jazz", "Tonnetz" };
+
+    enum Quality { kMaj, kMin, kDim, kDom, kHalfDim };
+
+    // A chord as semitones above the key, or as a scale degree (row >= 0),
+    // which is then stacked in the Act's own scale.
+    struct ChordSpec { int row = -1; int semis = 0; Quality q = kMaj; };
+
+    void chordTones (Quality q, int colour, std::vector<int>& out)
+    {
+        const bool minorish = q == kMin || q == kDim || q == kHalfDim;
+        const int third = minorish ? 3 : 4;
+        const int fifth = (q == kDim || q == kHalfDim) ? 6 : 7;
+        const int seventh = q == kMaj ? 11 : q == kDim ? 9 : 10;
+        out = { 0, colour == 3 ? 5 : third, fifth };
+        if (colour == 1 || colour == 2) out.push_back (seventh);
+        if (colour == 2)                out.push_back (14);
+    }
+
+    // Diatonic walk: tonic goes anywhere, the pre-dominants lead to the
+    // dominants, the dominants lead home. Weights by 0-based degree.
+    int nextDegree (int from, bool minor, Rng& rng)
+    {
+        static const std::array<float, 7> majorW[7] = {
+            { 0, .5f, .4f, 1, .9f, 1, .1f },   { .2f, 0, .2f, .3f, 1.2f, .2f, .3f },
+            { .1f, .5f, 0, .9f, .1f, 1, 0 },   { .8f, .6f, .1f, 0, 1, .3f, .1f },
+            { 1.1f, .1f, .2f, .5f, 0, .8f, 0 }, { .2f, .7f, .4f, 1, .6f, 0, 0 },
+            { 1.2f, 0, .4f, 0, 0, .3f, 0 } };
+        static const std::array<float, 7> minorW[7] = {
+            { 0, .15f, .6f, .9f, .6f, 1, .9f }, { .1f, 0, 0, .1f, 1.2f, 0, .2f },
+            { .2f, .1f, 0, .6f, .1f, .9f, .7f }, { .7f, .1f, .3f, 0, .8f, .4f, .8f },
+            { 1.1f, 0, .1f, .3f, 0, .7f, .2f }, { .3f, .2f, .7f, .5f, .3f, 0, 1 },
+            { .9f, 0, .8f, .3f, .1f, .8f, 0 } };
+        return juce::jmax (0, rng.weighted ((minor ? minorW : majorW)[juce::jlimit (0, 6, from)]));
+    }
+
+    std::vector<ChordSpec> makeProgression (const GenSettings& g, bool minor, int deg, int count)
+    {
+        std::vector<ChordSpec> out;
+        const int gen = juce::jmax (0, g.generation);
+        const int style = juce::jlimit (0, numChordStyles() - 1, g.chordStyle);
+
+        if (style == kChordClassic || (style == kChordWander && deg != 7))
+        {
+            // Progressions as 0-based scale degrees. Scales with a minor third
+            // get the minor set (i, VI, III, VII...), the rest the major set.
+            static const int majorProgs[][4] = {
+                { 0, 4, 5, 3 }, { 5, 3, 0, 4 }, { 0, 5, 3, 4 }, { 1, 4, 0, 0 },
+                { 0, 3, 4, 3 }, { 0, 2, 3, 4 }, { 3, 4, 2, 5 }, { 0, 3, 0, 4 },
+            };
+            static const int minorProgs[][4] = {
+                { 0, 5, 2, 6 }, { 0, 3, 4, 0 }, { 0, 6, 5, 6 }, { 0, 5, 3, 4 },
+                { 0, 2, 6, 5 }, { 0, 3, 6, 2 }, { 5, 6, 0, 0 }, { 0, 6, 3, 4 },
+            };
+            constexpr int numProgs = 8;
+            Rng rng (g.seed, 41);
+            const int which = rng.below (numProgs) + gen;
+            for (int c = 0; c < count; ++c)
+                // Eight changes run two progressions back to back.
+                out.push_back ({ (minor ? minorProgs : majorProgs)[(which + c / 4) % numProgs][c % 4], 0, kMaj });
+            return out;
+        }
+
+        Rng rng (g.seed ^ (juce::uint32) (gen * 7919), 42);
+        if (style == kChordWander || style == kChordBorrowed)
+        {
+            // Major-key chords borrowed from the minor (iv, bVI, bVII, bIII)
+            // and minor-key ones from the major and Phrygian (IV, V, bII).
+            struct Sub { int degree, semis; Quality q; };
+            static const Sub majorSubs[] = { { 3, 5, kMin }, { 5, 8, kMaj }, { 4, 10, kMaj }, { 2, 3, kMaj }, { 1, 8, kMaj } };
+            static const Sub minorSubs[] = { { 3, 5, kMaj }, { 4, 7, kDom }, { 1, 1, kMaj }, { 6, 7, kDom }, { 5, 9, kDim } };
+            static const int majorSemis[7] = { 0, 2, 4, 5, 7, 9, 11 };
+            static const Quality majorQ[7] = { kMaj, kMin, kMin, kMaj, kMaj, kMin, kDim };
+            static const int minorSemis[7] = { 0, 2, 3, 5, 7, 8, 10 };
+            static const Quality minorQ[7] = { kMin, kDim, kMaj, kMin, kMin, kMaj, kMaj };
+
+            int at = rng.chance (0.75f) ? 0 : (minor ? 5 : 3);
+            bool borrowed = false;
+            for (int c = 0; c < count; ++c)
+            {
+                if (c > 0) at = nextDegree (at, minor, rng);
+                // Land somewhere that wants to go round again.
+                if (c == count - 1 && count > 2 && at == 0) at = minor ? 6 : 4;
+                ChordSpec spec { at, 0, kMaj };
+                if (style == kChordBorrowed)
+                {
+                    spec = { -1, (minor ? minorSemis : majorSemis)[at], (minor ? minorQ : majorQ)[at] };
+                    // At least one borrowed chord per progression.
+                    if (c > 0 && (rng.chance (0.45f) || (! borrowed && c == count - 1)))
+                        for (const auto& sub : minor ? minorSubs : majorSubs)
+                            if (sub.degree == at) { spec = { -1, sub.semis, sub.q }; borrowed = true; break; }
+                }
+                out.push_back (spec);
+            }
+            return out;
+        }
+
+        if (style == kChordJazz)
+        {
+            using P = std::array<ChordSpec, 4>;
+            auto c = [] (int semis, Quality q) { return ChordSpec { -1, semis, q }; };
+            const P majors[] = {
+                P { c (2, kMin), c (7, kDom), c (0, kMaj), c (9, kDom) },
+                P { c (0, kMaj), c (9, kMin), c (2, kMin), c (7, kDom) },
+                P { c (4, kMin), c (9, kDom), c (2, kMin), c (7, kDom) },
+                P { c (0, kMaj), c (0, kDom), c (5, kMaj), c (5, kMin) },
+                P { c (5, kMaj), c (10, kDom), c (0, kMaj), c (9, kMin) },
+                P { c (0, kMaj), c (3, kMaj), c (8, kMaj), c (1, kMaj) },
+            };
+            const P minors[] = {
+                P { c (2, kHalfDim), c (7, kDom), c (0, kMin), c (0, kMin) },
+                P { c (0, kMin), c (8, kMaj), c (2, kHalfDim), c (7, kDom) },
+                P { c (5, kMin), c (10, kDom), c (3, kMaj), c (8, kMaj) },
+                P { c (0, kMin), c (5, kMin), c (8, kDom), c (7, kDom) },
+                P { c (0, kMin), c (10, kDom), c (8, kMaj), c (7, kDom) },
+                P { c (0, kMin), c (3, kMaj), c (2, kHalfDim), c (7, kDom) },
+            };
+            while ((int) out.size() < count)
+            {
+                const auto& prog = (minor ? minors : majors)[rng.below (6)];
+                for (auto spec : prog)
+                {
+                    // Tritone substitution of a dominant.
+                    if (spec.q == kDom && rng.chance (0.25f)) spec.semis = (spec.semis + 6) % 12;
+                    out.push_back (spec);
+                }
+            }
+            out.resize ((size_t) count);
+            return out;
+        }
+
+        // Tonnetz: each change is a parallel, leading-tone or relative move,
+        // so two of the three notes stay put and the harmony drifts anywhere.
+        ChordSpec at { -1, 0, minor ? kMin : kMaj };
+        out.push_back (at);
+        int lastMove = -1;
+        while ((int) out.size() < count)
+        {
+            int move = rng.below (3);
+            if (move == lastMove) move = (move + 1 + rng.below (2)) % 3;   // undoing it goes nowhere
+            lastMove = move;
+            const bool maj = at.q == kMaj;
+            if (move == 1)      at.semis += maj ? 4 : -4;   // L
+            else if (move == 2) at.semis += maj ? -3 : 3;   // R
+            at.semis = ((at.semis % 12) + 12) % 12;
+            at.q = maj ? kMin : kMaj;
+            out.push_back (at);
+        }
+        return out;
+    }
+}
+
+int numChordStyles() { return (int) (sizeof (kChordStyleNames) / sizeof (kChordStyleNames[0])); }
+const char* chordStyleName (int index) { return kChordStyleNames[juce::jlimit (0, numChordStyles() - 1, index)]; }
+
 void generateChords (Act& act, const GenSettings& g)
 {
     const int  len = activeLength (act);
     const auto def = scaleDefinition (act.scale);
     const int  deg = def.count;
-
-    // Progressions as 0-based scale degrees. Scales with a minor third get
-    // the minor set (i, VI, III, VII...), everything else the major set.
-    static const int majorProgs[][4] = {
-        { 0, 4, 5, 3 }, { 5, 3, 0, 4 }, { 0, 5, 3, 4 }, { 1, 4, 0, 0 },
-        { 0, 3, 4, 3 }, { 0, 2, 3, 4 }, { 3, 4, 2, 5 }, { 0, 3, 0, 4 },
-    };
-    static const int minorProgs[][4] = {
-        { 0, 5, 2, 6 }, { 0, 3, 4, 0 }, { 0, 6, 5, 6 }, { 0, 5, 3, 4 },
-        { 0, 2, 6, 5 }, { 0, 3, 6, 2 }, { 5, 6, 0, 0 }, { 0, 6, 3, 4 },
-    };
     const bool minor = deg >= 3 && def.steps[2] == 3;
-    const auto& progs = minor ? minorProgs : majorProgs;
-    constexpr int numProgs = 8;
-    Rng rng (g.seed, 41);
-    const int which = (rng.below (numProgs) + juce::jmax (0, g.generation)) % numProgs;
-    const int* prog = progs[which];
+    const int  count = juce::jlimit (1, juce::jmin (8, len), g.chordCount);
+    const auto prog  = makeProgression (g, minor, deg, count);
 
     const float dens   = juce::jlimit (0.0f, 1.0f, g.melDensity);
     const float smooth = juce::jlimit (0.0f, 1.0f, g.melSmooth);
-    const int   voices = dens > 0.66f ? 4 : 3;
+    const int   colour = juce::jlimit (0, 3, g.chordColour);
     const int   baseOct = juce::jlimit (1, 7, g.melOctave);
-    const int   per    = juce::jmax (1, len / 4);
+    const int   per    = juce::jmax (1, len / count);
 
     auto pitchOfRow = [&] (int row) {
         const int oct = row >= 0 ? row / deg : -((-row + deg - 1) / deg);
@@ -213,16 +360,33 @@ void generateChords (Act& act, const GenSettings& g)
     for (int s = 0; s < len; ++s) act.steps[(size_t) s].notes.clear();
 
     std::vector<int> prev;
-    for (int c = 0; c < 4; ++c)
+    for (int c = 0; c < count; ++c)
     {
         const int start = c * per;
         if (start >= len) break;
-        const int span = (c == 3) ? len - start : per;
+        const int span = (c == count - 1) ? len - start : per;
 
-        // Stacked thirds on the degree, then the inversion nearest the last
+        // The chord in close position, then the inversion nearest the last
         // chord when SMOOTH asks for voice leading.
         std::vector<int> chord;
-        for (int v = 0; v < voices; ++v) chord.push_back (pitchOfRow (prog[c] + 2 * v));
+        const auto& spec = prog[(size_t) c];
+        if (spec.row >= 0)
+        {
+            // Stacked thirds in the Act's scale.
+            for (int off : colour == 3 ? std::initializer_list<int> { 0, 3, 4 }
+                                       : std::initializer_list<int> { 0, 2, 4 })
+                chord.push_back (pitchOfRow (spec.row + off));
+            if (colour == 1 || colour == 2 || (colour == 0 && dens > 0.66f))
+                chord.push_back (pitchOfRow (spec.row + 6));
+            if (colour == 2) chord.push_back (pitchOfRow (spec.row + 8));
+        }
+        else
+        {
+            chordTones (spec.q, colour == 0 && g.chordStyle == kChordJazz ? 1 : colour, chord);
+            for (int& p : chord) p += act.key + 12 * baseOct + spec.semis;
+        }
+        const int voices = (int) chord.size();
+
         if (! prev.empty() && smooth > 0.3f)
         {
             auto cost = [&prev] (const std::vector<int>& ch) {
@@ -236,6 +400,7 @@ void generateChords (Act& act, const GenSettings& g)
                 // Next inversion up, and the same shape an octave down.
                 std::rotate (cand.begin(), cand.begin() + 1, cand.end());
                 cand.back() += 12;
+                std::sort (cand.begin(), cand.end());
                 for (int shift : { 0, -12 })
                 {
                     std::vector<int> t = cand;
@@ -340,6 +505,22 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
         return best;
     };
 
+    // The pitch class a phrase comes home to at step i.
+    auto homePc = [&] (int i) {
+        return (follow && chords->root[(size_t) i] >= 0) ? chords->root[(size_t) i] : act.key % 12;
+    };
+    // BASS: roots on the strong beats, then root / fifth / octave picked by
+    // the register's top bits. Root is the chord's when following.
+    auto bassRow = [&] (int i, int v) {
+        const int rootPc   = homePc (i);
+        const int rootRow  = rowForPc (rootPc, 0);
+        const int fifthRow = rowForPc ((rootPc + 7) % 12, rootRow + 4);
+        const int choice = (v >> 6) & 3;
+        if (strength (i) >= 4 || choice <= 1) return rootRow;
+        if (choice == 2)                      return fifthRow;
+        return (rootRow + deg <= span) ? rootRow + deg : rootRow;
+    };
+
     std::array<bool, 64>  gated {};
     std::array<int, 64>   rows {};
     std::array<float, 64> vels {};
@@ -360,18 +541,7 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
 
         int row;
         if (bass)
-        {
-            // Roots on the strong beats, then root / fifth / octave picked by
-            // the register's top bits. Root is the chord's when following.
-            const int rootPc = (follow && chords->root[(size_t) i] >= 0) ? chords->root[(size_t) i]
-                                                                         : act.key % 12;
-            const int rootRow  = rowForPc (rootPc, 0);
-            const int fifthRow = rowForPc ((rootPc + 7) % 12, rootRow + 4);
-            const int choice = (v >> 6) & 3;
-            if (st >= 4 || choice <= 1) row = rootRow;
-            else if (choice == 2)       row = fifthRow;
-            else                        row = (rootRow + deg <= span) ? rootRow + deg : rootRow;
-        }
+            row = bassRow (i, v);
         else
         {
             row = (int) std::lround ((float) v / 255.0f * (float) span);
@@ -402,6 +572,80 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
         prevRow = row;
     }
 
+    // PHRASE: four quarters of motif, answer, motif, cadence. The knob is how
+    // much of the motif each later quarter takes over, step by step; the
+    // machine's own notes fill the rest.
+    const float phrase = juce::jlimit (0.0f, 1.0f, g.melPhrase);
+    if (phrase > 0.0f && len >= 8)
+    {
+        Rng pr (g.seed, 3);
+        const int seg = len / 4;
+        std::array<float, 64> keep {};
+        for (auto& k : keep) k = pr.uni();
+        const int answerShift = pr.chance (0.5f) ? (pr.chance (0.5f) ? 1 : -1) * (1 + pr.below (2)) : 0;
+        const float take = juce::jmin (1.0f, phrase * 1.6f);
+
+        for (int i = seg; i < len; ++i)
+        {
+            const int part = juce::jmin (3, i / seg);
+            const int from = (i - part * seg) % seg;
+            const bool tail = 2 * from >= seg;
+            // The answer and the cadence start like the motif and end their
+            // own way; the return is the motif again.
+            if (keep[(size_t) i] >= take || (part == 3 && tail)) continue;
+            gated[(size_t) i] = gated[(size_t) from];
+            if (! gated[(size_t) i]) continue;
+            vals[(size_t) i] = vals[(size_t) from];
+            vels[(size_t) i] = vels[(size_t) from];
+            if (bass) rows[(size_t) i] = bassRow (i, vals[(size_t) i]);
+            else
+            {
+                rows[(size_t) i] = juce::jlimit (0, span, rows[(size_t) from]
+                                                          + (part == 1 && tail ? answerShift : 0));
+                if (follow && strength (i) >= 3)
+                    rows[(size_t) i] = snapToSet (rows[(size_t) i], chords->pcs[(size_t) i]);
+            }
+        }
+
+        // Last note of a quarter: the answer hangs on the fifth, the cadence
+        // comes home.
+        auto endOn = [&] (int part, int semisAboveHome) {
+            const int lo = part * seg, hi = part == 3 ? len : lo + seg;
+            for (int i = hi; --i >= lo;)
+                if (gated[(size_t) i])
+                {
+                    rows[(size_t) i] = rowForPc ((homePc (i) + semisAboveHome) % 12, rows[(size_t) i]);
+                    return;
+                }
+        };
+        if (dens > 0.001f)
+        {
+            if (! bass && phrase > 0.35f) endOn (1, 7);
+            if (phrase >= 0.25f)          endOn (3, 0);
+        }
+
+        // The copies start wherever the motif did, so the joins can leap:
+        // with SMOOTH up, move each note to the octave nearest the one before
+        // it. The pitch class stays, so the motif and the endings survive.
+        if (! bass && smooth > 0.0f)
+        {
+            int prev = -1;
+            for (int i = 0; i < len; ++i)
+            {
+                if (! gated[(size_t) i]) continue;
+                int& row = rows[(size_t) i];
+                if (prev >= 0 && std::abs (row - prev) > leapLimit)
+                {
+                    int best = row;
+                    for (int r = row % deg; r <= span; r += deg)
+                        if (std::abs (r - prev) < std::abs (best - prev)) best = r;
+                    row = best;
+                }
+                prev = row;
+            }
+        }
+    }
+
     for (int i = 0; i < len; ++i)
         act.steps[(size_t) i].notes.clear();
 
@@ -426,6 +670,269 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
         const int pitch = act.key + 12 * baseOct + semisOfRow (rows[(size_t) i]);
         act.steps[(size_t) i].notes.push_back (makeNote (pitch, vels[(size_t) i], gate, lengthSteps));
     }
+}
+
+// ===========================================================================
+// Acid
+// ===========================================================================
+
+void applyAcidDefaults (GenSettings& g)
+{
+    g.melRole    = kRoleAcid;
+    g.melLength  = 16;
+    g.melDensity = 0.75f;
+    g.acidSlide  = 0.35f;
+    g.acidAccent = 0.35f;
+    g.acidJump   = 0.3f;
+    g.acidColour = 0.4f;
+}
+
+void generateAcid (Act& act, const GenSettings& g, const ChordMap* chords)
+{
+    const int  len  = activeLength (act);
+    const auto def  = scaleDefinition (act.scale);
+    const int  deg  = def.count;
+    const int  L    = juce::jlimit (2, 16, g.melLength);
+    const int  base = act.key + 12 * juce::jlimit (1, 7, g.melOctave - 1);
+
+    // One set of dice per step, so a knob only moves its own threshold and
+    // the rest of the line stays put.
+    struct Dice { float gate, pitch, accent, slide, jump; };
+    std::array<Dice, 16> d {};
+    {
+        Rng rng (g.seed, 51);
+        auto roll = [&rng] (Dice& x) { x = { rng.uni(), rng.uni(), rng.uni(), rng.uni(), rng.uni() }; };
+        for (auto& x : d) roll (x);
+        // NEXT re-rolls a couple of steps of the line per press.
+        for (int k = 0; k < juce::jlimit (0, 10000, g.generation); ++k)
+            for (int n = 0; n < 2; ++n) roll (d[(size_t) rng.below (L)]);
+    }
+
+    // Scale rows by how much they sound like acid: root, fifth, third,
+    // seventh, then the rest. COLOUR opens the list up from the front.
+    std::vector<int> pool { 0 };
+    auto addNearest = [&] (int semis)
+    {
+        int best = -1, dist = 3;
+        for (int i = 0; i < deg; ++i)
+            if (const int e = std::abs (def.steps[i] - semis);
+                e < dist && std::find (pool.begin(), pool.end(), i) == pool.end()) { best = i; dist = e; }
+        if (best >= 0) pool.push_back (best);
+    };
+    for (int semis : { 7, 3, 10, 5, 1 }) addNearest (semis);
+    for (int i = 0; i < deg; ++i)
+        if (std::find (pool.begin(), pool.end(), i) == pool.end()) pool.push_back (i);
+    const float colour = juce::jlimit (0.0f, 1.0f, g.acidColour);
+    const int   use    = juce::jlimit (1, (int) pool.size(),
+                                       2 + (int) std::lround (colour * (float) ((int) pool.size() - 2)));
+    const float rootP  = lerp (0.6f, 0.25f, colour);
+
+    const float dens = juce::jlimit (0.0f, 1.0f, g.melDensity);
+    std::array<bool, 64> on {};
+    std::array<int, 64>  pitch {};
+    std::array<Dice, 64> dice {};
+    Rng turn (g.seed, 52);
+    for (int i = 0; i < len; ++i)
+    {
+        dice[(size_t) i] = d[(size_t) (i % L)];
+        // An Act longer than the line gets a small turnaround at its end.
+        if (len > L && i >= len - 4)
+        {
+            const Dice t { turn.uni(), turn.uni(), turn.uni(), turn.uni(), turn.uni() };
+            if (t.gate < 0.6f) dice[(size_t) i] = t;
+        }
+        const auto& x = dice[(size_t) i];
+        on[(size_t) i] = dens > 0.001f && (i % L == 0 || x.gate < dens + 0.05f * (float) (strength (i) - 2));
+
+        const int row = x.pitch < rootP || use < 2
+                      ? 0 : pool[(size_t) (1 + juce::jmin (use - 2, (int) ((x.pitch - rootP) / (1.0f - rootP)
+                                                                             * (float) (use - 1))))];
+        int p = base + def.steps[row];
+        if (chords != nullptr && chords->any && chords->root[(size_t) i] >= 0)
+        {
+            // Move the line to the chord by scale steps, as the chord track
+            // does, taking the shorter way round.
+            const int rel = ((chords->root[(size_t) i] - act.key) % 12 + 12) % 12;
+            int shift = rowForPitch (act.scale, act.key, act.key + rel, 0);
+            if (2 * shift > deg) shift -= deg;
+            p = shiftDegrees (p, act, shift);
+        }
+        const float jump = juce::jlimit (0.0f, 1.0f, g.acidJump) * 0.6f;
+        if (x.jump < jump * 0.75f) p += 12;
+        else if (x.jump < jump)    p -= 12;
+        pitch[(size_t) i] = p;
+    }
+
+    for (int i = 0; i < len; ++i) act.steps[(size_t) i].notes.clear();
+    for (int i = 0; i < len; ++i)
+    {
+        if (! on[(size_t) i]) continue;
+        const auto& x = dice[(size_t) i];
+        // The last step slides into the top of the loop.
+        const bool slide = on[(size_t) ((i + 1) % len)] && x.slide < juce::jlimit (0.0f, 1.0f, g.acidSlide);
+        Note n = makeNote (pitch[(size_t) i],
+                           x.accent < juce::jlimit (0.0f, 1.0f, g.acidAccent) ? kAcidAccentVelocity
+                                                                              : kAcidPlainVelocity,
+                           slide ? 1.0f : 0.5f);
+        n.slide = slide;
+        act.steps[(size_t) i].notes.push_back (n);
+    }
+}
+
+// ===========================================================================
+// Entry point and locks
+// ===========================================================================
+
+void generateAct (Act& act, const GenSettings& settings, const ChordMap* chords)
+{
+    if (act.mode == Mode::Drum)
+    {
+        if (settings.drumEngine == 1) generateBreakery (act, settings);
+        else                          generateDrums (act, settings);
+        return;
+    }
+    if (act.mode == Mode::Poly && settings.melRole == kRoleChords) { generateChords (act, settings); return; }
+
+    GenSettings g = settings;
+    // The old rhythm will be laid over this: give it a pitch for every step.
+    if (g.lockRhythm) g.melDensity = 1.0f;
+    if (act.mode == Mode::Mono && g.melRole == kRoleAcid) generateAcid (act, g, chords);
+    else
+    {
+        if (g.melRole > kRoleBass) g.melRole = kRoleMelody;   // chords in Mono, acid in Poly
+        generateMelody (act, g, chords);
+    }
+}
+
+juce::uint64 stepsSignature (const std::array<GridStep, 64>& steps)
+{
+    juce::uint64 h = 1469598103934665603ull;
+    auto mix = [&h] (juce::uint64 v)
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            h ^= (v >> (i * 8)) & 0xFFu;
+            h *= 1099511628211ull;
+        }
+    };
+    auto mixF = [&mix] (float f) { juce::uint32 b; std::memcpy (&b, &f, 4); mix (b); };
+
+    for (const auto& st : steps)
+    {
+        mix ((juce::uint64) st.notes.size());
+        for (const auto& n : st.notes)
+        {
+            mix ((juce::uint64) (juce::int64) n.pitch);
+            mixF (n.velocity); mixF (n.gate); mixF (n.probability);
+            mix ((juce::uint64) (juce::int64) n.lengthSteps);
+            mix ((juce::uint64) (n.slide ? 1 : 0));
+            mix ((juce::uint64) (juce::int64) n.chordVoicingOverride);
+            mix ((juce::uint64) (juce::int64) n.chordOctaveOverride);
+        }
+        mix ((juce::uint64) (juce::int64) st.ratchetCount);
+        mix ((juce::uint64) (((st.ratchetCurve & 0xFF) << 16) | ((st.ratchetFade & 0xFF) << 8)
+                             | (st.ratchetPitch & 0xFF) | ((juce::uint32) (st.ratchetSpan & 0xFF) << 24)));
+        mix ((juce::uint64) st.trig.type);
+        mix ((juce::uint64) (juce::int64) st.trig.ratioN);
+        mix ((juce::uint64) (juce::int64) st.trig.ratioM);
+        mixF (st.trig.percent);
+        mix ((juce::uint64) st.pLocks.size());
+        for (const auto& pl : st.pLocks)
+        {
+            mix ((juce::uint64) pl.paramID.hashCode64());
+            mixF (pl.value);
+        }
+        mix ((juce::uint64) ((st.muted ? 1 : 0) | (st.chordStab ? 2 : 0)));
+        mixF (st.timingNudge);
+    }
+    return h;
+}
+
+juce::uint64 genLockKey (const Act& act, const GenSettings& g, StepRange range)
+{
+    juce::uint64 lanes = 0;
+    for (size_t i = 0; i < act.drum.lanes.size() && i < 32; ++i)
+        if (act.drum.lanes[i].genLocked) lanes |= (juce::uint64) 1 << i;
+    return lanes | (juce::uint64) (g.lockRhythm ? 1 : 0) << 32 | (juce::uint64) (g.lockPitch ? 1 : 0) << 33
+         | (juce::uint64) (range.from & 63) << 40 | (juce::uint64) (range.to & 63) << 48;
+}
+
+void adoptGenSettings (Act& act, const GenSettings& g)
+{
+    if (act.mode == Mode::Mono && g.melRole == kRoleAcid && act.gen.melRole != kRoleAcid)
+        act.slideStyle = kSlideLegato;
+    act.gen = g;
+}
+
+void applyGenLocks (Act& act, const std::array<GridStep, 64>& before,
+                    const GenSettings& g, StepRange range, bool pitchLocks)
+{
+    const int len = activeLength (act);
+    if (act.mode == Mode::Drum)
+    {
+        auto locked = [&act] (const Note& n)
+        {
+            const int li = drumLaneIndexForPitch (act, n.pitch);
+            return li >= 0 && act.drum.lanes[(size_t) li].genLocked;
+        };
+        for (int s = 0; s < 64; ++s)
+        {
+            auto& now = act.steps[(size_t) s];
+            const auto& old = before[(size_t) s];
+            now.notes.erase (std::remove_if (now.notes.begin(), now.notes.end(), locked), now.notes.end());
+            bool any = false;
+            for (const auto& n : old.notes) if (locked (n)) { now.notes.push_back (n); any = true; }
+            // Repeats and conditions belong to the whole step: a locked hit
+            // keeps the ones it had.
+            if (any)
+            {
+                const auto notes = std::move (now.notes);
+                now = old;
+                now.notes = notes;
+            }
+        }
+    }
+    else if (pitchLocks && g.lockRhythm != g.lockPitch)
+    {
+        // The pattern that gives the rhythm, and the one that gives pitches.
+        const auto made = act.steps;
+        const auto& rhythm = g.lockRhythm ? before : made;
+        const auto& pitches = g.lockRhythm ? made : before;
+        std::vector<int> src;                       // steps with notes, in order
+        for (int s = 0; s < len; ++s) if (! pitches[(size_t) s].notes.empty()) src.push_back (s);
+        const bool anyRhythm = std::any_of (rhythm.begin(), rhythm.begin() + len,
+                                            [] (const GridStep& x) { return ! x.notes.empty(); });
+        if (! src.empty() && anyRhythm)             // nothing to keep yet: take what was made
+        {
+            size_t k = 0;
+            for (int s = 0; s < len; ++s)
+            {
+                auto& out = act.steps[(size_t) s];
+                out = rhythm[(size_t) s];
+                if (out.notes.empty()) continue;
+                int from = src[k % src.size()];
+                if (g.lockRhythm)                   // the pitch made for this step, or the one before it
+                {
+                    from = src.front();
+                    for (int x : src) if (x <= s) from = x;
+                }
+                ++k;
+                const Note feel = out.notes.front();
+                out.notes = pitches[(size_t) from].notes;
+                for (auto& n : out.notes)
+                {
+                    n.velocity = feel.velocity;   n.gate = feel.gate;
+                    n.slide = feel.slide;         n.lengthSteps = feel.lengthSteps;
+                    n.probability = feel.probability;
+                }
+            }
+        }
+    }
+    else if (pitchLocks && g.lockRhythm && g.lockPitch)
+        act.steps = before;
+
+    for (int s = 0; s < 64; ++s)
+        if (! range.contains (s)) act.steps[(size_t) s] = before[(size_t) s];
 }
 
 // ===========================================================================

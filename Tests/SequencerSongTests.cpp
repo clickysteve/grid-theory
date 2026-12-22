@@ -9,6 +9,10 @@
 #include "Sequencer.h"
 #include "PatternHelpers.h"
 #include "ChordTrack.h"
+#include "ActVoices.h"
+#include "MidiExport.h"
+#include "Generators.h"
+#include "GridSplit.h"
 #include <iostream>
 #include <map>
 #include <memory>
@@ -199,6 +203,120 @@ namespace
                 ph.ppq = loopStart + (ph.ppq - loopEnd);
         }
         return notes;
+    }
+
+    // Absolute times in quarter notes.
+    struct PlayedNote { double on, off; int pitch, vel, ch; };
+
+    // Live playback of Act 0 on its own, `quarters` long.
+    std::vector<PlayedNote> playLive (Project& project, double quarters, int blockSize)
+    {
+        project.songModeEnabled = false;
+        project.blockSequencerEnabled = false;
+        auto seqStore = std::make_unique<Sequencer> (project);
+        auto& seq = *seqStore;
+        seq.prepareToPlay (44100.0);
+        FakePlayHead ph;
+        const double spq = 22050.0;
+        std::vector<PlayedNote> notes;
+        juce::MidiBuffer out, in;
+        for (juce::int64 t = 0; (double) t / spq < quarters; t += blockSize)
+        {
+            ph.ppq = (double) t / spq;
+            out.clear();
+            seq.processBlock (out, blockSize, &ph, 0.0, false, in, nullptr);
+            for (const auto meta : out)
+            {
+                const auto& m = meta.getMessage();
+                const double at = (double) (t + meta.samplePosition) / spq;
+                if (m.isNoteOn()) notes.push_back ({ at, -1.0, m.getNoteNumber(), m.getVelocity(), m.getChannel() });
+                else if (m.isNoteOff())
+                    for (auto& n : notes)
+                        if (n.off < 0 && n.pitch == m.getNoteNumber() && n.ch == m.getChannel()) { n.off = at; break; }
+            }
+        }
+        return notes;
+    }
+
+    void sortNotes (std::vector<PlayedNote>& v)
+    {
+        std::sort (v.begin(), v.end(), [] (const PlayedNote& a, const PlayedNote& b)
+                   { return std::abs (a.on - b.on) > 0.002 ? a.on < b.on : a.ch != b.ch ? a.ch < b.ch : a.pitch < b.pitch; });
+    }
+
+    // What you hear is what you drag out: compares live playback with the
+    // exported file, first `quarters` of both.
+    void checkExportMatches (Project& project, double quarters, const char* what)
+    {
+        const auto mf = midiexport::exportAct (project, 0, 120.0);
+        std::vector<PlayedNote> file;
+        for (int t = 0; t < mf.getNumTracks(); ++t)
+        {
+            juce::MidiMessageSequence seq (*mf.getTrack (t));
+            seq.updateMatchedPairs();
+            for (const auto* e : seq)
+                if (e->message.isNoteOn())
+                    file.push_back ({ e->message.getTimeStamp() / midiexport::kTicksPerQuarter,
+                                      e->noteOffObject ? e->noteOffObject->message.getTimeStamp() / midiexport::kTicksPerQuarter : -1.0,
+                                      e->message.getNoteNumber(), e->message.getVelocity(), e->message.getChannel() });
+        }
+        for (int bs : { 128, 1024 })
+        {
+            auto live = playLive (project, quarters + 1.0, bs);
+            auto cut = [quarters] (std::vector<PlayedNote> v)
+            {
+                v.erase (std::remove_if (v.begin(), v.end(), [quarters] (const PlayedNote& n) { return n.on > quarters - 0.05; }), v.end());
+                sortNotes (v);
+                return v;
+            };
+            const auto a = cut (live), b = cut (file);
+            std::string why;
+            if (a.size() != b.size() || a.empty()) why = std::to_string (a.size()) + " live vs " + std::to_string (b.size()) + " exported";
+            for (size_t i = 0; why.empty() && i < a.size(); ++i)
+                if (std::abs (a[i].on - b[i].on) > 0.003 || a[i].pitch != b[i].pitch || a[i].ch != b[i].ch
+                    || std::abs (a[i].vel - b[i].vel) > 1
+                    || (a[i].off < quarters && b[i].off < quarters && std::abs (a[i].off - b[i].off) > 0.004))
+                    why = "note " + std::to_string (i) + ": live " + std::to_string (a[i].on) + "-" + std::to_string (a[i].off)
+                        + " p" + std::to_string (a[i].pitch) + " v" + std::to_string (a[i].vel)
+                        + ", file " + std::to_string (b[i].on) + "-" + std::to_string (b[i].off)
+                        + " p" + std::to_string (b[i].pitch) + " v" + std::to_string (b[i].vel);
+            CHECK (why.empty(), std::string (what) + " (buffer " + std::to_string (bs) + "): export matches playback: " + why);
+        }
+    }
+
+    // Plays Act 0, splits its steps, plays it again: the same notes at the
+    // same times (note ends too, except drums, which are triggers).
+    std::string splitDifference (Project& project, double quarters, int bs)
+    {
+        auto a = playLive (project, quarters, bs);
+        if (! splitSteps (project.acts[0])) return "did not split";
+        auto b = playLive (project, quarters, bs);
+        sortNotes (a); sortNotes (b);
+        const bool drum = project.acts[0].mode == Mode::Drum;
+        if (a.empty() || a.size() != b.size()) return std::to_string (a.size()) + " notes before, " + std::to_string (b.size()) + " after";
+        for (size_t i = 0; i < a.size(); ++i)
+            if (std::abs (a[i].on - b[i].on) > 0.0005 || a[i].pitch != b[i].pitch || a[i].ch != b[i].ch || a[i].vel != b[i].vel
+                || (! drum && a[i].off > 0 && b[i].off > 0 && std::abs (a[i].off - b[i].off) > 0.0005))
+                return "note " + std::to_string (i) + ": before " + std::to_string (a[i].on) + "-" + std::to_string (a[i].off)
+                     + " p" + std::to_string (a[i].pitch) + " v" + std::to_string (a[i].vel)
+                     + ", after " + std::to_string (b[i].on) + "-" + std::to_string (b[i].off)
+                     + " p" + std::to_string (b[i].pitch) + " v" + std::to_string (b[i].vel);
+        return {};
+    }
+
+    Act& soloAct (Project& p, Mode mode, int length)
+    {
+        auto& a = p.acts[0];
+        a.mode = mode; a.length = length; a.seqRateDivision = 16;
+        a.scale = Scale::Major; a.key = 0; a.midiChannel = 1;
+        return a;
+    }
+
+    Note& put (Act& a, int step, int pitch, float vel = 0.8f)
+    {
+        Note n; n.pitch = pitch; n.velocity = vel;
+        a.steps[(size_t) step].notes.push_back (n);
+        return a.steps[(size_t) step].notes.back();
     }
 
     // A block whose cells advance once per quarter note, N cells long.
@@ -1107,6 +1225,322 @@ int main()
         }
         CHECK (std::abs (sum / 20000.0 - 0.5) < 0.01, "chance hash: mean near 0.5");
         CHECK (std::abs (below / 20000.0 - 0.25) < 0.015, "chance hash: quartile near 0.25");
+    }
+
+    // --- 33. Ratchets are evenly spaced at every buffer size ---------------
+    // (They used to pile up at the end of the buffer they started in.)
+    for (int bs : { 32, 128, 512, 4096 })
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        put (a, 4, 60);
+        a.steps[4].ratchetCount = 4;
+        const auto n = playLive (*p, 2.0, bs);
+        bool ok = n.size() == 4;
+        for (size_t i = 0; ok && i < 4; ++i) ok = std::abs (n[i].on - (1.0 + 0.0625 * (double) i)) < 0.0002;
+        CHECK (ok, "ratchet x4 evenly spaced at buffer " + std::to_string (bs));
+    }
+
+    // --- 34. Ratchet shapes ------------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        put (a, 0, 60);
+        a.steps[0].ratchetCount = 4;
+        a.steps[0].ratchetCurve = 80;
+        a.steps[0].ratchetFade  = -80;
+        a.steps[0].ratchetPitch = 1;
+        const auto n = playLive (*p, 1.0, 512);
+        CHECK (n.size() == 4, "shaped ratchet: four hits");
+        if (n.size() == 4)
+        {
+            CHECK (n[1].on - n[0].on > n[2].on - n[1].on && n[2].on - n[1].on > n[3].on - n[2].on, "speed up: gaps shrink");
+            CHECK (n[0].vel > n[1].vel && n[1].vel > n[2].vel && n[2].vel > n[3].vel, "fade out: each hit quieter");
+            CHECK (n[0].pitch == 60 && n[1].pitch == 62 && n[2].pitch == 64 && n[3].pitch == 65, "climb: up the scale");
+            CHECK (n[3].on < 0.25 && n[3].off <= 0.26, "shaped ratchet stays inside its step");
+        }
+        checkExportMatches (*p, 4.0, "shaped ratchet");
+    }
+
+    // --- 35. Slides overlap, and a legato slide sends no pitch bend --------
+    for (int style : { (int) kSlideBend, (int) kSlideLegato })
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        a.slideStyle = style;
+        a.microTiming = 0.5f;
+        put (a, 0, 48).slide = true;
+        put (a, 1, 50).slide = true;   // within the sweep's 2 semitones
+        put (a, 2, 51);
+        const auto n = playLive (*p, 2.0, 256);
+        CHECK (n.size() == 3 && n[0].off > n[1].on && n[1].off > n[2].on, "slide: held until the next note starts");
+        CHECK (n.size() == 3 && n[0].off < n[1].on + 0.1, "slide: let go soon after");
+        checkExportMatches (*p, 4.0, style == kSlideBend ? "bend slides" : "legato slides");
+
+        Sequencer seq (*p);
+        seq.prepareToPlay (44100.0);
+        FakePlayHead ph;
+        juce::MidiBuffer out, in;
+        int bends = 0;
+        for (int i = 0; i < 80; ++i, ph.ppq += 512.0 / 22050.0)
+        {
+            out.clear();
+            seq.processBlock (out, 512, &ph, 0.0, false, in, nullptr);
+            for (const auto m : out) bends += m.getMessage().isPitchWheel() && m.getMessage().getPitchWheelValue() != 0x2000;
+        }
+        CHECK ((bends > 0) == (style == kSlideBend), "slide style decides about pitch bend");
+    }
+
+    // --- 36. Separate loops ------------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        const int pitches[] { 60, 62, 64, 65 };
+        for (int i = 0; i < 4; ++i) put (a, i * 4, pitches[i], 0.4f + 0.15f * (float) i);
+        a.loops.pitchLen = 3;
+        auto n = playLive (*p, 11.9, 512);
+        bool ok = n.size() == 12;
+        for (size_t i = 0; ok && i < 12; ++i) ok = n[i].pitch == pitches[i % 3] && std::abs (n[i].on - (double) i) < 0.001;
+        CHECK (ok, "pitch loop: three pitches over four hits");
+        checkExportMatches (*p, 12.0, "pitch loop");
+
+        a.loops.pitchLen = 0; a.loops.velLen = 2;
+        n = playLive (*p, 7.9, 512);
+        ok = n.size() == 8;
+        for (size_t i = 0; ok && i < 8; ++i) ok = n[i].pitch == pitches[i % 4] && n[i].vel == n[i % 2].vel;
+        CHECK (ok, "velocity loop: two levels over four hits");
+
+        a.loops = {}; a.loops.rhythmLen = 12;
+        n = playLive (*p, 5.9, 512);
+        ok = n.size() == 6;
+        for (size_t i = 0; ok && i < 6; ++i) ok = n[i].pitch == pitches[i % 3];
+        CHECK (ok, "rhythm loop: turns round after 12 steps");
+        checkExportMatches (*p, 3.0, "rhythm loop");
+
+        a.loops = { 12, 5, 7, true };
+        a.transportMode = TransportMode::PingPong;
+        a.microTiming = 0.4f;
+        checkExportMatches (*p, 16.0, "all loops, per step, ping-pong, swung");
+    }
+
+    // --- 37. Canon voices --------------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        put (a, 0, 60); put (a, 4, 64); put (a, 8, 67);
+        auto& v = a.canon[0];
+        v.on = true; v.delaySteps = 2; v.transpose = 2; v.channel = 5; v.level = 0.5f;
+        auto voice = [&] (double q) { auto n = playLive (*p, q, 512);
+            n.erase (std::remove_if (n.begin(), n.end(), [] (const PlayedNote& x) { return x.ch != 5; }), n.end()); return n; };
+        auto n = voice (3.9);
+        CHECK (n.size() == 3 && std::abs (n[0].on - 0.5) < 0.001 && std::abs (n[1].on - 1.5) < 0.001, "canon: enters late");
+        CHECK (n.size() == 3 && n[0].pitch == 64 && n[1].pitch == 67 && n[2].pitch == 71, "canon: a third up, in key");
+        CHECK (n.size() == 3 && n[0].vel < 60, "canon: its own level");
+        checkExportMatches (*p, 4.0, "canon, first pass");
+
+        v = {}; v.on = true; v.channel = 5; v.delaySteps = 0; v.invert = true;
+        n = voice (3.9);
+        CHECK (n.size() == 3 && n[0].pitch == 60 && n[1].pitch == 57 && n[2].pitch == 53, "canon: mirrored in key");
+
+        v = {}; v.on = true; v.channel = 5; v.delaySteps = 0; v.reverse = true;
+        n = voice (3.9);
+        CHECK (n.size() == 3 && n[0].pitch == 67 && n[2].pitch == 60 && std::abs (n[0].on - 1.75) < 0.001, "canon: backwards");
+
+        v = {}; v.on = true; v.channel = 5; v.delaySteps = 0; v.rateNum = 2; v.rateDen = 1;
+        n = voice (3.9);
+        CHECK (n.size() == 6 && std::abs (n[1].on - 0.5) < 0.001, "canon: twice as fast");
+        checkExportMatches (*p, 4.0, "canon at double speed");
+        v.rateNum = 3; v.rateDen = 4;
+        a.canon[1].on = true; a.canon[1].reverse = true; a.canon[1].channel = 6; a.canon[1].delaySteps = 0;
+        a.steps[4].ratchetCount = 3; a.steps[4].ratchetCurve = -60;
+        a.microTiming = 0.3f; a.loops.pitchLen = 2;
+        checkExportMatches (*p, 4.0, "two voices, loops, swing and a shaped ratchet");
+    }
+
+    // --- 38. Block cell transpose in key -----------------------------------
+    {
+        auto hp = std::make_unique<Harness>();
+        auto& h = *hp;
+        h.project.songModeEnabled = false;
+        auto& a = soloAct (h.project, Mode::Mono, 16);
+        put (a, 0, 60); put (a, 8, 64);
+        auto& b = h.project.blocks[0];
+        b.seqRateDivision = 1; b.length = 2;
+        b.cells[0].actIndex = 0; b.cells[1].actIndex = 0;
+        b.cells[1].pLocks.push_back ({ plock_id::degree, 3.0f });
+        h.start();
+        auto n = h.noteOnsByPitchTo (7.9);
+        CHECK (n[60] == 1 && n[64] == 1 && n[65] == 1 && n[69] == 1, "cell transpose: +3 scale steps in the second bar");
+    }
+
+    // --- 39. Nothing is left hanging ---------------------------------------
+    // Stop in the middle of ratchets, slides and canon voices: every note-on
+    // got its note-off and nothing plays after the stop.
+    for (int stopAt = 1; stopAt < 40; stopAt += 3)
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        p->blockSequencerEnabled = false;
+        for (int s = 0; s < 16; ++s) { put (a, s, 48 + s).slide = true; a.steps[(size_t) s].ratchetCount = 1 + s % 5; a.steps[(size_t) s].ratchetCurve = 60; }
+        a.canon[0].on = true; a.canon[0].channel = 2; a.canon[0].rateNum = 3; a.canon[0].rateDen = 2;
+        auto seq = std::make_unique<Sequencer> (*p);
+        seq->prepareToPlay (44100.0);
+        FakePlayHead ph;
+        juce::MidiBuffer out, in;
+        std::map<int, int> held;
+        int after = 0;
+        for (int i = 0; i < stopAt + 30; ++i)
+        {
+            ph.playing = i < stopAt;
+            out.clear();
+            seq->processBlock (out, 1024, &ph, 0.0, false, in, nullptr);
+            for (const auto meta : out)
+            {
+                const auto& m = meta.getMessage();
+                const int key = m.getChannel() * 128 + m.getNoteNumber();
+                if (m.isNoteOn())  { ++held[key]; after += i >= stopAt; }
+                if (m.isNoteOff()) held[key] = juce::jmax (0, held[key] - 1);
+            }
+            if (ph.playing) ph.ppq += 1024.0 / 22050.0;
+        }
+        int hanging = 0;
+        for (auto& [k, c] : held) hanging += c;
+        CHECK (after == 0 && hanging == 0, "stop at buffer " + std::to_string (stopAt) + ": " + std::to_string (after)
+               + " late notes, " + std::to_string (hanging) + " hanging");
+    }
+
+    // --- 40. A generated acid line plays and exports the same --------------
+    for (juce::uint32 seed = 1; seed <= 6; ++seed)
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        GenSettings g; applyAcidDefaults (g); g.melRole = kRoleAcid; g.seed = seed;
+        generateAct (a, g, nullptr);
+        adoptGenSettings (a, g);
+        CHECK (a.slideStyle == kSlideLegato, "acid: slides become overlap-only");
+        checkExportMatches (*p, 4.0, "acid line");
+    }
+
+    // --- 41. Split steps: twice the steps, the same sound --------------------
+    // Random Acts using everything at once, so features are also checked
+    // against each other.
+    int splitCount = 0;
+    for (int seed = 1; seed <= 240; ++seed)
+    {
+        juce::Random r (seed);
+        auto p = std::make_unique<Project>();
+        const Mode modes[] { Mode::Mono, Mode::Poly, Mode::Drum };
+        const Mode mode = modes[seed % 3];
+        const int lens[] { 16, 8, 12, 7, 32, 5 };
+        auto& a = soloAct (*p, mode, lens[r.nextInt (6)]);
+        const int rates[] { 16, 8, 12, 24, 4 };
+        a.seqRateDivision = rates[r.nextInt (5)];
+        a.transportMode   = (TransportMode) r.nextInt (4);
+        a.microTiming     = r.nextBool() ? r.nextFloat() : 0.0f;
+        a.velocityCurve   = (VelocityCurve) r.nextInt (6);
+        a.slideStyle      = r.nextInt (2);
+        const int kit[] { 36, 38, 42, 46 };
+        for (int s = 0; s < a.length; ++s)
+        {
+            if (r.nextInt (3) == 0) continue;
+            auto& st = a.steps[(size_t) s];
+            const int count = mode == Mode::Mono ? 1 : 1 + r.nextInt (2);
+            for (int k = 0; k < count; ++k)
+            {
+                Note n;
+                n.pitch       = mode == Mode::Drum ? kit[(r.nextInt (2) + 2 * k) % 4] : 48 + 12 * k + r.nextInt (12);
+                n.velocity    = 0.2f + 0.8f * r.nextFloat();
+                n.gate        = 0.1f + 0.85f * r.nextFloat();
+                n.lengthSteps = mode == Mode::Drum || r.nextInt (3) ? 1 : 1 + r.nextInt (4);
+                n.slide       = mode == Mode::Mono && r.nextInt (4) == 0;
+                n.probability = r.nextInt (5) == 0 ? 0.5f : 1.0f;
+                st.notes.push_back (n);
+            }
+            if (r.nextInt (4) == 0)
+            {
+                const int counts[] { 2, 3, 4, 6, 8 };
+                st.ratchetCount = counts[r.nextInt (5)];
+                st.ratchetCurve = (juce::int8) (r.nextInt (201) - 100);
+                st.ratchetFade  = (juce::int8) (r.nextInt (201) - 100);
+                st.ratchetPitch = (juce::int8) (r.nextInt (5) - 2);
+            }
+            if (r.nextInt (3) == 0) st.timingNudge = r.nextFloat() - 0.5f;
+            if (r.nextInt (6) == 0) st.pLocks.push_back ({ plock_id::gate, 0.3f });
+            if (r.nextInt (8) == 0) st.pLocks.push_back ({ plock_id::ratchet, 3.0f });
+            const int t = r.nextInt (8);
+            if (t == 0) { st.trig.type = TrigConditionType::Percent; st.trig.percent = 50.0f; }
+            if (t == 1) { st.trig.type = TrigConditionType::Ratio; st.trig.ratioN = 1; st.trig.ratioM = 2; }
+            if (t == 2) st.trig.type = TrigConditionType::NotFirst;
+        }
+        Note anchor; anchor.pitch = mode == Mode::Drum ? 36 : 48;
+        if (a.steps[0].notes.empty()) a.steps[0].notes.push_back (anchor);
+        a.chanceLoop = 4; a.chanceSeed = (juce::uint32) seed; a.velocityJitter = r.nextBool() ? 0.6f : 0.0f;
+        if (mode != Mode::Drum)
+        {
+            if (r.nextInt (3) == 0) a.loops.rhythmLen = 1 + r.nextInt (a.length);
+            if (r.nextInt (3) == 0) a.loops.pitchLen  = 1 + r.nextInt (a.length);
+            if (r.nextInt (3) == 0) a.loops.velLen    = 1 + r.nextInt (a.length);
+            a.loops.perStep = r.nextBool();
+            for (int v = 0; v < 2; ++v)
+                if (r.nextInt (3) == 0)
+                {
+                    auto& c = a.canon[(size_t) v];
+                    c.on = true; c.delaySteps = r.nextInt (12); c.rateNum = 1 + r.nextInt (4); c.rateDen = 1 + r.nextInt (4);
+                    c.reverse = r.nextBool(); c.invert = r.nextBool(); c.transpose = r.nextInt (9) - 4; c.channel = 2 + v;
+                }
+        }
+        else
+        {
+            for (auto& lane : a.drum.lanes)
+            {
+                if (r.nextInt (3) == 0) lane.length = 1 + r.nextInt (a.length);
+                if (r.nextInt (4) == 0) { lane.rateNum = 1 + r.nextInt (3); lane.rateDen = 1 + r.nextInt (3); }
+                if (r.nextInt (4) == 0) lane.swing = r.nextFloat();
+            }
+        }
+        if (seed % 5 == 0)
+        {
+            a.lfos[0].depth = 0.4f;
+            a.lfos[0].internalTargetParamID = seed % 2 ? lfo_target::gate : lfo_target::velocity;
+        }
+        const int bs = seed % 2 ? 512 : 96;
+        auto why = splitDifference (*p, 11.0, bs);
+        if (why.empty() && splitBlocker (a) == nullptr) { ++splitCount; why = splitDifference (*p, 11.0, bs); if (! why.empty()) why = "second split: " + why; }
+        CHECK (why.empty(), "split, seed " + std::to_string (seed) + ": " + why);
+    }
+    CHECK (splitCount > 50, "split: enough Acts were split twice");
+
+    // A split Act also exports what it plays, and can take notes in between.
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        a.microTiming = 0.6f;
+        for (int s = 0; s < 16; s += 2) put (a, s, 48 + s);
+        put (a, 3, 70).slide = true; put (a, 4, 72);
+        a.steps[6].ratchetCount = 3; a.steps[6].ratchetCurve = 50;
+        a.steps[8].timingNudge = -0.45f;
+        a.ccLanes[0].cc = 74; a.ccLanes[0].values[0] = 10; a.ccLanes[0].values[5] = 90;
+        a.canon[0].on = true; a.canon[0].channel = 2; a.canon[0].reverse = true; a.canon[0].delaySteps = 0;
+        CHECK (splitSteps (a), "splits");
+        CHECK (a.length == 32 && a.seqRateDivision == 32 && a.gridSplit == 2, "32 steps of 1/32");
+        CHECK (a.ccLanes[0].values[0] == 10 && a.ccLanes[0].values[10] == 90 && a.ccLanes[0].values[5] == -1, "CC values moved with their steps");
+        put (a, 21, 90);
+        checkExportMatches (*p, 4.0, "split Act");
+        a.canon[0].on = false; a.steps[8].timingNudge = 0.0f; a.microTiming = 0.0f;
+        double at = -1;
+        for (const auto& n : playLive (*p, 3.9, 512)) if (n.pitch == 90) at = n.on;
+        CHECK (std::abs (at - 21.0 / 8.0) < 0.001, "a note between the old steps plays between them");
+    }
+
+    // What cannot be split says why and is left alone.
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 33);
+        CHECK (splitBlocker (a) != nullptr && ! splitSteps (a) && a.length == 33, "33 steps do not split");
+        a.length = 16; a.seqRateDivision = 32;
+        CHECK (! splitSteps (a), "1/32 does not split");
+        a.seqRateDivision = 16; a.mode = Mode::Arp;
+        CHECK (! splitSteps (a), "Arp does not split");
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

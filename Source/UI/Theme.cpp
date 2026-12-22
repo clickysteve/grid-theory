@@ -84,7 +84,7 @@ namespace
 
         t.blockStamp = ink; t.blockStampText = paper;
         t.songStamp  = ink; t.songStampText  = paper;
-        t.cellEmpty = dim; t.cellNumber = dim; t.cellPlayhead = act; t.trigText = ink;
+        t.cellEmpty = dim; t.cellNumber = dim; t.cellPlayhead = act; t.trigText = ink; t.cellLock = ink;
         t.cellFade = paper.withAlpha (0.75f);
         t.blankCell = paper; t.blankOutline = ink; t.blankGlyph = ink;
         t.chipFill = paper; t.chipOutline = ink; t.chipLabel = ink;
@@ -261,6 +261,17 @@ namespace
     int  currentIndex = (int) kStage;   // Stage is the default look
     bool themeChosen  = false;
 
+    bool noteGaps = false;
+    int  stepParts = 1;
+
+    juce::File noteGapsFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("AMFAS").getChildFile ("Grid Theory").getChildFile ("ui-note-gaps.txt");
+    }
+
+    juce::File stepLinesFile() { return noteGapsFile().getSiblingFile ("ui-step-lines.txt"); }
+
     juce::File themeSettingsFile()
     {
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
@@ -288,7 +299,7 @@ namespace
 
     juce::Typeface::Ptr face (Face f)
     {
-        static std::map<int, juce::Typeface::Ptr> loaded;
+        static auto& loaded = *new std::map<int, juce::Typeface::Ptr>();   // see fontCache()
         auto it = loaded.find ((int) f);
         if (it != loaded.end()) return it->second;
         auto tf = loadFace (f);
@@ -298,7 +309,9 @@ namespace
 
     std::map<int, juce::Font>& fontCache()
     {
-        static std::map<int, juce::Font> cache;
+        // Never destroyed: a Font torn down by the static destructors at process
+        // exit outlives CoreText's own locks and aborts the host as it quits.
+        static auto& cache = *new std::map<int, juce::Font>();
         return cache;
     }
 }
@@ -417,11 +430,35 @@ void loadSavedThemeOnce()
 {
     if (themeChosen) return;
     themeChosen = true;
+    noteGaps = noteGapsFile().loadFileAsString().trim() == "on";
+    stepParts = juce::jlimit (1, 4, stepLinesFile().loadFileAsString().getIntValue());
     const auto f = themeSettingsFile();
     if (! f.existsAsFile()) return;
     const auto name = f.loadFileAsString().trim();
     for (int i = 0; i < numThemes(); ++i)
         if (name == themeName (i)) { setTheme (i); return; }
+}
+
+bool showNoteGaps() { return noteGaps; }
+
+void setShowNoteGaps (bool on, bool save)
+{
+    noteGaps = on;
+    if (! save) return;
+    const auto f = noteGapsFile();
+    f.getParentDirectory().createDirectory();
+    f.replaceWithText (on ? "on" : "off");
+}
+
+int stepLines() { return stepParts; }
+
+void setStepLines (int parts, bool save)
+{
+    stepParts = juce::jlimit (1, 4, parts);
+    if (! save) return;
+    const auto f = stepLinesFile();
+    f.getParentDirectory().createDirectory();
+    f.replaceWithText (juce::String (stepParts));
 }
 
 void saveThemeChoice (int index)

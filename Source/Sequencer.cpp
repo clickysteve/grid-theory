@@ -6,6 +6,7 @@
 #include "ChordUtil.h"
 #include "SeqHelpers.h"
 #include "ArpHelpers.h"
+#include "ActVoices.h"
 #include <algorithm>
 #include <limits>
 
@@ -21,8 +22,11 @@ void Sequencer::prepareToPlay (double sr)
     // Reserve once, here, so the audio thread never grows these. 64 covers
     // the worst case for both (max boundaries in a window, max chord tones
     // or arp pool entries resolved for one note).
-    boundaries.reserve (64);
+    boundaries.reserve (256);
     resolveScratch.reserve (64);
+    pendingNoteOffs.reserve (256);
+    loopScratch.notes.reserve (32);
+    loopScratch.pLocks.reserve (16);
 
     // reset() drops any scheduled note-offs. We have no output buffer to
     // flush them into from here, so arm the panic flag instead: the next
@@ -50,6 +54,7 @@ void Sequencer::reset()
     midiSlaveLastPpq = 0.0;
     wasPlayingAnySource = false;
     pendingNoteOffs.clear();
+    pendingEventCount = 0;
 }
 
 // The musical half of reset(): positions, anchors, trig history, LFO phase,
@@ -58,6 +63,7 @@ void Sequencer::reset()
 // without cutting notes that are already sounding (see processBlock).
 void Sequencer::resetPlayState (bool keepTrigHistory)
 {
+    for (auto& c : canonStep) c.store (-1, std::memory_order_relaxed);
     // When SEQ is OFF the user expects the currently-focused Act to keep
     // playing across host loop rewinds — without this, Logic looping back
     // to bar 1 calls reset() and we'd snap activeActIndex back to 0 (Act
@@ -190,6 +196,15 @@ void Sequencer::emitAllNoteOffsNow (juce::MidiBuffer& midi, int sampleOffset)
         midi.addEvent (juce::MidiMessage::noteOff (n.channel, n.note), sampleOffset);
     pendingNoteOffs.clear();
 
+    // Repeats still to come belong to what is being silenced. A sweep cut
+    // short would leave the synth detuned, so centre its bend.
+    juce::uint32 bent = 0;
+    for (int i = 0; i < pendingEventCount; ++i)
+        if (pendingEvents[(size_t) i].note < 0) bent |= 1u << pendingEvents[(size_t) i].channel;
+    pendingEventCount = 0;
+    for (int ch = 1; ch <= 16; ++ch)
+        if ((bent >> ch) & 1u) midi.addEvent (juce::MidiMessage::pitchWheel (ch, 8192), sampleOffset);
+
     for (int ch = 1; ch <= 16; ++ch)
         midi.addEvent (juce::MidiMessage::allNotesOff (ch), sampleOffset);
 }
@@ -281,7 +296,7 @@ void Sequencer::drainAuditionQueue (juce::MidiBuffer& output, int numSamples)
         int vel = juce::jlimit (1, 127, (int) std::round (ev.velocity * 127.0f));
         output.addEvent (juce::MidiMessage::noteOn (ev.channel, ev.pitch, (juce::uint8) vel), 0);
         int64_t offTs = currentSamplePosition + ev.samplesUntilOff;
-        pendingNoteOffs.push_back ({ offTs, ev.channel, ev.pitch });
+        pendingNoteOffs.push_back ({ offTs, ev.channel, ev.pitch, false });
     }
     auditionPending.clear();
     juce::ignoreUnused (numSamples);
@@ -330,6 +345,17 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
     // new one's first step boundary fires later in this block.
     if (pendingPanic.exchange (false))
         emitAllNoteOffsNow (outputMidi, 0);
+
+    // Muted mid-ratchet: the rest of the repeats stay silent too (bends still
+    // finish, so nothing is left detuned).
+    if (globalMute)
+    {
+        int keep = 0;
+        for (int i = 0; i < pendingEventCount; ++i)
+            if (pendingEvents[(size_t) i].note < 0)
+                pendingEvents[(size_t) keep++] = pendingEvents[(size_t) i];
+        pendingEventCount = keep;
+    }
 
     if (! (sampleRate > 1.0)) sampleRate = 44100.0;
 
@@ -622,6 +648,8 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
     // Act step boundaries — swing + per-step timing nudge shift the audible
     // fire time by up to +/- half a step, so scan a widened base range and
     // keep only the boundaries whose EFFECTIVE time lands in this window.
+    // On a split grid those halves are of the original, longer step.
+    const double reach = gridSplitOf (currentAct);
     //
     // Per-lane rate: each distinct lane clock gets its own walk on its own
     // step grid (lane step = Act step * den / num), anchored at the same
@@ -641,9 +669,9 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             const LaneClock clk = clocks[ci];
             const double stepPpq = actStepPpq * clk.actStepsPerLaneStep();
             const int rawLo = juce::jmax (0, (int) std::ceil (
-                (windowStart - actAnchorPpq - stepPpq) / stepPpq - 1.0e-9));
+                (windowStart - actAnchorPpq - reach * stepPpq) / stepPpq - 1.0e-9));
             const int rawHi = (int) std::floor (
-                (windowEnd - actAnchorPpq + 0.5 * stepPpq) / stepPpq + 1.0e-9);
+                (windowEnd - actAnchorPpq + 0.5 * reach * stepPpq) / stepPpq + 1.0e-9);
             for (int raw = rawLo; raw <= rawHi; ++raw)
             {
                 const double base = actAnchorPpq + (double) raw * stepPpq;
@@ -652,18 +680,42 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
                 {
                     // Swing per group: lanes with their own swing are
                     // grouped apart (see laneStepGroups).
-                    const double swing = swingOffsetPpq (raw, stepPpq, groups[gi].swing);
+                    const double swing = actSwingPpq (currentAct, raw, stepPpq, groups[gi].swing);
                     const int stepIdx = groups[gi].stepIdx;
                     const double eff = base + swing
-                               + (double) juce::jlimit (-0.5f, 0.5f,
-                                     currentAct.steps[(size_t) juce::jlimit (0, 63, stepIdx)]
-                                         .timingNudge) * stepPpq;
+                               + stepNudge (currentAct, stepIdx) * stepPpq;
                     if (eff >= windowStart && eff < windowEnd)
                         boundaries.push_back ({ eff, base, 2, groups[gi].laneMask, clk });
                 }
             }
         }
     }
+
+    // Canon voices: one more walk each, on its own clock, starting delaySteps
+    // after the lead. Boundaries from the section start onwards are scanned
+    // even while the voice is still waiting: onCanonVoice decides whether it
+    // has entered yet.
+    if (canonActive (currentAct))
+        for (int vi = 0; vi < kNumCanonVoices; ++vi)
+        {
+            const auto& v = currentAct.canon[(size_t) vi];
+            if (! v.on) continue;
+            const LaneClock clk = canonRate (v);
+            const double stepPpq = actStepPpq * clk.actStepsPerLaneStep();
+            const double anchor  = actAnchorPpq + canonDelayPpq (v, actStepPpq);
+            const int rawLo = (int) std::ceil  ((windowStart - anchor - reach * stepPpq) / stepPpq - 1.0e-9);
+            const int rawHi = (int) std::floor ((windowEnd - anchor + 0.5 * reach * stepPpq) / stepPpq + 1.0e-9);
+            for (int raw = rawLo; raw <= rawHi; ++raw)
+            {
+                const double base = anchor + (double) raw * stepPpq;
+                if (base < actAnchorPpq - 1.0e-6) continue;
+                const int idx = rhythmStepAt (currentAct, canonWrapRaw (currentAct, raw), v.reverse);
+                const double eff = base + actSwingPpq (currentAct, raw, stepPpq, currentAct.microTiming)
+                                 + stepNudge (currentAct, idx) * stepPpq;
+                if (eff >= windowStart && eff < windowEnd)
+                    boundaries.push_back ({ eff, base, 3, kAllLanesMask, clk, vi });
+            }
+        }
 
     // Stable order: time first, then Block advances BEFORE Act steps at the
     // same instant — a song/block switch at a shared boundary must re-aim
@@ -739,6 +791,21 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             const int rawNow = (int) std::llround (rel / stepPpqNow);
             fireBoundaryPpq = b2.base;
             onActStepAdvance (rawNow, b2.laneMask, b2.clock, sampleOffset, outputMidi);
+        }
+        else if (b2.type == 3 && ! globalMute)
+        {
+            if (b2.base > actGridInvalidAfter + 1.0e-9)
+                continue;
+            auto& actNow = project.acts[(size_t) activeActIndex.load()];
+            const auto& v = actNow.canon[(size_t) b2.voice];
+            if (! v.on || ! actHasVoices (actNow) || b2.base < actAnchorPpq - 1.0e-6)
+                continue;
+            const double actStep = 4.0 / (double) juce::jmax (1, actNow.seqRateDivision);
+            const double rel = b2.base - actAnchorPpq - canonDelayPpq (v, actStep);
+            fireBoundaryPpq = b2.base;
+            onCanonVoice (b2.voice,
+                          (int) std::llround (rel / (actStep * canonRate (v).actStepsPerLaneStep())),
+                          sampleOffset, outputMidi);
         }
     }
 
@@ -929,6 +996,7 @@ void Sequencer::clearStepPrevFired()
 {
     stepPrevFired.fill (false);
     for (auto& row : lanePrevFired) row.fill (false);
+    for (auto& row : canonPrevFired) row.fill (false);
 }
 
 void Sequencer::clearStepPlayCounts()
@@ -974,15 +1042,16 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
     // running at its own rate counts a different raw.
     if (clock.isUnity())
     {
-        currentActStep = juce::jlimit (0, 63, applyTransportMode (rawStep, actLength (act),
-                                                                  act.transportMode));
+        // The playhead everyone sees is the rhythm's; CC lanes follow the Act.
+        const int actStep = juce::jlimit (0, 63, actTransport (act, rawStep, actLength (act)));
+        currentActStep = juce::jlimit (0, 63, rhythmStepAt (act, rawStep));
         currentActRaw  = juce::jmax (0, rawStep);
 
         const int actIdx = activeActIndex.load();
         if (rawStep != ccLastRaw || actIdx != ccLastAct)
         {
             ccLastRaw = rawStep;
-            emitCcLanes (act, actIdx, currentActStep.load(), sampleOffset, midi);
+            emitCcLanes (act, actIdx, actStep, sampleOffset, midi);
         }
     }
 
@@ -1015,8 +1084,18 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
     if (laneMask != kAllLanesMask && ((laneMask >> kOrphanLaneBit) & 1u) == 0)
         return;
 
-    int sIdx = currentActStep.load();
-    const auto& step = act.steps[sIdx];
+    // Separate loops: the rhythm can run over fewer steps than the Act, and
+    // the pitches and velocities can come from somewhere else again.
+    const bool looped = loopsActive (act);
+    int sIdx = looped ? juce::jlimit (0, 63, rhythmStepAt (act, rawStep)) : currentActStep.load();
+    if (looped)
+    {
+        const auto pos = loopPositionsAt (act, rawStep);
+        loopRhythmStep.store (pos.rhythm,   std::memory_order_relaxed);
+        loopPitchStep .store (pos.pitch,    std::memory_order_relaxed);
+        loopVelStep   .store (pos.velocity, std::memory_order_relaxed);
+    }
+    const auto& step = looped ? assembleStep (act, rawStep, loopScratch) : act.steps[(size_t) sIdx];
 
     // Arp v2 special case: a long note (lengthSteps > 1) should NOT collapse
     // into a single arp trigger. The arp's rate is set by the rate chip, not
@@ -1077,7 +1156,7 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
     juce::Random* trigRng = &random;
     if (chanceLocked (act))
     {
-        lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(), sIdx, 0,
+        lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(), chanceStep (act, sIdx), 0,
                                                      chancePass (st.playCount, act.chanceLoop),
                                                      kSaltStepTrig));
         trigRng = &lockRandom;
@@ -1090,7 +1169,58 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
 
     if (! fires) return;
 
-    fireStep (evalStep, act, sIdx, kAllLanesMask, sampleOffset, midi);
+    FireContext ctx;
+    ctx.raw = rawStep;
+    fireStep (evalStep, act, sIdx, kAllLanesMask, sampleOffset, midi, 1.0, ctx);
+}
+
+// One step of a canon voice: the lead's notes through the voice's own
+// playhead. Trig conditions count the voice's own passes, and locked chance
+// uses the lead's rolls for that pass, so the voice imitates what was played.
+void Sequencer::onCanonVoice (int voice, int rawStep, int sampleOffset, juce::MidiBuffer& midi)
+{
+    if (silentCell) return;
+    const int actIdx = activeActIndex.load();
+    const auto& act = project.acts[(size_t) actIdx];
+    const auto& v = act.canon[(size_t) voice];
+    if (rawStep < 0 && act.playCount <= 1)
+    {
+        canonStep[(size_t) voice].store (-1, std::memory_order_relaxed);
+        return;                                   // still waiting to enter
+    }
+    const int raw  = canonWrapRaw (act, rawStep);
+    const int sIdx = juce::jlimit (0, 63, rhythmStepAt (act, raw, v.reverse));
+    canonStep[(size_t) voice].store (sIdx, std::memory_order_relaxed);
+
+    const auto& step = assembleStep (act, raw, loopScratch, v.reverse);
+    auto& prev = canonPrevFired[(size_t) voice][(size_t) sIdx];
+    if (! stepIsOnset (step)) { prev = false; return; }
+
+    TrigEvalState st;
+    st.playCount     = raw / juce::jmax (1, transportPeriod (act, rhythmLength (act))) + 1;
+    st.prevFired     = prev;
+    st.onceFiredEver = st.playCount > 1;
+    st.fillActive    = fillActive;
+    juce::Random* rng = &random;
+    if (chanceLocked (act))
+    {
+        lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, actIdx, chanceStep (act, sIdx), 0,
+                                                     chancePass (st.playCount, act.chanceLoop),
+                                                     kSaltStepTrig));
+        rng = &lockRandom;
+    }
+    bool unusedOnce = false;
+    prev = evaluateTrig (step.trig, st, *rng, unusedOnce);
+    if (! prev) return;
+
+    FireContext ctx;
+    ctx.voice   = &v;
+    ctx.axis    = canonAxis (act);
+    ctx.pass    = st.playCount;
+    ctx.raw     = raw;
+    ctx.reverse = v.reverse;
+    fireStep (step, act, sIdx, kAllLanesMask, sampleOffset, midi,
+              canonRate (v).actStepsPerLaneStep(), ctx);
 }
 
 void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
@@ -1132,7 +1262,7 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
             int lowBit = 0;
             while (lowBit < kOrphanLaneBit && ((laneMask >> lowBit) & 1u) == 0) ++lowBit;
             const int pc = lanePlayCount[(size_t) lowBit][(size_t) sIdx] + 1;
-            const auto h = chanceKey (act.chanceSeed, actIdx, sIdx, 0,
+            const auto h = chanceKey (act.chanceSeed, actIdx, chanceStep (act, sIdx), 0,
                                       chancePass (pc, act.chanceLoop), kSaltStepTrig);
             groupRoll = chanceUnit (h) * 100.0f < tc.percent;
         }
@@ -1183,47 +1313,85 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
     stepPrevFired[(size_t) sIdx] = firedMask != 0;
 
     if (firedMask != 0)
-        fireStep (step, act, sIdx, firedMask, sampleOffset, midi, stepScale);
+        fireStep (step, act, sIdx, firedMask, sampleOffset, midi, stepScale, {});
 }
 
-void Sequencer::emitNote (int channel, int pitch, float vel, float gate,
-                          double stepSamples, int sampleOffset, juce::MidiBuffer& midi,
-                          bool slide)
+void Sequencer::schedule (const PendingEvent& e)
 {
-    int velInt = juce::jlimit (1, 127, (int) std::round (vel * 127.0f));
+    if (pendingEventCount >= kMaxPendingEvents) return;
+    int i = pendingEventCount++;
+    // Insertion keeps the queue in time order; equal times stay in the order
+    // they were added.
+    for (; i > 0 && pendingEvents[(size_t) (i - 1)].sampleTimestamp > e.sampleTimestamp; --i)
+        pendingEvents[(size_t) i] = pendingEvents[(size_t) (i - 1)];
+    pendingEvents[(size_t) i] = e;
+}
 
-    // Mono slide with pitch-bend sweep: when the caller asks for a slide AND
-    // we know the previous note pitch on this channel, emit a short pitch-
-    // bend ramp before the note-on so the synth audibly glides from the old
-    // pitch to the new one. Assumes the synth's default +/- 2 semitone bend
-    // range — the most common default across hardware and software.
-    if (slide)
+void Sequencer::emitNote (int channel, int pitch, float vel, double holdSamples,
+                          int sampleOffset, double delaySamples, juce::MidiBuffer& midi,
+                          bool slide, bool bend)
+{
+    PendingEvent e;
+    e.sampleTimestamp = currentSamplePosition + sampleOffset
+                      + (int64_t) std::llround (juce::jmax (0.0, delaySamples));
+    e.channel = juce::jlimit (1, 16, channel);
+    e.note    = juce::jlimit (0, 127, pitch);
+    e.value   = juce::jlimit (1, 127, (int) std::round (vel * 127.0f));
+    e.length  = (int64_t) std::llround (juce::jmax (1.0, holdSamples));
+    e.slide   = slide;
+    e.bend    = bend;
+    if (delaySamples <= 0.0) startNote (e, sampleOffset, midi);
+    else                     schedule (e);
+}
+
+// Sends one note-on (or bend) that is due now and books its note-off.
+void Sequencer::startNote (const PendingEvent& e, int sampleOffset, juce::MidiBuffer& midi)
+{
+    if (e.note < 0)
     {
-        int lastPitch = lastMonoPitch[juce::jlimit (1, 16, channel)];
-        if (lastPitch >= 0 && lastPitch != pitch)
+        midi.addEvent (juce::MidiMessage::pitchWheel (e.channel, e.value), sampleOffset);
+        return;
+    }
+
+    // Same pitch still sounding on this channel. Held over by a slide it is a
+    // tie: carry on without a new note-on. Otherwise end it first, or its
+    // note-off would cut the new note short.
+    for (auto it = pendingNoteOffs.begin(); it != pendingNoteOffs.end(); ++it)
+        if (it->channel == e.channel && it->note == e.note)
         {
-            constexpr int kBendRangeSemis = 2;
-            int deltaSemis = lastPitch - pitch;   // pre-bend in semitones
-            if (std::abs (deltaSemis) <= kBendRangeSemis)
+            if (it->slide)
             {
-                // Compute a ramp over ~30ms back to 0.
-                int rampSamples = juce::jlimit (16, 2048,
-                                                (int) std::round (sampleRate * 0.030));
-                int steps = 8;
-                for (int i = 0; i <= steps; ++i)
-                {
-                    float t = (float) i / (float) steps;
-                    // Start at deltaSemis, slide to 0 over the ramp.
-                    float semi = (float) deltaSemis * (1.0f - t);
-                    int bend14 = 8192 + (int) std::round (semi / (float) kBendRangeSemis * 8192.0f);
-                    bend14 = juce::jlimit (0, 16383, bend14);
-                    int off = sampleOffset + (i * rampSamples) / juce::jmax (1, steps);
-                    // Same clamp as the ratchet spacing: rampSamples is up to
-                    // 2048, so the tail of the ramp routinely fell outside a
-                    // 256 or 512 sample block.
-                    off = juce::jlimit (0, juce::jmax (0, currentBlockNumSamples - 1), off);
-                    midi.addEvent (juce::MidiMessage::pitchWheel (channel, bend14), off);
-                }
+                it->sampleTimestamp = e.sampleTimestamp + e.length;
+                it->slide = e.slide;
+                return;
+            }
+            midi.addEvent (juce::MidiMessage::noteOff (e.channel, e.note), sampleOffset);
+            pendingNoteOffs.erase (it);
+            break;
+        }
+
+    // Mono slide with pitch-bend sweep: a short ramp from the previous pitch,
+    // for intervals inside the synth's default +/- 2 semitone bend range.
+    // Acts set to legato slides leave the glide to the synth.
+    if (e.bend)
+    {
+        const int lastPitch = lastMonoPitch[(size_t) e.channel];
+        constexpr int kBendRangeSemis = 2;
+        const int deltaSemis = lastPitch - e.note;
+        if (lastPitch >= 0 && deltaSemis != 0 && std::abs (deltaSemis) <= kBendRangeSemis)
+        {
+            const int rampSamples = juce::jlimit (16, 8192, (int) std::round (sampleRate * 0.030));
+            constexpr int steps = 8;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const float semi = (float) deltaSemis * (1.0f - (float) i / (float) steps);
+                PendingEvent b;
+                b.sampleTimestamp = e.sampleTimestamp + (int64_t) (i * rampSamples / steps);
+                b.channel = e.channel;
+                b.value   = juce::jlimit (0, 16383, 8192 + (int) std::round (
+                                semi / (float) kBendRangeSemis * 8192.0f));
+                if (i == 0) midi.addEvent (juce::MidiMessage::pitchWheel (b.channel, b.value), sampleOffset);
+                else        schedule (b);
             }
         }
     }
@@ -1231,28 +1399,22 @@ void Sequencer::emitNote (int channel, int pitch, float vel, float gate,
     // Polyphony cap: if we're already at or over the project's polyphonyCap,
     // send an immediate note-off for the OLDEST still-sounding note so we
     // don't runaway-stack voices on a slow synth.
-    int cap = juce::jmax (1, project.polyphonyCap);
+    const int cap = juce::jmax (1, project.polyphonyCap);
     while ((int) pendingNoteOffs.size() >= cap)
     {
         const auto& oldest = pendingNoteOffs.front();
-        midi.addEvent (juce::MidiMessage::noteOff (oldest.channel, oldest.note),
-                       sampleOffset);
+        midi.addEvent (juce::MidiMessage::noteOff (oldest.channel, oldest.note), sampleOffset);
         pendingNoteOffs.erase (pendingNoteOffs.begin());
     }
 
-    midi.addEvent (juce::MidiMessage::noteOn (channel, pitch, (juce::uint8) velInt),
-                   sampleOffset);
-    lastMonoPitch[juce::jlimit (1, 16, channel)] = pitch;
-
-    double gateClamped = slide ? 1.08 : juce::jlimit (0.05, 1.0, (double) gate);
-    int64_t noteLenSamples = (int64_t) std::round (stepSamples * gateClamped);
-    int64_t offTs = currentSamplePosition + sampleOffset + noteLenSamples;
-    pendingNoteOffs.push_back ({ offTs, channel, pitch });
+    midi.addEvent (juce::MidiMessage::noteOn (e.channel, e.note, (juce::uint8) e.value), sampleOffset);
+    lastMonoPitch[(size_t) e.channel] = e.note;
+    pendingNoteOffs.push_back ({ e.sampleTimestamp + e.length, e.channel, e.note, e.slide });
 }
 
 void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                           juce::uint32 laneMask, int sampleOffset, juce::MidiBuffer& midi,
-                          double stepScale)
+                          double stepScale, const FireContext& ctx)
 {
     // Resolve P-locks (step-level + Block-cell-level + Song-cell-level).
     // Precedence: later layer wins on conflicting overrides. Transpose/
@@ -1265,25 +1427,14 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
         if (cellIdx >= 0 && cellIdx < (int) project.blocks[activeBlockIndex.load()].cells.size())
         {
             const auto& bcell = project.blocks[activeBlockIndex.load()].cells[cellIdx];
-            auto blockLocks = resolvePLocks (bcell.pLocks);
-            // Block-level offsets add; overrides take precedence over step.
-            if (blockLocks.overrideVelocity) { pl.overrideVelocity = true; pl.velocity = blockLocks.velocity; }
-            if (blockLocks.overrideGate)     { pl.overrideGate     = true; pl.gate     = blockLocks.gate;     }
-            if (blockLocks.overrideRatchet)  { pl.overrideRatchet  = true; pl.ratchet  = blockLocks.ratchet;  }
-            pl.transposeSemis += blockLocks.transposeSemis;
+            pl = mergeLocks (pl, resolvePLocks (bcell.pLocks));
         }
     }
     if (songModeEnabled)
     {
         int sCell = currentSongCell.load();
         if (sCell >= 0 && sCell < (int) project.song.cells.size())
-        {
-            auto songLocks = resolvePLocks (project.song.cells[sCell].pLocks);
-            if (songLocks.overrideVelocity) { pl.overrideVelocity = true; pl.velocity = songLocks.velocity; }
-            if (songLocks.overrideGate)     { pl.overrideGate     = true; pl.gate     = songLocks.gate;     }
-            if (songLocks.overrideRatchet)  { pl.overrideRatchet  = true; pl.ratchet  = songLocks.ratchet;  }
-            pl.transposeSemis += songLocks.transposeSemis;
-        }
+            pl = mergeLocks (pl, resolvePLocks (project.song.cells[(size_t) sCell].pLocks));
     }
 
     // LFO internal modulation — values were advanced to this boundary just
@@ -1304,11 +1455,14 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     // pick an arp rate ≥ step rate which is what musically makes sense.
     int arpRateMul = (act.mode == Mode::Arp) ? arpRateMultiplier (act) : 1;
     int totalFires = ratchet * arpRateMul;
+    const int ratchetSpan = ratchetSpanOf (act, step, juce::jlimit (0, 63, stepIdx), pl.overrideRatchet);
     double stepPpq     = 4.0 / (double) juce::jmax (1, act.seqRateDivision)
                        * juce::jlimit (0.25, 4.0, stepScale);
     double stepSamples = stepPpq * samplesPerQuarter;
-    double ratchetSpacing = stepSamples / (double) juce::jmax (1, totalFires);
     int channel = juce::jlimit (1, 16, act.midiChannel);
+    if (ctx.voice != nullptr && ctx.voice->channel > 0)
+        channel = juce::jlimit (1, 16, ctx.voice->channel);
+    const bool pitched = act.mode != Mode::Drum && act.mode != Mode::Chord;
     const int sIdx = juce::jlimit (0, 63, stepIdx);
 
     // Act-level octave transpose rolls into the same offset.
@@ -1458,15 +1612,10 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
 
     for (int r = 0; r < totalFires; ++r)
     {
-        // Clamp to the BLOCK, not just to zero. ratchetSpacing is derived
-        // from a musical step (5512 samples for a 1/16 at 120 BPM / 44.1k),
-        // which is longer than most buffers, so sub-fire 2 and beyond landed
-        // past the end of the block: hosts assert on that or silently drop
-        // it, and the surviving note-off could then be consumed before its
-        // own note-on, hanging the voice forever.
-        const int maxOff = juce::jmax (0, currentBlockNumSamples - 1);
-        int off = sampleOffset + (int) std::round ((double) r * ratchetSpacing);
-        off = juce::jlimit (0, maxOff, off);
+        // Later repeats go through the event queue: they are spaced in
+        // musical time and usually belong to a later buffer.
+        const RatchetHit hit = ratchetShapeAt (step, r, totalFires, ratchetSpan);
+        const double delay = r == 0 ? 0.0 : hit.start * stepSamples;
 
         bool firedThisRatchet = false;
 
@@ -1487,7 +1636,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             int lockPass = 0;
             if (locked)
             {
-                int pc = stepPlayCount[(size_t) sIdx];
+                int pc = ctx.voice != nullptr ? ctx.pass : stepPlayCount[(size_t) sIdx];
                 if (laneMask != kAllLanesMask)
                 {
                     const int li = drumLaneIndexForPitch (act, n.pitch);
@@ -1499,7 +1648,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             if (effProb < 1.0f)
             {
                 const float roll = locked
-                    ? chanceUnit (chanceKey (act.chanceSeed, activeActIndex.load(), sIdx,
+                    ? chanceUnit (chanceKey (act.chanceSeed, activeActIndex.load(), chanceStep (act, sIdx),
                                              noteKey, lockPass, kSaltNoteProb))
                     : random.nextFloat();
                 if (roll > effProb)
@@ -1507,6 +1656,9 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             }
 
             resolvePitches (n);
+            if (ctx.voice != nullptr)
+                for (auto& r2 : resolveScratch)
+                    r2.pitch = canonPitch (r2.pitch, act, *ctx.voice, ctx.axis);
             if (chordNow.valid)
                 for (auto& r : resolveScratch)
                     r.pitch = followPitch (r.pitch, act, chordNow, act.chordFollow);
@@ -1520,8 +1672,12 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             int effectiveSteps = arpSingleTrigger ? 1 : stepsForNote (n);
             double baseDur = (totalFires == 1)
                 ? (stepSamples * (double) effectiveSteps)
-                : ratchetSpacing;
-            bool applySlide = (act.mode == Mode::Mono) && n.slide;
+                : hit.length * stepSamples;
+            // Only the last repeat of a ratchet slides. A canon voice sharing
+            // the lead's channel never does: the two would steal each other's
+            // notes.
+            const bool applySlide = act.mode == Mode::Mono && n.slide && r == totalFires - 1
+                                 && (ctx.voice == nullptr || channel != juce::jlimit (1, 16, act.midiChannel));
 
             int resIdx = 0;
             for (const auto& res : pitches)
@@ -1533,17 +1689,19 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                 if (locked && act.velocityJitter > 0.0f)
                 {
                     lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(),
-                                                                 sIdx, noteKey | (resIdx << 16),
+                                                                 chanceStep (act, sIdx), noteKey | (resIdx << 16),
                                                                  lockPass, kSaltVelJitter));
                     velRng = &lockRandom;
                 }
                 ++resIdx;
-                float v = applyVelocityCurve (n.velocity, sIdx,
+                float v = applyVelocityCurve (n.velocity, accentStep (act, sIdx),
                                               act.velocityCurve,
                                               act.velocityJitter,
                                               *velRng);
                 v *= res.velScale;
                 if (pl.overrideVelocity) v = pl.velocity;
+                v *= hit.velScale;
+                if (ctx.voice != nullptr) v *= juce::jlimit (0.0f, 1.0f, ctx.voice->level);
                 // Vel Follow slots track the PRE-modulation velocity — feeding
                 // the post-LFO value back would make a follower routed at
                 // Velocity modulate its own input (stuck at the clamp rail).
@@ -1559,7 +1717,9 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                 // Pitch: apply transpose/octave offset (Mono/Poly/Drum/Chord).
                 // Arp's held-chord resolution already accounts for octave
                 // range, so we only apply the P-lock offset there.
-                int emitPitch = juce::jlimit (0, 127, res.pitch + totalSemiOffset);
+                const int degrees = pitched ? pl.transposeDegrees + hit.degrees : 0;
+                int emitPitch = juce::jlimit (0, 127, shiftDegrees (res.pitch, act, degrees)
+                                                      + totalSemiOffset);
 
                 // Per-lane channel override for drums — lane.channelOverride
                 // > 0 wins over the Act's channel.
@@ -1567,7 +1727,13 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                                ? juce::jlimit (1, 16, res.channelOverride)
                                : channel;
 
-                emitNote (emitChan, emitPitch, v, gate, baseDur, off, midi, applySlide);
+                double hold = baseDur * (double) gate;
+                if (applySlide)
+                    hold = (totalFires == 1 ? slideHoldSteps (act, ctx.raw, sIdx, effectiveSteps)
+                                            : slideHoldSteps (act, ctx.raw, sIdx, ratchetSpan) - hit.start)
+                         * stepSamples;
+                emitNote (emitChan, emitPitch, v, hold, sampleOffset, delay, midi,
+                          applySlide, applySlide && act.slideStyle == kSlideBend);
                 lfoEngine.noteVelocity (lfoActIdx, vPre);    // feed Vel Follow slots
                 firedThisRatchet = true;
             }
@@ -1577,21 +1743,38 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
 
 void Sequencer::emitScheduledNoteOffs (int lookAheadSamples, juce::MidiBuffer& midi)
 {
-    int64_t bufferEnd = currentSamplePosition + (int64_t) lookAheadSamples;
-    for (auto it = pendingNoteOffs.begin(); it != pendingNoteOffs.end(); )
+    const int64_t bufferEnd = currentSamplePosition + (int64_t) lookAheadSamples;
+    const int lastOffset = juce::jmax (0, lookAheadSamples - 1);
+    auto offsetOf = [&] (int64_t ts)
+    { return juce::jlimit (0, lastOffset, (int) (ts - currentSamplePosition)); };
+
+    auto sendOffsUpTo = [&] (int64_t limit)
     {
-        if (it->sampleTimestamp <= bufferEnd)
+        for (auto it = pendingNoteOffs.begin(); it != pendingNoteOffs.end(); )
         {
-            int offset = (int) (it->sampleTimestamp - currentSamplePosition);
-            offset = juce::jlimit (0, juce::jmax (0, lookAheadSamples - 1), offset);
-            midi.addEvent (juce::MidiMessage::noteOff (it->channel, it->note), offset);
-            it = pendingNoteOffs.erase (it);
+            if (it->sampleTimestamp <= limit)
+            {
+                midi.addEvent (juce::MidiMessage::noteOff (it->channel, it->note),
+                               offsetOf (it->sampleTimestamp));
+                it = pendingNoteOffs.erase (it);
+            }
+            else ++it;
         }
-        else
-        {
-            ++it;
-        }
+    };
+
+    // Events due strictly inside the stretch, each after the note-offs that
+    // come before it. startNote can schedule more (a bend sweep), so take the
+    // front one at a time.
+    while (pendingEventCount > 0 && pendingEvents[0].sampleTimestamp < bufferEnd)
+    {
+        const PendingEvent e = pendingEvents[0];
+        --pendingEventCount;
+        for (int i = 0; i < pendingEventCount; ++i)
+            pendingEvents[(size_t) i] = pendingEvents[(size_t) (i + 1)];
+        sendOffsUpTo (e.sampleTimestamp);
+        startNote (e, offsetOf (e.sampleTimestamp), midi);
     }
+    sendOffsUpTo (bufferEnd);
 }
 
 } // namespace gridtheory

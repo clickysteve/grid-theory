@@ -117,7 +117,7 @@ int main()
     // With SMOOTH 0 the pitch at each step depends only on the register, so
     // a locked 4-step register repeats its pitches every 4 steps.
     {
-        GenSettings g; g.seed = 7; g.melLength = 4; g.melChange = 0.0f; g.melSmooth = 0.0f;
+        GenSettings g; g.melPhrase = 0.0f; g.seed = 7; g.melLength = 4; g.melChange = 0.0f; g.melSmooth = 0.0f;
         g.melDensity = 1.0f;
         Act a = pitchedAct (16);
         generateMelody (a, g, nullptr);
@@ -141,7 +141,7 @@ int main()
         CHECK (! sameNotes (c0, c1), "melody: NEXT drifts an unlocked loop");
 
         // A 16-step locked register over 32 steps: bar 2 copies bar 1 exactly.
-        GenSettings e; e.seed = 31; e.melLength = 16; e.melChange = 0.0f; e.melSmooth = 0.0f;
+        GenSettings e; e.melPhrase = 0.0f; e.seed = 31; e.melLength = 16; e.melChange = 0.0f; e.melSmooth = 0.0f;
         Act f = pitchedAct (32);
         generateMelody (f, e, nullptr);
         bool same = true;
@@ -156,7 +156,7 @@ int main()
         {
             for (float sm : { 0.0f, 1.0f })
             {
-                GenSettings g; g.seed = seed; g.melSmooth = sm; g.melRange = 3; g.melDensity = 1.0f;
+                GenSettings g; g.melPhrase = 0.0f; g.seed = seed; g.melSmooth = sm; g.melRange = 3; g.melDensity = 1.0f;
                 Act a = pitchedAct (32);
                 generateMelody (a, g, nullptr);
                 int prev = -1, mx = 0;
@@ -561,6 +561,145 @@ int main()
             GenSettings g;
             applyBreakeryRecipeDefaults (g, 9);   // Electro: no ghosts
             CHECK (g.brkRecipe == 9 && g.brkGhosts == 0.0f, "breakery: recipe defaults (electro has no ghosts)");
+        }
+    }
+
+    // --- Phrase: the third quarter is the motif again, the end comes home ---
+    {
+        bool returns = true, home = true, scaleOk = true;
+        int worst = 0;
+        for (juce::uint32 seed = 1; seed <= 40; ++seed)
+        {
+            GenSettings g; g.seed = seed; g.melPhrase = 1.0f; g.melSmooth = 0.0f;
+            Act a = pitchedAct (16, Scale::NaturalMinor, 3);
+            generateMelody (a, g, nullptr);
+            for (int s = 0; s < 4; ++s)
+                if (pitchAt (a, s) != pitchAt (a, 8 + s)) returns = false;
+            int last = -1;
+            for (int s = 0; s < 16; ++s)
+                if (const int p = pitchAt (a, s); p >= 0) { last = p; if (! inScale (p, Scale::NaturalMinor, 3)) scaleOk = false; }
+            if (last % 12 != 3) home = false;
+
+            g.melSmooth = 1.0f; g.melRange = 3;
+            Act b = pitchedAct (32);
+            generateMelody (b, g, nullptr);
+            int prev = -1;
+            for (int s = 0; s < 32; ++s)
+                if (const int p = pitchAt (b, s); p >= 0) { if (prev >= 0) worst = juce::jmax (worst, std::abs (p - prev)); prev = p; }
+        }
+        CHECK (returns, "phrase: the motif comes back in the third quarter");
+        CHECK (home,    "phrase: the line ends on the key note");
+        CHECK (scaleOk, "phrase: stays in scale");
+        CHECK (worst <= 12, "phrase: smooth joins never leap past an octave (" + std::to_string (worst) + ")");
+    }
+
+    // --- Acid --------------------------------------------------------------
+    {
+        bool scaleOk = true, two = true, slidesTie = true;
+        int accents = 0, slides = 0, notes = 0;
+        for (juce::uint32 seed = 1; seed <= 40; ++seed)
+        {
+            GenSettings g; applyAcidDefaults (g);
+            g.melRole = kRoleAcid; g.seed = seed;
+            Act a = pitchedAct (16, Scale::NaturalMinor, 9), b = a;
+            generateAct (a, g, nullptr);
+            generateAct (b, g, nullptr);
+            if (! sameNotes (a, b)) { CHECK (false, "acid: deterministic"); break; }
+            for (int s = 0; s < 16; ++s)
+            {
+                const auto& ns = a.steps[(size_t) s].notes;
+                if (ns.size() > 1) two = false;
+                for (const auto& n : ns)
+                {
+                    ++notes;
+                    if (! inScale (n.pitch, Scale::NaturalMinor, 9)) scaleOk = false;
+                    if (n.velocity > 0.9f) ++accents;
+                    if (n.slide)
+                    {
+                        ++slides;
+                        if (a.steps[(size_t) ((s + juce::jmax (1, n.lengthSteps)) % 16)].notes.empty()) slidesTie = false;
+                    }
+                }
+            }
+        }
+        CHECK (two, "acid: one note at a time");
+        CHECK (scaleOk, "acid: in scale");
+        CHECK (notes > 200 && accents > 40 && slides > 40, "acid: accents and slides turn up (" + std::to_string (notes)
+               + " notes, " + std::to_string (accents) + " accents, " + std::to_string (slides) + " slides)");
+        CHECK (slidesTie, "acid: every slide leads into another note");
+        CHECK (kAcidAccentVelocity * 127 > 110 && kAcidPlainVelocity * 127 < 64, "acid: accents clear of any likely threshold");
+
+        GenSettings z; applyAcidDefaults (z); z.melRole = kRoleAcid; z.acidSlide = 0; z.acidAccent = 0; z.seed = 4;
+        Act a = pitchedAct (16);
+        generateAct (a, z, nullptr);
+        bool none = true;
+        for (auto& st : a.steps) for (auto& n : st.notes) none = none && ! n.slide && n.velocity < 0.6f;
+        CHECK (none, "acid: SLIDE 0 and ACCENT 0 mean none");
+    }
+
+    // --- Chords: every style, colour and count -----------------------------
+    for (int style = 0; style < numChordStyles(); ++style)
+        for (int colour = 0; colour < 4; ++colour)
+            for (int count : { 2, 4, 8 })
+            {
+                bool ok = true, sized = true;
+                for (juce::uint32 seed = 1; seed <= 10; ++seed)
+                {
+                    GenSettings g; g.melRole = kRoleChords; g.seed = seed; g.chordStyle = style;
+                    g.chordColour = colour; g.chordCount = count;
+                    Act a = pitchedAct (64, Scale::Major, 0); a.mode = Mode::Poly;
+                    generateAct (a, g, nullptr);
+                    if (a.steps[0].notes.size() < 3) sized = false;
+                    for (auto& st : a.steps)
+                        for (size_t i = 0; i < st.notes.size(); ++i)
+                        {
+                            if (st.notes[i].pitch < 24 || st.notes[i].pitch > 108) ok = false;
+                            for (size_t j = 0; j < i; ++j) if (st.notes[i].pitch == st.notes[j].pitch) ok = false;
+                        }
+                }
+                CHECK (ok && sized, "chords: style " + std::to_string (style) + " colour " + std::to_string (colour)
+                                    + " count " + std::to_string (count));
+            }
+
+    // --- Dice locks --------------------------------------------------------
+    {
+        GenSettings g; g.seed = 5;
+        Act base = pitchedAct (16);
+        generateAct (base, g, nullptr);
+        auto rhythm = [] (const Act& a) { std::vector<int> r; for (int s = 0; s < 16; ++s) if (pitchAt (a, s) >= 0) r.push_back (s); return r; };
+        auto pitches = [] (const Act& a) { std::vector<int> r; for (int s = 0; s < 16; ++s) if (pitchAt (a, s) >= 0) r.push_back (pitchAt (a, s)); return r; };
+
+        g.seed = 77;
+        Act rh = base; g.lockRhythm = true;
+        generateAct (rh, g, nullptr); applyGenLocks (rh, base.steps, g);
+        CHECK (rhythm (rh) == rhythm (base) && pitches (rh) != pitches (base), "keep rhythm: same steps, new notes");
+
+        Act pi = base; g.lockRhythm = false; g.lockPitch = true;
+        generateAct (pi, g, nullptr); applyGenLocks (pi, base.steps, g);
+        const auto a0 = pitches (base), a1 = pitches (pi);
+        bool cyc = ! a1.empty();
+        for (size_t i = 0; i < a1.size(); ++i) cyc = cyc && a1[i] == a0[i % a0.size()];
+        CHECK (cyc && rhythm (pi) != rhythm (base), "keep pitches: same notes in order, new rhythm");
+
+        Act some = base; g.lockPitch = false;
+        generateAct (some, g, nullptr); applyGenLocks (some, base.steps, g, { 4, 7 });
+        bool outside = true;
+        for (int s = 0; s < 16; ++s) if ((s < 4 || s > 7) && pitchAt (some, s) != pitchAt (base, s)) outside = false;
+        CHECK (outside, "selection: steps outside it are untouched");
+
+        // A padlocked kick survives Dice in both drum engines.
+        for (int engine : { 0, 1 })
+        {
+            Act d = drumAct (16);
+            GenSettings dg; dg.seed = 3; dg.drumEngine = engine;
+            generateAct (d, dg, nullptr);
+            const Act was = d;
+            d.drum.lanes[0].genLocked = true;
+            dg.seed = 1234;
+            generateAct (d, dg, nullptr); applyGenLocks (d, was.steps, dg);
+            bool kick = true;
+            for (int s = 0; s < 16; ++s) if (hitsOf (d, 36, s, s + 1) != hitsOf (was, 36, s, s + 1)) kick = false;
+            CHECK (kick && ! sameNotes (d, was), "padlock: the kick stays, the rest changes (engine " + std::to_string (engine) + ")");
         }
     }
 
