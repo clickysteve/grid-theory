@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include "Theme.h"
+
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../GridTheoryTypes.h"
 #include "../Generators.h"
@@ -224,16 +226,28 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        const auto& T = gridtheory::ui::theme();
+        const bool oneBit = T.oneBit;
         auto r = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (juce::Colour (0xFF161616));
-        g.fillRoundedRectangle (r, 6.0f);
-        g.setColour (juce::Colour (0xFFFF8A3C).withAlpha (0.55f));
-        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        if (oneBit)
+        {
+            g.setColour (T.panelBg);
+            g.fillRect (getLocalBounds());
+            g.setColour (T.divider);
+            g.drawRect (getLocalBounds(), 2);
+        }
+        else
+        {
+            g.setColour (juce::Colour (0xFF161616));
+            g.fillRoundedRectangle (r, 6.0f);
+            g.setColour (juce::Colour (0xFFFF8A3C).withAlpha (0.55f));
+            g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        }
 
-        static const juce::Font titleFont (juce::FontOptions (12.0f, juce::Font::bold));
-        static const juce::Font noteFont  (juce::FontOptions (11.0f));
-        g.setFont (titleFont);
-        g.setColour (juce::Colour (0xFFFFB27A));
+        static const auto& titleFont = *new juce::Font (juce::FontOptions (12.0f, juce::Font::bold));
+        static const auto& noteFont = *new juce::Font (juce::FontOptions (11.0f));
+        g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 12.0f, true) : titleFont);
+        g.setColour (oneBit ? T.text : juce::Colour (0xFFFFB27A));
         const char* title = kind == Kind::Beat ? (current.drumEngine == 1 ? "BREAKERY" : "BEAT")
                           : kind == Kind::Melody ? (current.melRole == 1 ? "BASS"
                                                   : current.melRole == 2 ? "CHORDS"
@@ -243,8 +257,8 @@ public:
 
         if (kind == Kind::Unavailable)
         {
-            g.setFont (noteFont);
-            g.setColour (juce::Colour (0xFFAAAAAA));
+            g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 11.0f) : noteFont);
+            g.setColour (oneBit ? T.textMuted : juce::Colour (0xFFAAAAAA));
             g.drawText ("The generator writes Mono, Poly and Drum Acts. Switch mode, "
                         "or use TOOLS for the transforms.",
                         noteArea, juce::Justification::centredLeft, true);

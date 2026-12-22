@@ -9,6 +9,7 @@
 #include "../Breakery.h"
 #include "../PatternHelpers.h"
 #include "../LFOEngine.h"
+#include "../UI/Theme.h"
 
 using namespace gridtheory;
 using launchpad::Command;
@@ -32,6 +33,7 @@ namespace
         std::atomic<int> entryVelocity { launchpad::kDefaultEntryVelocity };   // read on the MIDI thread
         bool scrollNames = true;
         int  brightnessLevel = 0;   // 0 = leave the device's own setting, 1..8
+        bool padsMatchTheme = true;
         std::unique_ptr<juce::PropertiesFile> props;
 
         Registry()
@@ -54,6 +56,7 @@ namespace
             entryVelocity.store (juce::jlimit (1, 127, props->getIntValue ("entryVelocity", launchpad::kDefaultEntryVelocity)));
             scrollNames      = props->getBoolValue ("scrollNames", true);
             brightnessLevel  = juce::jlimit (0, 8, props->getIntValue ("brightnessLevel", 0));
+            padsMatchTheme   = props->getBoolValue ("padsMatchTheme", true);
         }
 
         void save()
@@ -67,6 +70,7 @@ namespace
             props->setValue ("entryVelocity",    entryVelocity.load());
             props->setValue ("scrollNames",      scrollNames);
             props->setValue ("brightnessLevel",  brightnessLevel);
+            props->setValue ("padsMatchTheme",   padsMatchTheme);
             props->saveIfNeeded();
         }
     };
@@ -150,6 +154,14 @@ void ControllerHub::setLinnChordAccent (bool on)
 int  ControllerHub::getEntryVelocity()   { return registry().entryVelocity.load(); }
 bool ControllerHub::isScrollNamesOn()    { return registry().scrollNames; }
 int  ControllerHub::getBrightnessLevel() { return registry().brightnessLevel; }
+bool ControllerHub::isPadsMatchTheme()   { return registry().padsMatchTheme; }
+
+void ControllerHub::setPadsMatchTheme (bool on)
+{
+    auto& r = registry();
+    r.padsMatchTheme = on;
+    r.save();
+}
 
 void ControllerHub::setEntryVelocity (int v)
 {
@@ -647,6 +659,7 @@ void ControllerHub::timerCallback()
     const bool owner = isOwner();
     if (owner && tick % 45 == 0) housekeeping();   // ~1.5 s: plug / unplug detection
     ++tick;
+    refreshPadPalette();
     if (lpOut != nullptr || virtualActive) updateLaunchpad();
     if (owner && linnOut != nullptr)
     {
@@ -702,6 +715,36 @@ void ControllerHub::virtualPad (int id, bool down, float vel)
     if (virtualEvents.size() < 256) virtualEvents.push_back ({ id, down, vel });
 }
 
+void ControllerHub::refreshPadPalette()
+{
+    // The theme is per machine and lives in the UI layer; reading a dozen
+    // colours per tick is cheap, and frames are diffed, so a theme change
+    // reaches the LEDs on the next tick without any notification.
+    namespace ui = gridtheory::ui;
+    ui::loadSavedThemeOnce();
+    const auto& t = ui::theme();
+    if (! registry().padsMatchTheme || ! t.oneBit) { padPalette = {}; return; }   // Classic: mode colours
+    padPalette = launchpad::padPaletteFromRoles (t.gridBg.getARGB(), t.text.getARGB(),
+                                                 t.playheadFill.getARGB(), t.actCurrent.getARGB());
+    // The Custom palette's mode and drum-sound colours. A token that is just
+    // the theme's ink (every preset) leaves the slot to the note colour,
+    // which is the lighter of ink / paper; one too dark to light does too.
+    const auto ink = t.text.getARGB();
+    auto own = [ink] (juce::uint32 v) -> juce::uint32
+    {
+        const int mx = juce::jmax ((int) ((v >> 16) & 0xFF), (int) ((v >> 8) & 0xFF), (int) (v & 0xFF));
+        return (v != ink && mx >= 0x40) ? v : 0u;
+    };
+    using gridtheory::Mode;
+    padPalette.modes[(size_t) Mode::Mono]  = own (t.noteMono.getARGB());
+    padPalette.modes[(size_t) Mode::Poly]  = own (t.notePoly.getARGB());
+    padPalette.modes[(size_t) Mode::Drum]  = own (t.noteDrum.getARGB());
+    padPalette.modes[(size_t) Mode::Arp]   = own (t.noteArp.getARGB());
+    padPalette.modes[(size_t) Mode::Chord] = own (t.noteChord.getARGB());
+    for (size_t i = 0; i < padPalette.lanes.size(); ++i)
+        padPalette.lanes[i] = own (t.lanes[i]);
+}
+
 launchpad::Context ControllerHub::buildContext()
 {
     launchpad::Context c;
@@ -713,6 +756,8 @@ launchpad::Context ControllerHub::buildContext()
     c.playingAct   = seq.getActiveActIndex();
     c.playingBlock = seq.getActiveBlockIndex();
     c.playStep     = (c.playing && c.playingAct == c.focusAct) ? seq.getCurrentActStep() : -1;
+    c.playRaw      = c.playStep >= 0 ? seq.getCurrentActRaw() : -1;
+    c.playPos      = c.playStep >= 0 ? seq.getActStepPos()    : -1.0;
     c.recArmed     = seq.isRecordArmed();
     c.muted        = paramValue (processor, "globalMute") > 0.5f;
     c.fill         = paramValue (processor, "fill") > 0.5f;
@@ -739,6 +784,14 @@ launchpad::Context ControllerHub::buildContext()
     // Pads without dynamics: the hardware's model, or the mouse when none.
     c.entryVelocity  = registry().entryVelocity.load();
     c.velocityPicker = lpOut == nullptr || ! launchpad::padsSendVelocity (lpModel);
+
+    c.palette = padPalette;
+    if (screenAct == c.focusAct)
+    {
+        c.recCursor  = screenRecCursor;
+        c.focusStep  = screenFocusStep;
+        c.focusPitch = screenFocusPitch;
+    }
 
     // One pulse cycle per two beats at the current tempo.
     const double beats = juce::Time::getMillisecondCounterHiRes() / 60000.0 * seq.getLastKnownBpm();

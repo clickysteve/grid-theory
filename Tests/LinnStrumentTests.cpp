@@ -559,6 +559,62 @@ int main()
         CHECK (! r.s.window (r.proj, r.ctx).valid, "KEYS has no grid window");
     }
 
+    // --- Theme palette + screen state on the LinnStrument ------------------------
+    {
+        auto r = std::make_unique<Rig>();
+        r->ctx.palette = launchpad::padPaletteFromRoles (0xFF111111, 0xFFF2F2F2, 0xFF00E05A, 0xFFFF3B5C);
+        r->s.sync (r->proj, r->ctx);
+        const int pitch = r->s.stepRowPitch (r->proj.acts[0], 0, 0);
+        Note n; n.pitch = pitch; n.velocity = 1.0f;
+        r->proj.acts[0].steps[1].notes.push_back (n);
+        r->ctx.playing = true; r->ctx.playStep = 4; r->ctx.playRaw = 4;
+        auto f = r->frame();
+        CHECK (f[(size_t) cellIndex (2, 0)] == White, "Stage: notes are white");
+        CHECK (f[(size_t) cellIndex (5, 0)] == Green, "Stage: the playhead is green");
+
+        r->proj.acts[0].steps[1].muted = true;
+        f = r->frame();
+        CHECK (f[(size_t) cellIndex (2, 0)] == Cyan, "a muted note shows in its tail colour");
+
+        r->proj.acts[0].steps[1].muted = false;
+        r->ctx.playing = false; r->ctx.playStep = -1; r->ctx.playRaw = -1;
+        r->ctx.recCursor = 7;
+        f = r->frame();
+        CHECK (f[(size_t) cellIndex (8, 0)] == Pink, "Stage: the step-record cursor is the selection colour (FF3B5C snaps to Pink)");
+
+        // Polymeter: the kick lane is 3 steps long.
+        auto d = std::make_unique<Rig>();
+        auto& a = d->proj.acts[0];
+        a.mode = Mode::Drum;
+        a.drum.lanes.clear();
+        for (int m : { 36, 38, 42 }) { DrumLane l; l.midiNote = m; a.drum.lanes.push_back (l); }
+        a.drum.lanes[0].length = 3;
+        d->s.sync (d->proj, d->ctx);
+        d->ctx.playing = true; d->ctx.playStep = 5; d->ctx.playRaw = 5;
+        f = d->frame();
+        int kickRow = -1;
+        for (int row = 0; row < kRows; ++row) if (d->s.stepRowPitch (a, 0, row) == 36) kickRow = row;
+        CHECK (kickRow >= 0, "the kick lane has a row");
+        if (kickRow >= 0)
+        {
+            CHECK (f[(size_t) cellIndex (3, kickRow)] == White, "the short lane shows its own playhead (raw 5 -> step 2)");
+            CHECK (f[(size_t) cellIndex (6, kickRow)] == Off, "cells past the lane's end stay dark");
+        }
+    }
+
+    // --- Custom mode colours reach the LinnStrument --------------------------------
+    {
+        auto r = std::make_unique<Rig>();
+        r->ctx.palette = launchpad::padPaletteFromRoles (0xFF111111, 0xFFF2F2F2, 0xFF00E05A, 0xFFFF3B5C);
+        r->ctx.palette.modes[(size_t) Mode::Poly] = 0xFFFFDC00;   // a yellow Poly
+        r->s.sync (r->proj, r->ctx);
+        Note n; n.pitch = r->s.stepRowPitch (r->proj.acts[0], 0, 0); n.velocity = 1.0f;
+        r->proj.acts[0].steps[1].notes.push_back (n);
+        const auto f = r->frame();
+        CHECK (r->proj.acts[0].mode == Mode::Poly && f[(size_t) cellIndex (2, 0)] == Yellow,
+               "a Poly note snaps to the Yellow LED");
+    }
+
     if (failures == 0) std::cout << "all LinnStrument tests passed\n";
     return failures == 0 ? 0 : 1;
 }

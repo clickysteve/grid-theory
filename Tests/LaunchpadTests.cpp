@@ -1,6 +1,7 @@
 // LaunchpadTests.cpp: the hardware controller layer's pure parts (Launchpad
 // protocol + surface model, LinnStrument note lights). No devices involved.
 
+#include <cmath>
 #include <juce_core/juce_core.h>
 #include "Controllers/LaunchpadProtocol.h"
 #include "Controllers/LaunchpadSurface.h"
@@ -365,6 +366,147 @@ int main()
         r.proj.acts[0].length = 4;
         r.s.render (r.proj, r.ctx, f);
         CHECK (f[(size_t) padId (2, 6)] == Rgb {}, "steps past the Act length are dark");
+    }
+
+    // --- Theme palette (Controller colours: Match theme) --------------------
+    {
+        auto dist = [] (juce::uint32 a, juce::uint32 b)
+        {
+            const int dr = (int) ((a >> 16) & 0xFF) - (int) ((b >> 16) & 0xFF);
+            const int dg = (int) ((a >> 8) & 0xFF) - (int) ((b >> 8) & 0xFF);
+            const int db = (int) (a & 0xFF) - (int) (b & 0xFF);
+            return std::sqrt ((double) (dr * dr + dg * dg + db * db));
+        };
+        const auto stage = padPaletteFromRoles (0xFF111111, 0xFFF2F2F2, 0xFF00E05A, 0xFFFF3B5C);
+        CHECK (stage.themed && stage.note == 0xFFF2F2F2 && stage.playhead == 0xFF00E05A && stage.current == 0xFFFF3B5C,
+               "Stage: white notes, its green playhead and red focus as they are");
+        // Atari: black ink on white paper, every role ink. LEDs cannot be dark.
+        const auto atari = padPaletteFromRoles (0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000);
+        CHECK (atari.note == 0xFFFFFFFF, "dark ink on light paper: the paper colour lights the notes");
+        CHECK (dist (atari.playhead, atari.note) >= 110 && dist (atari.current, atari.note) >= 110
+            && dist (atari.current, atari.playhead) >= 110, "all-ink theme: playhead and focus fall back to distinct colours");
+        // Green Screen style: the activity colour is the ink colour.
+        const auto green = padPaletteFromRoles (0xFF0A1A0A, 0xFF33FF66, 0xFF33FF66, 0xFF33FF66);
+        CHECK (green.note == 0xFF33FF66 && dist (green.playhead, green.note) >= 110 && dist (green.current, green.playhead) >= 110,
+               "a playhead the same colour as the notes moves to another colour");
+        Context def;
+        CHECK (! def.palette.themed && def.palette.modeARGB (Mode::Poly) == palette::kPoly,
+               "the default palette is Classic (mode colours)");
+
+        Rig r;
+        r.ctx.palette = stage;
+        r.s.sync (r.proj, r.ctx);
+        Note n; n.pitch = r.s.stepRowPitch (r.proj.acts[0], 0, 0); n.velocity = 1.0f;
+        r.proj.acts[0].steps[2].notes.push_back (n);
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 2)] == rgbFromARGB (stage.note), "themed: a note lights in the theme's note colour");
+        r.ctx.playing = true; r.ctx.playStep = 5; r.ctx.playRaw = 5;
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (4, 5)] == rgbFromARGB (stage.playhead, 0.75f), "themed: the playhead column is the activity colour");
+        r.ctx.playStep = 2; r.ctx.playRaw = 2;
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 2)] == rgbFromARGB (stage.note), "themed: a note under the playhead stays at full note colour");
+
+        r.tap (95);   // ACTS
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (7, 0)] == rgbFromARGB (stage.current), "themed: the focused Act is the selection colour");
+    }
+
+    // --- Custom palette: per-mode and per-drum-sound colours ---------------------
+    {
+        auto pal = padPaletteFromRoles (0xFF111111, 0xFFF2F2F2, 0xFF00E05A, 0xFFFF3B5C);
+        pal.modes[(size_t) Mode::Mono] = 0xFFAA00FF;
+        pal.modes[(size_t) Mode::Drum] = 0xFFFF8000;
+        pal.lanes[1] = 0xFF3C8CFF;   // Snare
+        CHECK (pal.modeARGB (Mode::Mono) == 0xFFAA00FF && pal.modeARGB (Mode::Poly) == pal.note,
+               "a mode with a colour uses it; one without uses the note colour");
+
+        Rig r;
+        r.ctx.palette = pal;
+        r.proj.acts[0].mode = Mode::Mono;
+        r.s.sync (r.proj, r.ctx);
+        Note n; n.pitch = r.s.stepRowPitch (r.proj.acts[0], 0, 0); n.velocity = 1.0f;
+        r.proj.acts[0].steps[1].notes.push_back (n);
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 1)] == rgbFromARGB (0xFFAA00FF), "a Mono note lights in the Mono colour");
+
+        auto& a = r.proj.acts[1];
+        a.mode = Mode::Drum;
+        addDrumLanes (a);   // lanes with no stored colour: slot = lane index
+        CHECK (pal.laneARGB (a, 1) == 0xFF3C8CFF, "the Snare slot's colour");
+        CHECK (pal.laneARGB (a, 0) == 0xFFFF8000, "a drum sound without one takes the Drum colour");
+        a.drum.lanes[0].colourARGB = palette::drumFallbackARGB (1);   // carries the Snare factory colour
+        CHECK (pal.laneARGB (a, 0) == 0xFF3C8CFF, "the slot rides on the lane's factory colour, not its row");
+        a.drum.lanes[2].colourARGB = 0xFF123456;
+        CHECK (pal.laneARGB (a, 2) == 0xFF123456, "a colour picked in the lane menu is kept");
+        PadPalette noDrum = pal; noDrum.modes[(size_t) Mode::Drum] = 0;
+        CHECK (noDrum.laneARGB (a, 3) == noDrum.note, "no slot and no Drum colour: the note colour");
+        PadPalette classic;
+        CHECK (classic.laneARGB (a, 1) == palette::drumFallbackARGB (1) && classic.modeARGB (Mode::Mono) == palette::kMono,
+               "Classic ignores the slots");
+    }
+
+    // --- Screen state on the pads ----------------------------------------------
+    {
+        // Polymeter: a 3-step kick under a 16-step Act, a hat at double rate.
+        Rig r;
+        auto& a = r.proj.acts[0];
+        a.mode = Mode::Drum;
+        addDrumLanes (a);
+        a.drum.lanes[0].length = 3;
+        a.drum.lanes[2].rateNum = 2; a.drum.lanes[2].rateDen = 1;
+        r.s.sync (r.proj, r.ctx);
+        CHECK (r.s.stepRowPitch (a, 0, 0) == 36, "drum rows start at the first lane");
+        r.ctx.playing = true; r.ctx.playStep = 2; r.ctx.playRaw = 5; r.ctx.playPos = 2.5;
+        CHECK (lanePlayStep (a, 0, r.ctx) == 2,  "a 3-step lane loops on its own (raw 5 -> step 2)");
+        CHECK (lanePlayStep (a, 1, r.ctx) == 2,  "a lane that follows the Act uses its step");
+        CHECK (lanePlayStep (a, 2, r.ctx) == 5,  "a double-rate lane counts from the continuous position");
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        const Rgb playEmpty { 20, 20, 20 };
+        CHECK (f[(size_t) padId (0, 2)] == playEmpty && f[(size_t) padId (2, 5)] == playEmpty && f[(size_t) padId (1, 2)] == playEmpty,
+               "each lane lights its own playhead cell");
+        CHECK (f[(size_t) padId (2, 2)] != playEmpty, "the double-rate lane is not on the Act's step");
+        CHECK (f[(size_t) padId (0, 5)] == Rgb {} && f[(size_t) padId (0, 3)] == Rgb {}, "pads past a lane's end are dark");
+        CHECK (f[(size_t) padId (1, 5)] != Rgb {}, "a full-length lane is lit past the short lane's end");
+    }
+    {
+        Rig r;
+        r.s.sync (r.proj, r.ctx);
+        const int pitch = r.s.stepRowPitch (r.proj.acts[0], 0, 0);
+        Note n; n.pitch = pitch; n.velocity = 1.0f;
+        r.proj.acts[0].steps[1].notes.push_back (n);
+        r.proj.acts[0].steps[2].notes.push_back (n);
+        r.proj.acts[0].steps[2].muted = true;
+        Note c = n; c.probability = 0.5f;
+        r.proj.acts[0].steps[3].notes.push_back (c);
+        Frame f {};
+        r.ctx.pulse = 0.75f;   // the pulse wave at its low point
+        r.s.render (r.proj, r.ctx, f);
+        const Rgb full = f[(size_t) padId (0, 1)];
+        CHECK (full == rgbFromARGB (palette::kPoly), "an unconditioned note is not pulsed");
+        CHECK (f[(size_t) padId (0, 2)].g < full.g / 4, "a muted step's note is dimmed");
+        CHECK (f[(size_t) padId (0, 3)].g < full.g && f[(size_t) padId (0, 3)].g > full.g / 3,
+               "a 50% note breathes down at the low point");
+        r.ctx.pulse = 0.25f;   // high point
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 3)] == full, "and back to full at the high point");
+
+        r.ctx.recCursor = 6;
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 6)] == (Rgb { 66, 0, 0 }) && f[(size_t) padId (7, 6)] == (Rgb { 66, 0, 0 }),
+               "the step-record cursor lights its column red");
+        CHECK (f[(size_t) padId (0, 1)] == full, "the record cursor leaves other notes alone");
+
+        r.ctx.recCursor = -1;
+        r.ctx.focusStep = 1; r.ctx.focusPitch = pitch;
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 1)] != full, "the Inspector's note pulses");
+        r.ctx.focusPitch = pitch + 1;
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 1)] == full, "only the Inspector's own note");
     }
 
     // --- LinnStrument note lights ---------------------------------------------

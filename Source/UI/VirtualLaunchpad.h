@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "Theme.h"
+
 #include <JuceHeader.h>
 #include "../Controllers/ControllerHub.h"
 
@@ -79,6 +81,9 @@ public:
         else    stopTimer();
     }
 
+    // Headless renders: lay out and pick up the hub's frame once.
+    void refreshForSnapshot() { laidOutFor = launchpad::Model::None; timerCallback(); }
+
     void resized() override
     {
         auto r = getLocalBounds().reduced (6);
@@ -90,24 +95,33 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        static const juce::Font titleFont (juce::FontOptions (13.0f, juce::Font::bold));
-        static const juce::Font hintFont  (juce::FontOptions (11.0f));
-        static const juce::Font padFont   (juce::FontOptions (8.5f, juce::Font::bold));
+        static const auto& titleFont = *new juce::Font (juce::FontOptions (13.0f, juce::Font::bold));
+        static const auto& hintFont = *new juce::Font (juce::FontOptions (11.0f));
+        static const auto& padFont = *new juce::Font (juce::FontOptions (8.5f, juce::Font::bold));
 
-        g.fillAll (juce::Colour (0xFF16161A));
+        // 1-bit themes theme the chrome only: the pads below show the real
+        // LED colours, because this panel mirrors the hardware.
+        const auto& T = gridtheory::ui::theme();
+        const bool oneBit = T.oneBit;
+        g.fillAll (oneBit ? T.panelBg : juce::Colour (0xFF16161A));
+        if (oneBit)
+        {
+            g.setColour (T.divider);
+            g.drawRect (getLocalBounds(), 2);
+        }
         auto r = getLocalBounds().reduced (6);
 
         // Header: model / view.
         {
             auto top = r.removeFromTop (22);
-            g.setColour (juce::Colours::white.withAlpha (0.9f));
-            g.setFont (titleFont);
+            g.setColour (oneBit ? T.text : juce::Colours::white.withAlpha (0.9f));
+            g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 13.0f, true) : titleFont);
             g.drawText (viewShown, top.withTrimmedRight (120), juce::Justification::centredLeft);
         }
         if (g.getClipBounds().intersects (hintArea))
         {
-            g.setColour (juce::Colours::white.withAlpha (0.55f));
-            g.setFont (hintFont);
+            g.setColour (oneBit ? T.textMuted : juce::Colours::white.withAlpha (0.55f));
+            g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 11.0f) : hintFont);
             g.drawFittedText (hintShown, hintArea, juce::Justification::topLeft, 5, 1.0f);
         }
 
@@ -148,8 +162,8 @@ public:
 
         if (g.getClipBounds().intersects (footArea))
         {
-            g.setColour (juce::Colours::white.withAlpha (0.4f));
-            g.setFont (hintFont);
+            g.setColour (oneBit ? T.textMuted : juce::Colours::white.withAlpha (0.4f));
+            g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 11.0f) : hintFont);
             g.drawFittedText (footShown, footArea, juce::Justification::topLeft, 3, 1.0f);
         }
     }

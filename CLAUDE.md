@@ -741,7 +741,193 @@ It now lives in `tools/clean-build.sh` (copied from the Dropbox
 lane to 4 passes and hear it repeat, Re-roll; on the Pads panel's ARRANGE
 view paint Acts across a fresh Block and watch it grow.
 
-Generation batch (2026-12-22, v0.16.0), picked by Steve from the review:
+UI themes batch (2026-12-20, v0.7.0): a real theme layer
+(`Source/UI/Theme.h/.cpp`): ~100 colour tokens + geometry (radii, NoteStyle
+Gloss/Flat/Outline, ButtonStyle Chip/Key/Outline/Tonal) + type roles
+(`ui::font(Role, size)`, cached, rebuilt on theme change). Every paint path
+reads tokens via `ui::ThemeColour` file-scope proxies. Five themes: Classic
+(default, renders identical to the pre-theme UI), Instrument, Paper,
+Phosphor, Studio. Switch live from Settings > Display > Theme; the choice is a
+per-machine pref (`ui-theme.txt` in the AMFAS app-data folder), not session
+state. Fonts (Barlow Condensed, IBM Plex Mono/Sans Condensed, DM Mono, VT323,
+Instrument Serif; all OFL, licences beside them) are embedded via the
+`GridTheoryFonts` binary-data target (~1.3 MB). Gotchas: a Font resolved
+through the default-sans name caches its typeface PER FONT OBJECT, so the
+LookAndFeel font getters return `ui::uiFont(...)` (explicit typeface) on
+non-Classic themes, and `Typeface::clearTypefaceCache()` runs after
+`setDefaultLookAndFeel` and on every theme change. Factory drum lane colours
+map to the theme's lane slots (`ui::laneColour`); user-picked colours are kept.
+`tools/ui-snapshot` (target `UISnapshot`, EXCLUDE_FROM_ALL) renders the real
+editor headlessly to PNG: `UISnapshot out.png poly|drum|mod|arp [theme]
+[scale]`; env `GT_SWITCH_TO=n` exercises a live switch. Use it to diff UI
+changes against a baseline.
+**Next:** try each theme in Logic, pick a default.
+Atari theme (2026-12-21, v0.7.1): the Slop Factory 1-bit look (from
+clickysteve/slopfactory-core's palette module + The Breakery's CSS).
+`Theme::oneBit` turns on: `paintOneBitDesktop` (black desktop, top bar as a
+menu bar, rail + Act area as framed paper windows; `actWindowR` set in
+layoutContent), GEM title bars on Song/Block (`ui::drawTitleBar`), dither
+fills (`ui::fillDither`, 4x4 tiles cached per pattern+colour) for the
+playhead (25%), muted steps (hatch), past-lane-end cells (dots), dotted
+step/row lines, `NoteStyle::Dither` (velocity as solid/50%/25% fill). Pixel
+faces Tiny5 (static instances cut from the Google Fonts variable font,
+subset to Latin + symbols) and Silkscreen; `ui::font` snaps their size to
+whole font pixels at 2x (em in steps of 4). (Disabled combos fixed in 0.8.0.)
+Slop Factory themes (2026-12-22, v0.8.0): Instrument/Paper/Phosphor/Studio
+are RETIRED (and their 13 font files, ~1.1 MB; the VST3 is 7.0 MB now). The
+theme list is Classic + the nine slopfactory-core shared palettes (Atari,
+Dark, Amber, Green Screen, C64, Phosphor, Pink Noise, Rave, Paper), each one
+`SlopPalette` row of six roles (desktop/paper/ink/dim/activity/selection,
+copied from core's `presets.ts`) fed through `makeSlop`, which maps roles to
+tokens: dim = guide lines / tiny labels / empty cells / disabled, activity =
+playheads + LEDs, selection = current Act + menu highlight + accent. All are
+`oneBit`. A saved "Paper"/"Phosphor" pref now opens the Slop palette of that
+name; "Instrument"/"Studio" fall back to Classic. DEFINED STEPS: in oneBit
+the Act grid draws every step as its own box (1px dim frame, 2px gap),
+alternate beat groups on a 25% dither ground, tonic rows ruled in the gap,
+playhead dither inside the boxes only; the cell loop is clip-limited to the
+repainted columns (the 60fps playhead path). Notes sit inside the box with a
+1px paper ring. `ButtonStyle` is now Chip (Classic) / Outline (GEM button:
+square frame, inverted on/held, dotted frame when disabled); `NoteStyle` is
+Gloss / Dither. Disabled combos draw a dotted frame and dim-role text (no
+alpha greys). Settings > Display > Theme opens a menu (was click-to-cycle).
+Block LEN/RATE chips shorten the label to its initial when a wide face
+would overprint the value. Classic renders identical to 0.7.x apart from
+the version string (checked with UISnapshot at 2x, all three scenes).
+**Next:** pick a default in Logic (Classic is still the default).
+Bold grid + Custom palette (2026-12-22, v0.9.0): Steve rejected the boxed
+steps and the dither ("shades of grey, the dotted things, lots of bits in
+between ... I want contrast", think Launchpad). The oneBit grid is a RULED
+SHEET again: solid 1px step/row rules (dim), 2px beat and octave rules and a
+2px frame (ink), no beat-group ground. Notes are `NoteStyle::Block`: solid
+pads, velocity < 0.5 a hollow 2px frame, 2px gate stem. Playhead = a solid
+lit column in the activity colour (no sweep line); notes under it are
+redrawn clipped to the column in paper-on-activity (`oneBitPlayheadCol`),
+i.e. they invert. Muted steps and past-lane-end cells use
+`drawOneBitHatch` (solid 45-degree rules). `fillDither`/`Dither` are DELETED;
+there is no dither left anywhere. Disabled controls lose their frame (no
+dotted frames). Buttons, combos, tabs, windows and Song/Block frames are 2px.
+Settings in oneBit: no grey backdrop, a GEM dialog (2px frame + 4px solid
+shadow); flat inverted tabs (`drawTabButton`). CUSTOM PALETTE: last theme
+"Custom", built by `makeSlop` from a user palette saved per machine in
+`ui-custom-palette.txt` (six "role #rrggbb" lines, Atari default). The
+theme table is now mutable (`allThemes()` non-const); `setCustomColour` /
+`copyPaletteToCustom` rebuild that slot in place, and `ThemeColour` proxies
+pick it up live. UI: Settings > Display > "Custom palette" row: six
+swatches open a `juce::ColourSelector` in a CallOutBox parented to the
+editor window (so it cannot outlive the plugin UI); "from" copies a preset;
+an ink-on-paper contrast note (WCAG ratio, aim 4.5:1). Editing switches to
+Custom. UISnapshot gained a `settings` scene (Display tab).
+**Next:** try it in Logic; pick a default.
+Stage default + theme merge (2026-12-22, v0.16.0): the theme work above
+(v0.7.0 to v0.9.0) was built on a branch cut at v0.6.0, in parallel with the
+generator / controller batches, so its version numbers overlap theirs; this
+batch merges main (v0.15.0) into it. **STAGE** is a named built-in palette
+(desktop #000000, paper #111111, ink #F2F2F2, dim #5A5A5A, activity
+#00E05A, selection #FF3B5C: white pads on near-black, green playhead, red
+selection) and the DEFAULT theme for a fresh install (`currentIndex` =
+`stageThemeIndex()`). It also seeds the Custom palette and is what
+`paletteColour(Classic)` returns. Theme table order: Classic, the nine Slop
+palettes, Stage, Custom (saved by name, so order is free); the Settings menu
+lists Stage first, then Classic, the Slop Factory section, Custom. Steve:
+keep the 1-bit playhead STEPPED (lit column, no sweep). MERGE NOTES: main's
+Palette.h mode colours lost to the theme proxies on screen (Launchpad LEDs
+still use Palette.h); main's soft gate tail lives in the Gloss branch,
+Block keeps the stem; new theme tokens `condRecurrence` / `chanceLock` /
+`trigMark`; the Recurrence pill honours `condOutlined`. Main's new UI got
+1-bit treatment: GEN / Inspector / Pads docks (panel ground, 2px frame,
+pixel fonts; the Pads keep real LED colours because they mirror hardware),
+the CC strip (solid ink bars, hatch past the end), the step-record cursor
+(2px selection frame, no tint), inactive Block cells (dim frame + dim
+letter, no fades) and inert Block tabs. GEN faders (LinearBar) draw an ink
+fill with the value text inverted over it (`drawLinearSlider` /
+`drawLabel` in SimpleButtonLF). UISnapshot scenes `gen` (GEN + Inspector)
+and `pads`. Classic matches main's look.
+**Next:** check Stage in Logic, then Launchpad / LinnStrument with the
+Pads panel.
+Pads follow the theme (2026-12-22, v0.17.0): **PAD PALETTE**:
+`launchpad::PadPalette` (themed, note, guide, playhead, current, playing as
+ARGB) travels in `Context::palette`; every STEP / NOTE / KEYS / SCALE /
+ACTS / ARRANGE / logo / Track Select colour goes through it
+(`modeRgb` / `laneRgb` / `currentRgb` / `playingMix` / `guidesFor` in
+LaunchpadSurface.cpp). An unthemed palette (default) IS the old code, so
+Classic is unchanged. Mode-select pads, START pads and GEN role pads keep
+the true mode colours (they name a mode). `padPaletteFromRoles(paper, ink,
+activity, selection)` builds it: note = the lighter of ink / paper (white
+if both are dark), playhead / current = the role colour if it lights
+(max channel >= 0x70) and sits >= 110 RGB apart from the colours already
+taken, else Stage's green / red, then blue / amber. That is the guard for
+Atari (every role ink) and Green Screen (activity = ink). Themed drum lanes
+are all the note colour unless the user picked a lane colour. ControllerHub
+`refreshPadPalette()` reads `ui::theme()` each tick OUTSIDE the lock (Classic
+theme, or Settings > Controllers > "Controller colours: Mode colours"
+(machine pref `padsMatchTheme`) = unthemed). LinnStrument: `linnRoles` snaps
+the roles to its 10 colours and moves one that lands on the note's head or
+tail colour to the next free one (Stage red = Pink LED).
+**SCREEN STATE ON PADS**: `Context` gained `playRaw` / `playPos` (from the
+Sequencer when the focused Act plays), `recCursor`, `focusStep` /
+`focusPitch`. The editor publishes the last three via
+`ControllerHub::setScreenState` from its 60 Hz timer
+(`publishScreenStateToPads`; focus only while the Inspector is open, rec
+cursor only when armed and stopped; cleared in the editor destructor) and
+the hub applies them only when they name the focused Act. STEP view:
+`lanePlayStep` (same sums as `ActGridComponent::setPlayheadRaw`) gives each
+polymeter / rate lane its own playhead; pads past a lane's length are dark;
+muted steps dim to 0.1; a note with a step condition or chance < 100%
+breathes (0.55..1 on the hub's pulse); the step-record cursor lights empty
+cells red (themed: the current colour); the Inspector's note pulses towards
+white (themed: the current colour). Themed playhead = the activity colour,
+and a note under it stays at full note colour. LinnStrument has no
+brightness, so the same states BLINK (pulse) or use the tail colour
+(muted). No new MIDI / SysEx bytes. UISnapshot: `pads` / `padsdrum` scenes
+now light the pads (`renderPadsForSnapshot`: one hub render, no timers
+headless). Tests: LaunchpadTests (palette fallbacks, themed render, lane
+playheads incl. x2 rate, lane end, mute, chance pulse, rec cursor, focus),
+LinnStrumentTests (Stage roles, muted tail, rec cursor, short lane).
+**Next:** check in Logic with the Pads panel on Stage and Classic: run a
+polymetric Drum Act and watch each lane's playhead, open the Inspector on
+a note, step-record with Rec armed and the transport stopped.
+Mode + drum colours (2026-12-22, v0.18.0): the Custom palette grew two
+optional rows (Settings > Display, `PaletteRow`, now 120px): a colour per
+MODE (Mono / Poly / Drum / Arp: the rail button and the notes) and per DRUM
+SOUND (Kick, Snare, HH-C, HH-O, Tom-L, Tom-R, FX, Clap, Crash, Ride: that
+lane's notes and its label). 0 = not set: a mode follows ink, a drum sound
+follows the Drum colour, then ink (an unset swatch is drawn with a slash).
+Click = colour picker, right-click = follow again, "set" = Classic colours
+for every slot / clear all. Stored in `ui-custom-palette.txt` as extra
+"key #rrggbb" lines (mono, poly, drum, arp, kick .. ride), only when set;
+the loader now reads every line BY KEY (position only as a fallback for the
+six roles), so old files still load. Theme: `CustomStore` (roles + extras),
+`makeCustom()` = makeSlop + the extras (noteChord follows Poly); new token
+`noteDrum` (Classic = Palette.h kDrum, 1-bit = ink). A drum slot is the
+FACTORY slot the lane's stored colour names (`ui::laneColour` already worked
+that way), so a lane keeps its sound's colour when reordered; a colour
+picked in the lane menu still wins. Rail mode buttons carry the property
+`gtModeTint`: `applyModeButtonColours()` (ctor + applyTheme) sets their
+on-colour from the theme's note tokens, and the Outline (1-bit) button draws
+frame / text / fill in it, text over a fill in paper or black / white by
+contrast. With nothing set every token is ink, so presets look unchanged;
+Classic's tokens ARE Palette.h's colours. 1-bit lane names use the lane
+colour when it differs from ink. CONTROLLERS: `PadPalette::modes[5]` (by
+Mode) and `lanes[10]` (factory slots), 0 = note colour; `laneARGB` mirrors
+`ui::laneColour` (user pick kept, else slot, else Drum colour, else note).
+`refreshPadPalette` fills them from the theme tokens, skipping a token equal
+to ink or too dark to light (max channel < 0x40), and now passes `t.text`
+(not noteMono) as the ink role. LinnStrument snaps them via `nearestColour`.
+Tests: LaunchpadTests (mode colour on a note, slot / Drum / note fallbacks,
+slot rides on the factory colour, lane-menu colour kept, Classic ignores
+slots), LinnStrumentTests (yellow Poly -> Yellow LED).
+**Next:** in Logic, Settings > Display: give Mono / Poly / Arp colours and
+a few drum sounds theirs, check the rail, grid and Pads panel follow.
+Themes + generation merged (2026-12-22, v0.19.0): the theme work (v0.16.0 to
+v0.18.0 on main) and the generation batch below are one tree now. The Voices
+panel, voice / loop marks and the transpose tags are themed (new token
+`cellLock`; 1-bit: steps past the rhythm loop hatched UNDER the notes, canon
+voices outlined columns, marks on stamped Song / Block cells in paper). **Gates**:
+short notes in 1-bit keep the solid pad + thin 2px line for the silent part.
+DRUM notes are always one full pad in every theme (Steve: drums are triggers).
+UISnapshot scenes `mono` (every gate length + slides) and `voices`.
+Generation batch (2026-12-22, v0.19.0; built as v0.16.0 beside the themes, renumbered in the merge), picked by Steve from the review:
 **EVENT QUEUE (bug fix)**: ratchet and arp repeats that belonged to a later
 buffer were clamped into the current one, so they bunched up (x4 at 512
 samples: 500 / 511 / 511 / 511 ms). `Sequencer::schedule` now books them in
@@ -866,7 +1052,10 @@ third up, one Act stamped four times with cell transposes.
   `g.getClipBounds()`; the 60fps playhead repaint pays for everything else in
   the function otherwise.
 - **`juce::Font(FontOptions)` heap-allocates on every construction** in JUCE 8.
-  Hoist to `static const juce::Font` rather than constructing per row/cell.
+  Hoist to a static rather than constructing per row/cell, and never let it be
+  destroyed: `static const auto& f = *new juce::Font (...)`. A static Font torn
+  down at process exit aborts the host as it quits (mutex lock failed in
+  `~CoreTextTypeface`; found 2026-12-22 in the theme font cache).
 - **Timers must be change-gated.** An unconditional `repaint()` in a
   `timerCallback` draws identical pixels forever. Keep a low-frequency safety
   net (~every 30th tick) rather than repainting every tick.

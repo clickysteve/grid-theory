@@ -127,14 +127,108 @@ namespace
         return step == len - 1 ? Rgb { 0, 115, 115 } : step < len ? Rgb { 0, 40, 40 } : Rgb { 6, 0, 0 };
     }
 
-    void playheadColumn (Frame& f, int col)
+    // ---- Palette (Classic = the original constants) ----
+    struct Guides { Rgb empty, beat, root, rootBeat, playEmpty; };
+
+    Guides guidesFor (const Context& c)
     {
+        if (! c.palette.themed) return { kEmpty, kBeat, kRootTint, kRootBeat, kPlayEmpty };
+        // The ink at a few percent, so the guides tint with the theme
+        // (grey on Stage, amber on Amber) at Classic's brightness levels.
+        const Rgb g = rgbFromARGB (c.palette.guide);
+        return { dim (g, 0.025f), dim (g, 0.06f), dim (g, 0.11f), dim (g, 0.18f),
+                 rgbFromARGB (c.palette.playhead, 0.75f) };
+    }
+
+    Rgb modeRgb (const Context& c, Mode m)                  { return rgbFromARGB (c.palette.modeARGB (m)); }
+    Rgb laneRgb (const Context& c, const Act& a, int lane)  { return rgbFromARGB (c.palette.laneARGB (a, lane)); }
+    Rgb currentRgb (const Context& c, Rgb classic)          { return c.palette.themed ? rgbFromARGB (c.palette.current) : classic; }
+    Rgb playingMix (const Context& c, Rgb col, float pulse)
+    {
+        const Rgb to = c.palette.themed ? rgbFromARGB (c.palette.playing) : Rgb { 0, 127, 0 };
+        return mix (col, to, 0.3f + 0.6f * pulse);
+    }
+    float pulseWave (const Context& c) { return 0.5f + 0.5f * std::sin (c.pulse * juce::MathConstants<float>::twoPi); }
+
+    void playheadColumn (Frame& f, int col, const Context& c)
+    {
+        const Rgb playEmpty = guidesFor (c).playEmpty;
         for (int r = 1; r <= 7; ++r)
         {
             auto& px = f[(size_t) padId (r, col)];
-            px = (px == kFaint || px == kEmpty) ? kPlayEmpty : mix (px, kWhite, 0.4f);
+            px = (px == kFaint || px == kEmpty) ? playEmpty : mix (px, kWhite, 0.4f);
         }
     }
+
+    // Distance between two colours, 0..~441 (8-bit RGB).
+    int colourDistance (juce::uint32 a, juce::uint32 b)
+    {
+        const int dr = (int) ((a >> 16) & 0xFF) - (int) ((b >> 16) & 0xFF);
+        const int dg = (int) ((a >> 8) & 0xFF)  - (int) ((b >> 8) & 0xFF);
+        const int db = (int) (a & 0xFF)         - (int) (b & 0xFF);
+        return (int) std::lround (std::sqrt ((double) (dr * dr + dg * dg + db * db)));
+    }
+    int maxChannel (juce::uint32 c) { return juce::jmax ((int) ((c >> 16) & 0xFF), (int) ((c >> 8) & 0xFF), (int) (c & 0xFF)); }
+    double luminance (juce::uint32 c)
+    {
+        return 0.2126 * ((c >> 16) & 0xFF) + 0.7152 * ((c >> 8) & 0xFF) + 0.0722 * (c & 0xFF);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Palette
+
+PadPalette padPaletteFromRoles (juce::uint32 paper, juce::uint32 ink,
+                                juce::uint32 activity, juce::uint32 selection)
+{
+    PadPalette p;
+    p.themed = true;
+
+    // The note colour: whichever of ink / paper lights. Too dark either way
+    // (a theme of greys) = white.
+    juce::uint32 note = luminance (ink) >= luminance (paper) ? ink : paper;
+    if (maxChannel (note) < 0x80) note = 0xFFF2F2F2;
+    p.note = p.guide = note;
+
+    // A role colour is usable when it lights (an LED cannot show a dark
+    // colour) and reads apart from the colours already taken.
+    constexpr int kMinLight = 0x70, kMinApart = 110;
+    auto pick = [&] (std::initializer_list<juce::uint32> wants, std::initializer_list<juce::uint32> avoid)
+    {
+        for (auto w : wants)
+        {
+            if (maxChannel (w) < kMinLight) continue;
+            bool ok = true;
+            for (auto a : avoid) ok = ok && colourDistance (w, a) >= kMinApart;
+            if (ok) return w;
+        }
+        return *(wants.end() - 1);
+    };
+    p.playhead = pick ({ activity, 0xFF00E05A, 0xFF3C8CFF, 0xFFFFFFFF }, { note });
+    p.current  = pick ({ selection, 0xFFFF3B5C, 0xFFFFB000, 0xFF3C8CFF }, { note, p.playhead });
+    p.playing  = p.playhead;
+    return p;
+}
+
+int lanePlayStep (const Act& a, int lane, const Context& c)
+{
+    if (c.playStep < 0) return -1;
+    if (a.mode != Mode::Drum || lane < 0 || lane >= (int) a.drum.lanes.size() || ! actIsPolymetric (a))
+        return c.playStep;
+    // The same sums the grid uses for its lane playheads
+    // (ActGridComponent::setPlayheadRaw).
+    const auto& l  = a.drum.lanes[(size_t) lane];
+    const int  len = laneLength (a, l);
+    const auto clk = laneRate (l);
+    if (! clk.isUnity())
+    {
+        if (c.playPos < 0.0) return -1;
+        const int raw = (int) std::floor (c.playPos * clk.num / clk.den + 1.0e-6);
+        return applyTransportMode (raw, len, a.transportMode);
+    }
+    if (len != actLength (a) && c.playRaw >= 0)
+        return applyTransportMode (c.playRaw, len, a.transportMode);
+    return c.playStep;
 }
 
 // ---------------------------------------------------------------------------
@@ -1205,13 +1299,25 @@ void Surface::renderStep (const Project& proj, const Context& ctx, Frame& f) con
     const int actIdx = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
     const auto& a = proj.acts[(size_t) actIdx];
     const int len = actLength (a);
-    const Rgb modeCol = rgbFromARGB (palette::modeARGB (a.mode));
+    const int base = rowBase[(size_t) actIdx] == kUnset ? 0 : rowBase[(size_t) actIdx];
+    const bool drum = a.mode == Mode::Drum;
+    const Rgb modeCol = modeRgb (ctx, a.mode);
+    const Guides gd = guidesFor (ctx);
+    const float wave = pulseWave (ctx);
+    // The Inspector's note pulses towards white (Classic) or the selection
+    // colour (themed: notes are already white there).
+    const Rgb focusCol = currentRgb (ctx, kWhite);
+    const Rgb recCol   = currentRgb (ctx, Rgb { 110, 0, 0 });
+
     for (int r = 0; r < 8; ++r)
     {
         const int pitch = stepRowPitch (a, actIdx, r);
-        const Rgb rowCol = a.mode == Mode::Drum
-            ? rgbFromARGB (palette::drumLaneARGB (a, (rowBase[(size_t) actIdx] == kUnset ? 0 : rowBase[(size_t) actIdx]) + r))
-            : modeCol;
+        const int lane = base + r;
+        const Rgb rowCol = drum ? laneRgb (ctx, a, lane) : modeCol;
+        // A polymeter lane stops at its own length, like the grid's shading.
+        const int rowLen = (drum && lane < (int) a.drum.lanes.size())
+                               ? juce::jmin (len, laneLength (a, a.drum.lanes[(size_t) lane])) : len;
+        const int rowPlay = lanePlayStep (a, lane, ctx);
         const bool rootRow = isPitched (a.mode) && pitch >= 0 && ((pitch - a.key) % 12 + 12) % 12 == 0;
         for (int c = 0; c < 8; ++c)
         {
@@ -1219,25 +1325,40 @@ void Surface::renderStep (const Project& proj, const Context& ctx, Frame& f) con
             Rgb col = kPastEnd;
             if (lengthHeld)
                 col = lengthOverlay (step, len);
-            else if (step < len && pitch >= 0)
+            else if (step < rowLen && pitch >= 0)
             {
                 const bool beat = step % 4 == 0;
-                col = rootRow ? (beat ? kRootBeat : kRootTint) : (beat ? kBeat : kEmpty);
-                if (a.mode == Mode::Drum) col = dim (rowCol, beat ? 0.07f : 0.035f);
+                col = rootRow ? (beat ? gd.rootBeat : gd.root) : (beat ? gd.beat : gd.empty);
+                if (drum) col = dim (rowCol, beat ? 0.07f : 0.035f);
 
                 const int origin = coveringOrigin (a, step, pitch);
+                const Note* n = nullptr;
+                if (origin >= 0)
+                    for (const auto& x : a.steps[(size_t) origin].notes)
+                        if (x.pitch == pitch) { n = &x; break; }
+                const bool muted = origin >= 0 && a.steps[(size_t) origin].muted;
+
                 if (origin == step)
                 {
-                    float v = 0.8f;
-                    for (const auto& n : a.steps[(size_t) step].notes)
-                        if (n.pitch == pitch) { v = n.velocity; break; }
-                    col = dim (rowCol, 0.3f + 0.7f * juce::jlimit (0.0f, 1.0f, v));
+                    const float v = n != nullptr ? n->velocity : 0.8f;
+                    float k = 0.3f + 0.7f * juce::jlimit (0.0f, 1.0f, v);
+                    // Might not play: a step condition or a note chance
+                    // under 100% breathes between ~55% and full.
+                    const bool maybe = a.steps[(size_t) step].trig.type != TrigConditionType::None
+                                    || (n != nullptr && n->probability < 0.999f);
+                    if (maybe) k *= 0.55f + 0.45f * wave;
+                    col = dim (rowCol, muted ? 0.1f : k);
                 }
                 else if (origin >= 0)
-                    col = dim (rowCol, 0.16f);
+                    col = dim (rowCol, muted ? 0.05f : 0.16f);
 
-                if (ctx.playStep == step)
-                    col = origin >= 0 ? mix (col, kWhite, 0.6f) : kPlayEmpty;
+                if (origin < 0 && ctx.recCursor == step)
+                    col = dim (recCol, 0.6f);
+                if (origin >= 0 && origin == ctx.focusStep && pitch == ctx.focusPitch)
+                    col = mix (col, focusCol, 0.25f + 0.65f * wave);
+
+                if (rowPlay == step)
+                    col = origin >= 0 ? (ctx.palette.themed ? rowCol : mix (col, kWhite, 0.6f)) : gd.playEmpty;
             }
             if (pressed[(size_t) padId (r, c)]) col = kWhite;
             f[(size_t) padId (r, c)] = col;
@@ -1252,8 +1373,7 @@ void Surface::renderNote (const Project& proj, const Context& ctx, Frame& f) con
     const int filter = notePitchFilter (a);
     Rgb pc = kParamCols[(int) noteParam];
     if (noteParam == NoteParam::Velocity)
-        pc = a.mode == Mode::Drum ? rgbFromARGB (palette::drumLaneARGB (a, noteLane))
-                                  : rgbFromARGB (palette::modeARGB (a.mode));
+        pc = a.mode == Mode::Drum ? laneRgb (ctx, a, noteLane) : modeRgb (ctx, a.mode);
 
     for (int c = 0; c < 8; ++c)
     {
@@ -1302,7 +1422,7 @@ void Surface::renderNote (const Project& proj, const Context& ctx, Frame& f) con
                     f[(size_t) padId (r, c)] = st.muted ? pc : (st.notes.empty() ? kFaint : dim (pc, 0.08f));
                 break;
         }
-        if (ctx.playStep == step) playheadColumn (f, c);
+        if (ctx.playStep == step) playheadColumn (f, c, ctx);
     }
     for (int c = 0; c < kNumNoteParams; ++c)
     {
@@ -1341,7 +1461,7 @@ void Surface::renderMod (const Project& proj, const Context& ctx, Frame& f) cons
             const int v = lane.values[(size_t) step];
             if (v < 0) { for (int r = 1; r <= 7; ++r) f[(size_t) padId (r, c)] = step % 4 == 0 ? kEmpty : kFaint; }
             else bar (f, c, ccValueLevel (v), kColCc);
-            if (ctx.playStep == step) playheadColumn (f, c);
+            if (ctx.playStep == step) playheadColumn (f, c, ctx);
         }
         return;
     }
@@ -1357,7 +1477,7 @@ void Surface::renderMod (const Project& proj, const Context& ctx, Frame& f) cons
         {
             const int p = lfoHalf * 8 + c;
             bar (f, c, lfoValueLevel (l.drawn[(size_t) p]), sc, true);
-            if (p == livePoint) playheadColumn (f, c);
+            if (p == livePoint) playheadColumn (f, c, ctx);
         }
         return;
     }
@@ -1488,7 +1608,7 @@ void Surface::renderKeys (const Project& proj, const Context& ctx, Frame& f) con
 {
     const int actIdx = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
     const auto& a = proj.acts[(size_t) actIdx];
-    const Rgb modeCol = rgbFromARGB (palette::modeARGB (a.mode));
+    const Rgb modeCol = modeRgb (ctx, a.mode);
     for (int r = 0; r < 8; ++r)
         for (int c = 0; c < 8; ++c)
         {
@@ -1497,7 +1617,7 @@ void Surface::renderKeys (const Project& proj, const Context& ctx, Frame& f) con
             if (p >= 0)
             {
                 if (a.mode == Mode::Drum)
-                    col = dim (rgbFromARGB (palette::drumLaneARGB (a, r * 4 + c)), 0.35f);
+                    col = dim (laneRgb (ctx, a, r * 4 + c), 0.35f);
                 else
                 {
                     const int pc = ((p % 12) + 12) % 12;
@@ -1514,7 +1634,7 @@ void Surface::renderKeys (const Project& proj, const Context& ctx, Frame& f) con
 void Surface::renderScale (const Project& proj, const Context& ctx, Frame& f) const
 {
     const auto& a = proj.acts[(size_t) ctx.focusAct];
-    const Rgb modeCol = rgbFromARGB (palette::modeARGB (a.mode));
+    const Rgb modeCol = modeRgb (ctx, a.mode);
     const auto def = scaleDefinition (a.scale);
     auto inScale = [&] (int pc)
     {
@@ -1564,9 +1684,9 @@ void Surface::renderActs (const Project& proj, const Context& ctx, Frame& f) con
     for (int i = 0; i < 16; ++i)
     {
         const auto& ai = proj.acts[(size_t) i];
-        Rgb col = dim (rgbFromARGB (palette::modeARGB (ai.mode)), actHasNotes (ai) ? 0.35f : 0.06f);
-        if (i == actIdx) col = mix (rgbFromARGB (palette::modeARGB (ai.mode)), kWhite, 0.25f);
-        if (ctx.playing && i == ctx.playingAct) col = mix (col, Rgb { 0, 127, 0 }, 0.3f + 0.6f * pulse);
+        Rgb col = dim (modeRgb (ctx, ai.mode), actHasNotes (ai) ? 0.35f : 0.06f);
+        if (i == actIdx) col = currentRgb (ctx, mix (modeRgb (ctx, ai.mode), kWhite, 0.25f));
+        if (ctx.playing && i == ctx.playingAct) col = playingMix (ctx, col, pulse);
         const int id = padId (7 - i / 8, i % 8);
         if (pressed[(size_t) id]) col = kWhite;
         f[(size_t) id] = col;
@@ -1574,9 +1694,10 @@ void Surface::renderActs (const Project& proj, const Context& ctx, Frame& f) con
     for (int i = 0; i < 16; ++i)
     {
         const Rgb purple { 60, 0, 100 };
-        Rgb col = dim (purple, blockHasCells (proj.blocks[(size_t) i]) ? 0.4f : 0.08f);
-        if (i == ctx.focusBlock) col = mix (purple, kWhite, 0.3f);
-        if (ctx.playing && ctx.seqOn && i == ctx.playingBlock) col = mix (col, Rgb { 0, 127, 0 }, 0.3f + 0.6f * pulse);
+        const Rgb blockCol = ctx.palette.themed ? rgbFromARGB (ctx.palette.note) : purple;
+        Rgb col = dim (blockCol, blockHasCells (proj.blocks[(size_t) i]) ? 0.4f : 0.08f);
+        if (i == ctx.focusBlock) col = currentRgb (ctx, mix (purple, kWhite, 0.3f));
+        if (ctx.playing && ctx.seqOn && i == ctx.playingBlock) col = playingMix (ctx, col, pulse);
         f[(size_t) padId (5 - i / 8, i % 8)] = col;
     }
     for (int c = 0; c < 4; ++c)
@@ -1626,15 +1747,16 @@ void Surface::renderArrange (const Project& proj, const Context& ctx, Frame& f) 
         {
             const int ai = b.cells[(size_t) cell].actIndex;
             if (ai >= 0 && ai < (int) proj.acts.size())
-                col = dim (rgbFromARGB (palette::modeARGB (proj.acts[(size_t) ai].mode)), actHasNotes (proj.acts[(size_t) ai]) ? 0.7f : 0.3f);
+                col = dim (modeRgb (ctx, proj.acts[(size_t) ai].mode), actHasNotes (proj.acts[(size_t) ai]) ? 0.7f : 0.3f);
             else if (ai == kBlockCellBlank)
                 col = { 25, 0, 0 };
             else
             {
                 const int carried = blockCellAct (b, cell);
-                col = carried >= 0 ? dim (rgbFromARGB (palette::modeARGB (proj.acts[(size_t) carried].mode)), 0.07f) : kFaint;
+                col = carried >= 0 ? dim (modeRgb (ctx, proj.acts[(size_t) carried].mode), 0.07f) : kFaint;
             }
-            if (cell == ctx.playBlockCell) col = mix (col, kWhite, 0.55f);
+            if (cell == ctx.playBlockCell)
+                col = ctx.palette.themed ? mix (col, rgbFromARGB (ctx.palette.playhead), 0.7f) : mix (col, kWhite, 0.55f);
         }
         if (pressed[(size_t) padId (r, c)]) col = kWhite;
         f[(size_t) padId (r, c)] = col;
@@ -1647,8 +1769,8 @@ void Surface::renderArrange (const Project& proj, const Context& ctx, Frame& f) 
     for (int i = 0; i < 16; ++i)
     {
         const auto& ai = proj.acts[(size_t) i];
-        const Rgb mc = rgbFromARGB (palette::modeARGB (ai.mode));
-        f[(size_t) padId (1 - i / 8, i % 8)] = i == paint ? mix (mc, kWhite, 0.4f) : dim (mc, actHasNotes (ai) ? 0.3f : 0.06f);
+        const Rgb mc = modeRgb (ctx, ai.mode);
+        f[(size_t) padId (1 - i / 8, i % 8)] = i == paint ? currentRgb (ctx, mix (mc, kWhite, 0.4f)) : dim (mc, actHasNotes (ai) ? 0.3f : 0.06f);
     }
 }
 
@@ -1657,8 +1779,8 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
     f.fill (kOff);
     const int actIdx = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
     const auto& a = proj.acts[(size_t) actIdx];
-    const Rgb modeCol = rgbFromARGB (palette::modeARGB (a.mode));
-    const float pulse = 0.5f + 0.5f * std::sin (ctx.pulse * juce::MathConstants<float>::twoPi);
+    const Rgb modeCol = modeRgb (ctx, a.mode);
+    const float pulse = pulseWave (ctx);
 
     switch (view)
     {
@@ -1736,8 +1858,8 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
         {
             const int act = i + (shiftHeld ? 8 : 0);
             const auto& ai = proj.acts[(size_t) act];
-            f[(size_t) (101 + i)] = act == actIdx ? rgbFromARGB (palette::modeARGB (ai.mode))
-                                                : dim (rgbFromARGB (palette::modeARGB (ai.mode)), actHasNotes (ai) ? 0.25f : 0.05f);
+            f[(size_t) (101 + i)] = act == actIdx ? currentRgb (ctx, modeRgb (ctx, ai.mode))
+                                                : dim (modeRgb (ctx, ai.mode), actHasNotes (ai) ? 0.25f : 0.05f);
         }
 
     f[(size_t) kLogoId] = ctx.playing ? dim (modeCol, 0.3f + 0.7f * pulse) : dim (modeCol, 0.3f);

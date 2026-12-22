@@ -8,6 +8,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "Theme.h"
 
 class GlyphButton : public juce::Button
 {
@@ -22,15 +23,27 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
 
-        auto base = juce::Colour (0xFF242424);
-        if (! isEnabled())                           base = juce::Colour (0xFF1D1D1D);
-        else if (shouldDrawButtonAsDown)             base = base.brighter (0.18f);
-        else if (shouldDrawButtonAsHighlighted)      base = base.brighter (0.08f);
+        const auto& T = gridtheory::ui::theme();
+        if (gridtheory::ui::themeIndex() == 0)
+        {
+            auto base = T.control;
+            if (! isEnabled())                           base = T.controlDisabled;
+            else if (shouldDrawButtonAsDown)             base = base.brighter (0.18f);
+            else if (shouldDrawButtonAsHighlighted)      base = base.brighter (0.08f);
 
-        g.setColour (base);
-        g.fillRoundedRectangle (r, 5.0f);
-        g.setColour (isEnabled() ? juce::Colour (0xFF383838) : juce::Colour (0xFF2A2A2A));
-        g.drawRoundedRectangle (r, 5.0f, 1.0f);
+            g.setColour (base);
+            g.fillRoundedRectangle (r, T.controlRadius);
+            g.setColour (isEnabled() ? T.controlBorder : T.divider);
+            g.drawRoundedRectangle (r, T.controlRadius, 1.0f);
+        }
+        else
+        {
+            // Same face as every other button in the theme.
+            getLookAndFeel().drawButtonBackground (g, *this,
+                                                   isEnabled() ? T.control : T.controlDisabled,
+                                                   isEnabled() && shouldDrawButtonAsHighlighted,
+                                                   isEnabled() && shouldDrawButtonAsDown);
+        }
 
         const auto  c = r.getCentre();
         const float s = juce::jmin (r.getWidth(), r.getHeight()) * 0.20f;
@@ -60,8 +73,8 @@ public:
                 break;
         }
 
-        g.setColour (isEnabled() ? juce::Colour (0xFFD8D8D8) : juce::Colour (0xFF555555));
-        g.strokePath (p, juce::PathStrokeType (2.0f,
+        g.setColour (isEnabled() ? T.glyph : T.textFaint);
+        g.strokePath (p, juce::PathStrokeType (T.controlRadius < 1.0f ? 1.5f : 2.0f,
                                                juce::PathStrokeType::curved,
                                                juce::PathStrokeType::rounded));
     }

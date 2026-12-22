@@ -10,6 +10,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../GridTheoryTypes.h"
 #include "../Palette.h"
+#include "Theme.h"
 
 namespace gridtheory
 {
@@ -65,9 +66,6 @@ public:
                 addAndMakeVisible (*b);
             }
             r.on.setButtonText ("Voice " + juce::String (i + 2));   // the lead is voice 1
-            r.on.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-            r.on.setColour (juce::TextButton::buttonOnColourId,
-                            juce::Colour (palette::canonARGB (i)).withMultipliedBrightness (0.6f));
             r.on     .setTooltip ("Another playhead on the same notes: it enters after the lead, at its own speed.");
             r.reverse.setTooltip ("Plays the Act backwards");
             r.invert .setTooltip ("Turns the tune upside down around the Act's first note, in the scale");
@@ -115,22 +113,35 @@ public:
         refresh();
     }
 
+    void lookAndFeelChanged() override { refresh(); }   // sent on a theme change
+
     void paint (juce::Graphics& g) override
     {
-        const auto r = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (juce::Colour (0xFF161616));
-        g.fillRoundedRectangle (r, 6.0f);
-        g.setColour (juce::Colour (0xFFB48CFF).withAlpha (0.5f));
-        g.drawRoundedRectangle (r, 6.0f, 1.0f);
-        static const juce::Font titleFont (juce::FontOptions (12.0f, juce::Font::bold));
-        g.setFont (titleFont);
-        g.setColour (juce::Colour (0xFFD0B8FF));
+        const auto& T = ui::theme();
+        if (T.oneBit)
+        {
+            g.setColour (T.panelBg);
+            g.fillRect (getLocalBounds());
+            g.setColour (T.divider);
+            g.drawRect (getLocalBounds(), 2);
+        }
+        else
+        {
+            const auto r = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (juce::Colour (0xFF161616));
+            g.fillRoundedRectangle (r, 6.0f);
+            g.setColour (juce::Colour (0xFFB48CFF).withAlpha (0.5f));
+            g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        }
+        static const auto& titleFont = *new juce::Font (juce::FontOptions (12.0f, juce::Font::bold));
+        g.setFont (T.oneBit ? ui::font (ui::Role::Ui, 12.0f, true) : titleFont);
+        g.setColour (T.oneBit ? T.text : juce::Colour (0xFFD0B8FF));
         g.drawText (available ? "LOOPS" : "VOICES", titleArea, juce::Justification::centredLeft, false);
         if (! available)
         {
-            static const juce::Font noteFont (juce::FontOptions (12.0f));
-            g.setFont (noteFont);
-            g.setColour (juce::Colour (0xFFAAAAAA));
+            static const auto& noteFont = *new juce::Font (juce::FontOptions (12.0f));
+            g.setFont (T.oneBit ? ui::font (ui::Role::Ui, 11.0f) : noteFont);
+            g.setColour (T.oneBit ? T.textMuted : juce::Colour (0xFFAAAAAA));
             g.drawFittedText ("Separate loops and extra voices work in Mono and Poly Acts. In Drum, "
                               "right-click a lane's name for its own length and rate.",
                               getLocalBounds().reduced (12, 34), juce::Justification::topLeft, 2);
@@ -188,6 +199,7 @@ private:
     void refresh()
     {
         const juce::ScopedValueSetter<bool> svs (updating, true);
+        const bool oneBit = ui::theme().oneBit;
         for (auto* s : { &rhythm, &pitch, &velocity }) s->setRange (0, juce::jmax (2, length), 1);
         rhythm  .setValue (loops.rhythmLen, juce::dontSendNotification);
         pitch   .setValue (loops.pitchLen,  juce::dontSendNotification);
@@ -211,7 +223,21 @@ private:
                 if (kSpeeds[(size_t) k].num * v.rateDen == kSpeeds[(size_t) k].den * v.rateNum) sp = k;
             r.speed  .setSelectedId (sp + 1, juce::dontSendNotification);
             r.channel.setSelectedId (juce::jlimit (0, 16, v.channel) + 1, juce::dontSendNotification);
-            const float a = v.on ? 1.0f : 0.5f;     // editable while off, but clearly off
+            // Each voice's button carries its grid colour, except in 1-bit
+            // themes, where on = inverted like every other button.
+            if (oneBit)
+            {
+                r.on.removeColour (juce::TextButton::textColourOnId);
+                r.on.removeColour (juce::TextButton::buttonOnColourId);
+            }
+            else
+            {
+                r.on.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+                r.on.setColour (juce::TextButton::buttonOnColourId,
+                                juce::Colour (palette::canonARGB (i)).withMultipliedBrightness (0.6f));
+            }
+            // Editable while off, but clearly off (1-bit has no in-between shades).
+            const float a = v.on || oneBit ? 1.0f : 0.5f;
             for (auto* c : std::initializer_list<juce::Component*> { &r.reverse, &r.invert, &r.delay, &r.transpose,
                                                                      &r.level, &r.speed, &r.channel })
                 c->setAlpha (a);

@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.22)
 #   0.3.1  README split into usage guide (README.md) + build instructions
 #          (BUILDING.md), local paths scrubbed
 # -----------------------------------------------------------------------------
-project(GridTheory VERSION 0.16.0 LANGUAGES C CXX)
+project(GridTheory VERSION 0.19.0 LANGUAGES C CXX)
 # NB: C is required alongside CXX because juce_graphics pulls in SheenBidi,
 # which is a C library. Without `C` here, CMake never generates a C compile
 # rule and the linker chokes on the missing juce_graphics_Sheenbidi.c.o.
@@ -36,6 +36,13 @@ option(GT_COPY_PLUGIN_AFTER_BUILD "Copy plugins to ~/Library/Audio/Plug-Ins afte
 # JUCE is expected as a sibling-level clone (or symlink) at ./JUCE.
 # See README for setup. This repo deliberately doesn't vendor JUCE.
 add_subdirectory(JUCE)
+
+# ---------- Embedded fonts (UI themes) ----------
+# SIL OFL typefaces used by the alternative UI themes (Source/UI/Theme.cpp).
+# Licences sit next to the font files in Resources/Fonts.
+file(GLOB GT_FONT_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Fonts/*.ttf")
+juce_add_binary_data(GridTheoryFonts SOURCES ${GT_FONT_FILES})
+set_target_properties(GridTheoryFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # ---------- Two plugin targets sharing the same source ----------
 #
@@ -131,6 +138,7 @@ function(grid_theory_configure_target T)
             Source/UI/SongComponent.cpp
             Source/UI/SettingsPanel.cpp
             Source/UI/LfoPanel.cpp
+            Source/UI/Theme.cpp
     )
     target_include_directories(${T} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_compile_features    (${T} PRIVATE cxx_std_17)
@@ -152,6 +160,7 @@ function(grid_theory_configure_target T)
 
     target_link_libraries(${T}
         PRIVATE
+            GridTheoryFonts
             juce::juce_audio_utils
             juce::juce_gui_extra
             juce::juce_dsp
@@ -386,3 +395,16 @@ if(APPLE AND GT_COPY_PLUGIN_AFTER_BUILD)
     grid_theory_install_au (GridTheory_AU     "Grid Theory.component")
     grid_theory_install_au (GridTheoryInst_AU "Grid Theory Capture.component")
 endif()
+
+# ---------- UI snapshot tool (headless editor render to PNG) -----------------
+# Renders the real editor offscreen with a demo pattern, per theme, so visual
+# changes can be reviewed from actual JUCE output (tools/ui-snapshot). Compiles
+# the plugin sources into a plain console app. Not part of `all`:
+#   cmake --build build --target UISnapshot
+juce_add_console_app(UISnapshot PRODUCT_NAME "UISnapshot")
+set_target_properties(UISnapshot PROPERTIES EXCLUDE_FROM_ALL TRUE)
+target_sources(UISnapshot PRIVATE tools/ui-snapshot/UISnapshot.cpp)
+grid_theory_configure_target(UISnapshot)
+target_compile_definitions(UISnapshot PRIVATE
+    JucePlugin_IsSynth=1
+    JucePlugin_VersionString="${PROJECT_VERSION}")

@@ -21,6 +21,9 @@ class GridTheoryProcessor;
 class LfoPanel : public juce::Component
 {
 public:
+    // Re-styles the caption labels after a UI theme switch.
+    void applyTheme();
+
     explicit LfoPanel (GridTheoryProcessor&);
     ~LfoPanel() override;
 

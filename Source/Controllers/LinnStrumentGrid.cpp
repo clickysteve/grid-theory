@@ -93,6 +93,33 @@ namespace
     }
 
     Colour modeColour (Mode m) { return nearestColour (palette::modeARGB (m)); }
+    Colour modeColour (const Context& c, Mode m)               { return nearestColour (c.palette.modeARGB (m)); }
+    Colour laneColour (const Context& c, const Act& a, int l)  { return nearestColour (c.palette.laneARGB (a, l)); }
+
+    // The palette's roles on 10 colours. Classic keeps the original ones. A
+    // themed role that snaps onto a colour already in use (a note's start or
+    // tail) moves to the next free one, since there is no brightness to
+    // tell them apart.
+    struct LinnRoles { Colour playhead, current, playing, rec; };
+    LinnRoles linnRoles (const Context& c, Colour head)
+    {
+        if (! c.palette.themed) return { kPlayhead, White, Lime, Red };
+        const Colour tail = tailFor (head);
+        auto freeOf = [] (Colour want, std::initializer_list<Colour> avoid)
+        {
+            for (Colour cand : { want, Green, White, Cyan, Yellow, Magenta })
+            {
+                bool ok = cand != Off;
+                for (auto a : avoid) ok = ok && cand != a;
+                if (ok) return cand;
+            }
+            return want;
+        };
+        const Colour play = freeOf (nearestColour (c.palette.playhead), { head, tail });
+        const Colour cur  = freeOf (nearestColour (c.palette.current),  { head, tail, play });
+        return { play, cur, play, cur };
+    }
+    float linnWave (const Context& c) { return 0.5f + 0.5f * std::sin (c.pulse * juce::MathConstants<float>::twoPi); }
 
     void set (LedFrame& f, int col, int row, uint8_t c) { f[(size_t) cellIndex (col, row)] = c; }
 
@@ -864,26 +891,48 @@ void GridSurface::renderStep (const Project& proj, const Context& ctx, LedFrame&
     const auto& a = proj.acts[(size_t) actIdx];
     const int len = actLength (a);
     const int base = rowBase[(size_t) actIdx] == kUnset ? 0 : rowBase[(size_t) actIdx];
-    const Colour modeCol = modeColour (a.mode);
+    const Colour modeCol = modeColour (ctx, a.mode);
+    // No brightness: "might not play" and the Inspector's note blink instead
+    // of pulsing (one cycle per two beats, from the hub's pulse).
+    const bool blinkLow = linnWave (ctx) < 0.35f;
+    const bool blinkHigh = linnWave (ctx) > 0.5f;
 
     for (int row = 0; row < kRows; ++row)
     {
         const int pitch = stepRowPitch (a, actIdx, row);
         if (pitch < 0) continue;
         const bool drum = a.mode == Mode::Drum;
-        const Colour head = drum ? nearestColour (palette::drumLaneARGB (a, base + row)) : modeCol;
+        const int lane = base + row;
+        const Colour head = drum ? laneColour (ctx, a, lane) : modeCol;
         const Colour tail = tailFor (head);
+        const auto roles = linnRoles (ctx, head);
         const bool rootRow = ! drum && ((pitch - a.key) % 12 + 12) % 12 == 0;
+        const int rowLen = (drum && lane < (int) a.drum.lanes.size())
+                               ? juce::jmin (len, laneLength (a, a.drum.lanes[(size_t) lane])) : len;
+        const int rowPlay = launchpad::lanePlayStep (a, lane, ctx);
         for (int c = 0; c < kSteps; ++c)
         {
             const int step = page * kSteps + c;
-            if (step >= len) break;
+            if (step >= rowLen) break;
             uint8_t px = Off;
             const int origin = launchpad::coveringOrigin (a, step, pitch);
-            if (origin == step)     px = head;
-            else if (origin >= 0)   px = tail;
-            else if (ctx.playStep == step) px = kPlayhead;
+            const Note* n = nullptr;
+            if (origin >= 0)
+                for (const auto& x : a.steps[(size_t) origin].notes)
+                    if (x.pitch == pitch) { n = &x; break; }
+            const bool muted = origin >= 0 && a.steps[(size_t) origin].muted;
+            if (origin == step)
+            {
+                const bool maybe = a.steps[(size_t) step].trig.type != TrigConditionType::None
+                                || (n != nullptr && n->probability < 0.999f);
+                px = muted || (maybe && blinkLow) ? tail : head;
+            }
+            else if (origin >= 0)   px = muted ? Off : tail;
+            else if (rowPlay == step) px = roles.playhead;
+            else if (ctx.recCursor == step) px = roles.rec;
             else if (rootRow && step % 4 == 0) px = kGuide;
+            if (origin >= 0 && origin == ctx.focusStep && pitch == ctx.focusPitch && blinkHigh)
+                px = roles.current;
             set (f, c + 1, row, px);
         }
     }
@@ -948,7 +997,7 @@ void GridSurface::renderNote (const Project& proj, const Context& ctx, LedFrame&
         }
         if (ctx.playStep == step)
             for (int r = 0; r < kRows - 1; ++r)
-                if (f[(size_t) cellIndex (col, r)] == Off) set (f, col, r, kPlayhead);
+                if (f[(size_t) cellIndex (col, r)] == Off) set (f, col, r, linnRoles (ctx, Off).playhead);
     }
 
     for (int c = 0; c < launchpad::kNumNoteParams; ++c)
@@ -958,7 +1007,7 @@ void GridSurface::renderNote (const Project& proj, const Context& ctx, LedFrame&
     }
     if (a.mode == Mode::Drum && ! a.drum.lanes.empty())
     {
-        set (f, kSteps - 2, kRows - 1, nearestColour (palette::drumLaneARGB (a, noteLane)));
+        set (f, kSteps - 2, kRows - 1, laneColour (ctx, a, noteLane));
         set (f, kSteps - 1, kRows - 1, Cyan);
         set (f, kSteps,     kRows - 1, Cyan);
     }
@@ -980,7 +1029,7 @@ void GridSurface::renderKeys (const Project& proj, const Context& ctx, LedFrame&
             if (p < 0) continue;
             uint8_t px = Off;
             if (pressed[(size_t) cellIndex (col, row)]) px = White;
-            else if (a.mode == Mode::Drum) px = nearestColour (palette::drumLaneARGB (a, base + row));
+            else if (a.mode == Mode::Drum) px = laneColour (ctx, a, base + row);
             else
             {
                 const int pcl = p % 12;
@@ -1027,16 +1076,18 @@ void GridSurface::renderMenu (const Project& proj, const Context& ctx, LedFrame&
     {
         const auto& x = proj.acts[(size_t) c];
         uint8_t px = Off;
-        if (c == actIdx)                          px = White;
-        else if (ctx.playing && c == ctx.playingAct) px = Lime;
-        else if (actHasNotes (x))                 px = modeColour (x.mode);
+        const auto roles = linnRoles (ctx, modeColour (ctx, x.mode));
+        if (c == actIdx)                          px = roles.current;
+        else if (ctx.playing && c == ctx.playingAct) px = roles.playing;
+        else if (actHasNotes (x))                 px = modeColour (ctx, x.mode);
         set (f, c + 1, 7, px);
     }
     for (int c = 0; c < kSteps && c < (int) proj.blocks.size(); ++c)
     {
         uint8_t px = Off;
-        if (c == ctx.focusBlock)                       px = White;
-        else if (ctx.playing && c == ctx.playingBlock) px = Lime;
+        const auto roles = linnRoles (ctx, Blue);
+        if (c == ctx.focusBlock)                       px = roles.current;
+        else if (ctx.playing && c == ctx.playingBlock) px = roles.playing;
         else if (blockHasCells (proj.blocks[(size_t) c])) px = Blue;
         set (f, c + 1, 6, px);
     }

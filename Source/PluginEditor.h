@@ -48,6 +48,21 @@ public:
     // MOD page (LFOs) — swaps in over the Act grid from the left rail. Public
     // so menus elsewhere can jump straight to it.
     void setModPageVisible (bool shouldShow);
+    // Snapshot tool: open Settings on a tab (3 = Display).
+    void showSettingsForSnapshot (int tab) { toolsButton.onClick(); settingsPanel.showTab (tab); }
+    void showDocksForSnapshot (bool gen, bool inspector, bool pads)
+    {
+        if (gen) toggleGenPanel();
+        if (inspector) toggleInspector();
+        if (pads) togglePads();
+    }
+    void showVoicesForSnapshot() { toggleVoicesPanel(); }
+    // Headless renders: no timers run, so light the pads once by hand.
+    void renderPadsForSnapshot()
+    {
+        processor.getControllers().renderForSnapshot();
+        padsPanel.refreshForSnapshot();
+    }
     bool isModPageVisible() const      { return lfoPanel.isVisible(); }
 
     // UI scale (100%..150%) — persisted on the Project, applied as a
@@ -57,6 +72,22 @@ public:
     {
         return juce::jlimit (1.0f, 1.5f, processor.getProject().uiScale);
     }
+
+    // UI theme (Source/UI/Theme.h). Per machine, saved in the user's app
+    // data folder rather than the project, so a session looks the same on
+    // whichever theme the person opening it prefers.
+    void setThemeIndex (int index);
+
+    // Re-applies the current theme to LookAndFeel colours, explicitly set
+    // label fonts/colours, and repaints everything.
+    void applyTheme();
+
+    // tools/ui-snapshot only: show a static playhead column (no transport)
+    // and select a mode, so offscreen renders look like a session in use.
+    void setSnapshotPlayhead (int step);
+    void paintOneBitDesktop (juce::Graphics&);
+    juce::Rectangle<int> actWindowR;   // the Act "window" in 1-bit themes
+    void setSnapshotMode (gridtheory::Mode m) { setMode (m); }
 
 private:
     GridTheoryProcessor& processor;
@@ -258,6 +289,8 @@ private:
     int  stepRecHeld   = 0;
     void setRecordArmed (bool armed);
     void drainRecording();
+    void publishScreenStateToPads();
+    void applyModeButtonColours();
 
     // Inspector: the focused note + step, docked right of the grid.
     gridtheory::InspectorPanel inspector;

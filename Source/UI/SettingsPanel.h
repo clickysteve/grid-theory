@@ -29,6 +29,7 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
 
     std::function<void()> onClose;
+    void showTab (int index) { tabs.setCurrentTabIndex (index); }
 
 private:
     GridTheoryProcessor& processor;
