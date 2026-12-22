@@ -154,6 +154,9 @@ namespace
             // Written only when set — keeps the XML lean for the common case.
             if (step.timingNudge != 0.0f)
                 s->setAttribute ("nudge", step.timingNudge);
+            if (step.ratchetCurve != 0) s->setAttribute ("rCurve", (int) step.ratchetCurve);
+            if (step.ratchetFade  != 0) s->setAttribute ("rFade",  (int) step.ratchetFade);
+            if (step.ratchetPitch != 0) s->setAttribute ("rPitch", (int) step.ratchetPitch);
             writeTrig (*s, step.trig);
             for (const auto& n : step.notes)
             {
@@ -192,6 +195,9 @@ namespace
             step.timingNudge  = juce::jlimit (-0.5f, 0.5f,
                                     (float) stepXml->getDoubleAttribute ("nudge", 0.0));
             readTrig (*stepXml, step.trig);
+            step.ratchetCurve = (juce::int8) juce::jlimit (-100, 100, stepXml->getIntAttribute ("rCurve", 0));
+            step.ratchetFade  = (juce::int8) juce::jlimit (-100, 100, stepXml->getIntAttribute ("rFade", 0));
+            step.ratchetPitch = (juce::int8) juce::jlimit (-7, 7, stepXml->getIntAttribute ("rPitch", 0));
             step.notes.clear();
             for (auto* noteXml : stepXml->getChildWithTagNameIterator ("Note"))
             {
@@ -230,6 +236,32 @@ namespace
         if (act.chordFollow != 0) xml->setAttribute ("chordFollow", act.chordFollow);
         if (act.chanceLoop != 0)  xml->setAttribute ("chanceLoop",  act.chanceLoop);
         if (act.chanceSeed != 0)  xml->setAttribute ("chanceSeed",  juce::String ((juce::int64) act.chanceSeed));
+        if (act.slideStyle != kSlideBend) xml->setAttribute ("slideStyle", act.slideStyle);
+        if (act.loops.rhythmLen > 0) xml->setAttribute ("loopRhythm", act.loops.rhythmLen);
+        if (act.loops.pitchLen > 0)  xml->setAttribute ("loopPitch",  act.loops.pitchLen);
+        if (act.loops.velLen > 0)    xml->setAttribute ("loopVel",    act.loops.velLen);
+        if (act.loops.perStep)       xml->setAttribute ("loopPerStep", true);
+        for (int vi = 0; vi < kNumCanonVoices; ++vi)
+        {
+            // Written once a voice has been touched, on or off, so switching
+            // one off does not lose its settings.
+            const auto& v = act.canon[(size_t) vi];
+            const CanonVoice d;
+            if (! v.on && v.delaySteps == d.delaySteps && v.rateNum == v.rateDen && ! v.reverse
+                && ! v.invert && v.transpose == 0 && v.level == d.level && v.channel == 0) continue;
+            auto* ve = new juce::XmlElement ("Canon");
+            ve->setAttribute ("i", vi);
+            ve->setAttribute ("on", v.on);
+            ve->setAttribute ("delay", v.delaySteps);
+            ve->setAttribute ("rateNum", v.rateNum);
+            ve->setAttribute ("rateDen", v.rateDen);
+            ve->setAttribute ("reverse", v.reverse);
+            ve->setAttribute ("invert", v.invert);
+            ve->setAttribute ("transpose", v.transpose);
+            ve->setAttribute ("level", v.level);
+            ve->setAttribute ("channel", v.channel);
+            xml->addChildElement (ve);
+        }
         xml->setAttribute ("midiChannel",     act.midiChannel);
         xml->setAttribute ("seqRateDivision", act.seqRateDivision);
         xml->setAttribute ("length",          act.length);
@@ -297,6 +329,7 @@ namespace
                 le->setAttribute ("length", L.length);
             if (L.swing >= 0.0f)          // per-lane swing; absent = follow the Act
                 le->setAttribute ("swing", L.swing);
+            if (L.genLocked) le->setAttribute ("genLocked", true);
             if (L.rateNum != L.rateDen)   // per-lane rate; absent = 1/1
             {
                 le->setAttribute ("rateNum", L.rateNum);
@@ -320,6 +353,16 @@ namespace
             genXml->setAttribute ("melOctave",  g.melOctave);
             genXml->setAttribute ("melSmooth",  g.melSmooth);
             genXml->setAttribute ("melFollow",  g.melFollowAct);
+            genXml->setAttribute ("melPhrase",  g.melPhrase);
+            genXml->setAttribute ("acidSlide",  g.acidSlide);
+            genXml->setAttribute ("acidAccent", g.acidAccent);
+            genXml->setAttribute ("acidJump",   g.acidJump);
+            genXml->setAttribute ("acidColour", g.acidColour);
+            genXml->setAttribute ("chordStyle", g.chordStyle);
+            genXml->setAttribute ("chordColour", g.chordColour);
+            genXml->setAttribute ("chordCount", g.chordCount);
+            genXml->setAttribute ("lockRhythm", g.lockRhythm);
+            genXml->setAttribute ("lockPitch",  g.lockPitch);
             genXml->setAttribute ("drumStyle",  g.drumStyle);
             genXml->setAttribute ("drumDensity", g.drumDensity);
             genXml->setAttribute ("drumSync",   g.drumSync);
@@ -386,6 +429,27 @@ namespace
         act.chordFollow     = juce::jlimit (0, 2, xml.getIntAttribute ("chordFollow", 0));
         act.chanceLoop      = juce::jlimit (0, kChanceLoopMax, xml.getIntAttribute ("chanceLoop", 0));
         act.chanceSeed      = (juce::uint32) xml.getStringAttribute ("chanceSeed", "0").getLargeIntValue();
+        act.slideStyle      = juce::jlimit (0, 1, xml.getIntAttribute ("slideStyle", kSlideBend));
+        act.loops.rhythmLen = juce::jlimit (0, 64, xml.getIntAttribute ("loopRhythm", 0));
+        act.loops.pitchLen  = juce::jlimit (0, 64, xml.getIntAttribute ("loopPitch", 0));
+        act.loops.velLen    = juce::jlimit (0, 64, xml.getIntAttribute ("loopVel", 0));
+        act.loops.perStep   = xml.getBoolAttribute ("loopPerStep", false);
+        act.canon.fill ({});
+        for (auto* ve : xml.getChildWithTagNameIterator ("Canon"))
+        {
+            const int vi = ve->getIntAttribute ("i", -1);
+            if (vi < 0 || vi >= kNumCanonVoices) continue;
+            auto& v = act.canon[(size_t) vi];
+            v.on         = ve->getBoolAttribute ("on", false);
+            v.delaySteps = juce::jlimit (0, 64, ve->getIntAttribute ("delay", 4));
+            v.rateNum    = juce::jlimit (1, 4, ve->getIntAttribute ("rateNum", 1));
+            v.rateDen    = juce::jlimit (1, 4, ve->getIntAttribute ("rateDen", 1));
+            v.reverse    = ve->getBoolAttribute ("reverse", false);
+            v.invert     = ve->getBoolAttribute ("invert", false);
+            v.transpose  = juce::jlimit (-21, 21, ve->getIntAttribute ("transpose", 0));
+            v.level      = (float) juce::jlimit (0.0, 1.0, ve->getDoubleAttribute ("level", 0.8));
+            v.channel    = juce::jlimit (0, 16, ve->getIntAttribute ("channel", 0));
+        }
         act.midiChannel     = xml.getIntAttribute ("midiChannel", 1);
         // Clamped on READ, unlike before. This value becomes a loop bound in
         // the sequencer's boundary walk (blockCellPpq = 4.0 / division), so a
@@ -470,6 +534,7 @@ namespace
                     L.swing = sw < 0.0 ? -1.0f : (float) juce::jlimit (0.0, 1.0, sw);
                 }
                 L.rateDen         = juce::jlimit (1, 4, le->getIntAttribute ("rateDen", 1));
+                L.genLocked       = le->getBoolAttribute ("genLocked", false);
                 act.drum.lanes.push_back (L);
             }
         }
@@ -481,7 +546,7 @@ namespace
             { return (float) juce::jlimit (0.0, 1.0, genXml->getDoubleAttribute (n, d)); };
             g.seed         = (juce::uint32) genXml->getIntAttribute ("seed", 1);
             g.generation   = juce::jlimit (0, 100000, genXml->getIntAttribute ("generation", 0));
-            g.melRole      = juce::jlimit (0, 2,  genXml->getIntAttribute ("melRole", 0));
+            g.melRole      = juce::jlimit (0, 3,  genXml->getIntAttribute ("melRole", 0));
             g.melLength    = juce::jlimit (2, 16, genXml->getIntAttribute ("melLength", 8));
             g.melChange    = f01 ("melChange", 0.2);
             g.melDensity   = f01 ("melDensity", 0.65);
@@ -489,6 +554,16 @@ namespace
             g.melOctave    = juce::jlimit (1, 7,  genXml->getIntAttribute ("melOctave", 4));
             g.melSmooth    = f01 ("melSmooth", 0.5);
             g.melFollowAct = juce::jlimit (-1, 15, genXml->getIntAttribute ("melFollow", -1));
+            g.melPhrase    = f01 ("melPhrase", 0.0f);
+            g.acidSlide    = f01 ("acidSlide", 0.35f);
+            g.acidAccent   = f01 ("acidAccent", 0.35f);
+            g.acidJump     = f01 ("acidJump", 0.3f);
+            g.acidColour   = f01 ("acidColour", 0.4f);
+            g.chordStyle   = juce::jlimit (0, 15, genXml->getIntAttribute ("chordStyle", 0));
+            g.chordColour  = juce::jlimit (0, 3, genXml->getIntAttribute ("chordColour", 0));
+            g.chordCount   = juce::jlimit (1, 8, genXml->getIntAttribute ("chordCount", 4));
+            g.lockRhythm   = genXml->getBoolAttribute ("lockRhythm", false);
+            g.lockPitch    = genXml->getBoolAttribute ("lockPitch", false);
             g.drumStyle    = juce::jmax (0, genXml->getIntAttribute ("drumStyle", 0));
             g.drumDensity  = f01 ("drumDensity", 0.5);
             g.drumSync     = f01 ("drumSync", 0.5);

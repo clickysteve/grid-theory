@@ -70,6 +70,21 @@ public:
         transportActive = transportPlaying;
     }
 
+    // Where the separate loops and the canon voices are (absolute steps, -1 =
+    // nothing to show). Repaints only the columns that changed.
+    struct VoiceMarks
+    {
+        int rhythm = -1, pitch = -1, velocity = -1;
+        std::array<int, 3> canon { -1, -1, -1 };
+        bool operator== (const VoiceMarks& o) const
+        { return rhythm == o.rhythm && pitch == o.pitch && velocity == o.velocity && canon == o.canon; }
+    };
+    void setVoiceMarks (const VoiceMarks& m);
+
+    // The Cmd-drag column selection: false when there is none.
+    bool getSelectedSteps (int& from, int& to) const
+    { from = selBegin; to = selEnd; return hasSelection(); }
+
     // Vertical zoom for pitched modes (Mono/Poly/Arp): change how many scale
     // rows are visible — fewer rows = taller cells. Positive delta zooms IN.
     // Clamped 8..21; persisted on Project::pitchedVisibleRows.
@@ -151,6 +166,8 @@ private:
     // Per-lane playhead step for polymetric drum lanes (-1 = lane follows the
     // Act, drawn by the ordinary column playhead).
     std::array<int, 16> lanePlayheadStep;
+    VoiceMarks voiceMarks;
+    void paintVoiceMarks (juce::Graphics& g);
     float playheadPhase = 0.0f;      // 0..1 within the current step
     bool  transportActive = false;
     // Region painted by the playhead last frame — timerCallback repaints only

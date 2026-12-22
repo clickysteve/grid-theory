@@ -318,6 +318,16 @@ void BlockComponent::paint (juce::Graphics& g)
             g.drawRoundedRectangle (r.toFloat().expanded (1.0f, 1.0f), 4.0f, 1.5f);
         }
 
+        // Transpose and the other per-cell changes ("+3", "-1o", "*").
+        if (! cell.pLocks.empty())
+        {
+            static const juce::Font lockFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.setColour (juce::Colour (0xFFFFC46B));
+            g.setFont (lockFont);
+            g.drawText (gridtheory::lockSummary (cell.pLocks), r.reduced (3, 1).removeFromTop (11),
+                        juce::Justification::topLeft, false);
+        }
+
         // Trig condition glyph
         if (cell.trig.type != TrigConditionType::None)
         {

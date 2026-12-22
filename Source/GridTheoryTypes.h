@@ -279,6 +279,10 @@ struct DrumLane
     // default); 0..1 is this lane's own amount, so the hats can swing while
     // the kick stays straight. See laneSwing() in SeqHelpers.h.
     float        swing           = -1.0f;
+
+    // Padlock: the generators (Beat, Breakery, Thin, Thicken, Mutate...)
+    // leave this lane's hits exactly as they are.
+    bool         genLocked       = false;
 };
 
 struct DrumSettings
@@ -353,6 +357,14 @@ struct GridStep
     std::vector<Note>  notes;                     // empty = step inactive
     int                ratchetCount = 1;          // 1, 2, 3, 4, 6, or 8
     TrigCondition      trig;
+
+    // Shape of a ratcheted step's repeats (ActVoices.h: ratchetShapeAt).
+    // int8 and placed here so they fill the padding before pLocks: a Project holds 6144 steps
+    // and every undo snapshot copies them all.
+    juce::int8         ratchetCurve = 0;          // -100 slows down .. 100 speeds up
+    juce::int8         ratchetFade  = 0;          // -100 fades out .. 100 builds up
+    juce::int8         ratchetPitch = 0;          // scale steps added per repeat, -7..7
+
     std::vector<PLock> pLocks;
     bool               muted      = false;
     bool               chordStab  = false;        // Arp mode: play all held notes on this step
@@ -401,13 +413,66 @@ inline int defaultCcForLane (int lane)
     return d[juce::jlimit (0, kNumCcLanes - 1, lane)];
 }
 
+// ---------------------------------------------------------------------------
+// Separate loops (Mono / Poly): the rhythm, the pitches and the velocities of
+// an Act can each loop over their own length, so five pitches over a 16-step
+// rhythm keep shifting against it. 0 = follow the Act. The notes on the grid
+// stay as they are; see ActVoices.h for how a step is assembled.
+// ---------------------------------------------------------------------------
+
+struct ParamLoops
+{
+    int  rhythmLen = 0;        // steps: which steps play, their length, gate, trig...
+    int  pitchLen  = 0;        // notes (or steps, see perStep)
+    int  velLen    = 0;        // notes (or steps)
+    // false: pitch and velocity move on once per NOTE of the rhythm.
+    // true:  they move on every step, whether it plays or not.
+    bool perStep   = false;
+
+    bool operator== (const ParamLoops& o) const
+    { return rhythmLen == o.rhythmLen && pitchLen == o.pitchLen && velLen == o.velLen && perStep == o.perStep; }
+};
+
+// ---------------------------------------------------------------------------
+// Canon voices (Mono / Poly): extra playheads reading the same Act, each at
+// its own speed, direction, delay and transposition (ActVoices.h).
+// ---------------------------------------------------------------------------
+
+constexpr int kNumCanonVoices = 3;
+
+struct CanonVoice
+{
+    bool  on         = false;
+    int   delaySteps = 4;      // enters this many Act steps after the lead, 0..64
+    int   rateNum    = 1;      // like DrumLane: 1..4 / 1..4
+    int   rateDen    = 1;
+    bool  reverse    = false;
+    bool  invert     = false;  // mirror intervals around the Act's first note
+    int   transpose  = 0;      // scale steps, -21..21
+    float level      = 0.8f;   // velocity scale
+    int   channel    = 0;      // 0 = the Act's own channel
+
+    bool operator== (const CanonVoice& o) const
+    {
+        return on == o.on && delaySteps == o.delaySteps && rateNum == o.rateNum && rateDen == o.rateDen
+            && reverse == o.reverse && invert == o.invert && transpose == o.transpose
+            && level == o.level && channel == o.channel;
+    }
+};
+
+// How a Mono slide reaches the synth.
+enum SlideStyle { kSlideBend = 0,     // overlap + a short pitch-bend sweep (small intervals)
+                  kSlideLegato = 1 }; // overlap only: a 303 / mono synth does its own glide
+
+enum GenRole { kRoleMelody = 0, kRoleBass = 1, kRoleChords = 2, kRoleAcid = 3 };
+
 struct GenSettings
 {
     juce::uint32 seed       = 1;
     int          generation = 0;     // Turing passes since the seed (NEXT)
 
     // Melody / bass (Mono + Poly): a Turing Machine style shift register.
-    int   melRole      = 0;          // 0 = melody, 1 = bass, 2 = chords (Poly)
+    int   melRole      = 0;          // GenRole: melody, bass, chords (Poly), acid (Mono)
     int   melLength    = 8;          // register loop length, 2..16 steps
     float melChange    = 0.2f;       // 0 = locked loop .. 1 = new note every step
     float melDensity   = 0.65f;      // how many steps get a note
@@ -415,6 +480,22 @@ struct GenSettings
     int   melOctave    = 4;          // lowest octave (pitchForRow base)
     float melSmooth    = 0.5f;       // 0 = leaps allowed .. 1 = stepwise
     int   melFollowAct = -1;         // Act whose chords to follow, -1 = none
+    float melPhrase    = 0.5f;       // 0 = free-running .. 1 = motif, answer, cadence
+
+    // Acid (Mono): density, range and octave are shared with the melody.
+    float acidSlide    = 0.35f;      // how many notes slide into the next
+    float acidAccent   = 0.35f;      // how many notes are accented
+    float acidJump     = 0.3f;       // octave jumps
+    float acidColour   = 0.4f;       // 0 = root and fifth .. 1 = the whole scale
+
+    // Chords
+    int   chordStyle   = 0;          // index into chordStyleName()
+    int   chordColour  = 0;          // 0 triads (as before), 1 sevenths, 2 ninths, 3 sus
+    int   chordCount   = 4;          // changes per Act: 2, 4 or 8
+
+    // Locks: what a re-roll must leave alone (applied by applyGenLocks).
+    bool  lockRhythm   = false;      // pitched roles: keep where the notes are
+    bool  lockPitch    = false;      // pitched roles: keep the pitches, in order
 
     // Beat (Drum)
     int   drumStyle    = 0;          // index into the generator's style table
@@ -495,6 +576,11 @@ struct Act
     // (not in modeStash): it is a property of the Act, not of one mode's notes.
     juce::uint32  chanceSeed = 0;
     int           chanceLoop = 0;
+
+    // Act-level (not in modeStash), used in Mono and Poly.
+    ParamLoops    loops;
+    std::array<CanonVoice, kNumCanonVoices> canon;
+    int           slideStyle = kSlideBend;
 
     // Runtime (not serialised)
     int  playCount      = 0;                      // Block counter for this Act

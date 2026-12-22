@@ -741,6 +741,49 @@ It now lives in `tools/clean-build.sh` (copied from the Dropbox
 lane to 4 passes and hear it repeat, Re-roll; on the Pads panel's ARRANGE
 view paint Acts across a fresh Block and watch it grow.
 
+Generation batch (2026-12-22, v0.16.0), picked by Steve from the review:
+**EVENT QUEUE (bug fix)**: ratchet and arp repeats that belonged to a later
+buffer were clamped into the current one, so they bunched up (x4 at 512
+samples: 500 / 511 / 511 / 511 ms). `Sequencer::schedule` now books them in
+a fixed `pendingEvents[512]` and each block plays what is due; stop, panic,
+mute and relocate empty it. The bend sweep is queued too.
+**`Source/ActVoices.h`** = pure functions shared by the Sequencer and the
+MIDI export: ratchet shape, separate loops, canon voices, slide hold.
+Anything that changes what a Mono / Poly step plays goes there, never into
+one of the two callers. SequencerSongTests `checkExportMatches` plays an Act
+live at two buffer sizes and compares it with the exported file: add a case
+there for every new playback feature.
+**SHAPED RATCHETS**: `GridStep::ratchetCurve / Fade / Pitch` (int8, sit in
+the padding after `trig`; GridStep is still 80 bytes, static_asserted).
+**SEPARATE LOOPS**: `Act::loops` (rhythm / pitch / velocity length, per
+note or per step). The published `currentActStep` is the rhythm's step; CC
+lanes follow the Act's own step. **CANON VOICES**: `Act::canon[3]` (delay,
+rate, reverse, invert, transpose, level, channel), type-3 boundaries.
+**SLIDES** hold until the next onset (swing and nudge included);
+`Act::slideStyle` Bend (default) or Legato (overlap only, for 303s).
+**CELL TRANSPOSE**: `plock_id::degree` (scale steps) plus the existing
+p-locks, one shared menu (`addLockSubmenu`) for steps, Block and Song cells;
+`lockSummary` draws the corner tag.
+**GEN**: `generateAct` is the one entry point (editor, hub, tests).
+ACID role (`kRoleAcid`, Mono only; CHORDS is Poly only), PHRASE
+(`melPhrase`, 0 in old sessions = the raw Turing machine), five chord
+styles with colour and count. **DICE LOCKS**: `applyGenLocks` (keep rhythm /
+keep pitches / padlocked drum lanes / selected steps) runs after every
+generator or random tool. During a knob sweep it protects the pattern from
+BEFORE the take (`variation.versions[index-1]` in the editor, `genBase` in
+the hub), or density down and up again would lose notes.
+**UI**: rail Voices button -> `UI/VoicesPanel.h` (shares GEN's dock, one at
+a time), GEN Keep... menu, Inspector shape sliders, voice / loop markers in
+the grid (`setVoiceMarks`, repaints only the columns that moved).
+**CONTROLLERS**: Launchpad GEN view has Acid / Chords pages, keep pads and
+phrase (row 1); ACTS row 1 cols 5-7 toggle canon voices. LinnStrument goes
+through the same commands.
+**TD-3**: accent (velocity > ~96) and slide (overlap) facts come from user
+forums, not a manual. Untested on hardware.
+**Next:** in Logic: Acid on a TD-3 (accents, slides), a x4 ratchet with
+Speed up + Climb, Pitch loop 5 over 16 steps, Voice 2 three steps late a
+third up, one Act stamped four times with cell transposes.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC
@@ -865,7 +908,7 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Modes:** Mono / Poly / Drum / Arp / Chord
 - **Settings modal tabs:** Presets / MIDI / Clock / Display / Controllers
 - **Controllers:** Launchpad (8 views + on-screen Pads), LinnStrument (scale lights or 16x8 UFM grid)
-- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Inspect, MOD, Pads)
+- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Voices, Inspect, MOD, Pads)
 - **LFOs:** rail MOD button, not a Settings tab (moved out 2026-07-30)
 - **LFOs:** 4 per Act
 

@@ -13,6 +13,17 @@
 namespace gridtheory
 {
 
+// Transpose / octave / velocity / gate / ratchet overrides as one submenu, the
+// same for a step, a Block cell and a Song cell. `apply` gets the whole new
+// list; the caller locks and stores it.
+void addLockSubmenu (juce::PopupMenu& parent, const juce::String& title,
+                     const std::vector<PLock>& current,
+                     std::function<void (std::vector<PLock>)> apply);
+
+// What a cell's overrides do, short enough for a corner: "+3" scale steps,
+// "-2s" semitones, "+1o" octaves, "*" anything else. Empty = none.
+juce::String lockSummary (const std::vector<PLock>& locks);
+
 // Per-step menu. Trig condition, ratchet, mute, clear.
 // `anchorScreenArea` controls where the popup appears — pass a rect at the
 // click point so the menu opens next to the cursor rather than at the bottom

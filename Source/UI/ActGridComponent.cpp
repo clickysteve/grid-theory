@@ -5,6 +5,7 @@
 #include "../ScaleUtil.h"
 #include "../ChordUtil.h"
 #include "../SeqHelpers.h"
+#include "../ActVoices.h"
 #include "../Palette.h"
 #include "../ChanceHash.h"
 
@@ -268,6 +269,70 @@ void ActGridComponent::setPlayheadRaw (int raw, double actStepPos)
                 repaint (cellBounds (local, i).expanded (kGridPadX + 1, kGridPadY + 1));
         }
     }
+}
+
+void ActGridComponent::setVoiceMarks (const VoiceMarks& m)
+{
+    if (m == voiceMarks) return;
+    const VoiceMarks old = voiceMarks;
+    voiceMarks = m;
+    auto column = [this] (int step)
+    {
+        const int local = step - pageStep0();
+        if (step >= 0 && local >= 0 && local < colCount())
+            repaint (cellBounds (local, 0).getUnion (cellBounds (local, rowCount() - 1)).expanded (3, 5));
+    };
+    auto moved = [&column] (int a, int b) { if (a != b) { column (a); column (b); } };
+    moved (old.rhythm, m.rhythm);
+    moved (old.pitch, m.pitch);
+    moved (old.velocity, m.velocity);
+    for (size_t i = 0; i < m.canon.size(); ++i) moved (old.canon[i], m.canon[i]);
+}
+
+// Separate loops: steps past the rhythm's end are dimmed, and the step each
+// loop is on gets a cap (rhythm orange and pitch yellow at the top, velocity
+// blue at the bottom). Canon voices: a tinted column with a cap in the
+// voice's colour.
+void ActGridComponent::paintVoiceMarks (juce::Graphics& g)
+{
+    const auto& act = project.acts[(size_t) currentActIndex];
+    if (! actHasVoices (act)) return;
+    const auto clip = g.getClipBounds();
+    auto column = [this] (int step) -> juce::Rectangle<int>
+    {
+        const int local = step - pageStep0();
+        if (step < 0 || local < 0 || local >= colCount()) return {};
+        return cellBounds (local, 0).getUnion (cellBounds (local, rowCount() - 1)).expanded (1, 1);
+    };
+
+    const int al = actLength (act), rl = rhythmLength (act);
+    for (int s = juce::jmax (rl, pageStep0()); s < al; ++s)
+        if (const auto c = column (s); clip.intersects (c))
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.42f));
+            g.fillRect (c);
+        }
+
+    for (int i = 0; i < 3; ++i)
+        if (const auto c = column (voiceMarks.canon[(size_t) i]); ! c.isEmpty() && clip.intersects (c))
+        {
+            const juce::Colour col (palette::canonARGB (i));
+            g.setColour (col.withAlpha (0.10f));
+            g.fillRect (c);
+            g.setColour (col);
+            g.fillRect (c.getX(), c.getY() + i * 4, c.getWidth(), 3);
+        }
+
+    auto cap = [&] (int step, juce::Colour col, bool top)
+    {
+        const auto c = column (step);
+        if (c.isEmpty() || ! clip.intersects (c)) return;
+        g.setColour (col);
+        g.fillRect (c.getX() + 2, top ? c.getY() : c.getBottom() - 3, c.getWidth() - 4, 3);
+    };
+    if (rl != al) cap (voiceMarks.rhythm, juce::Colour (0xFFFF5A3C), true);
+    cap (voiceMarks.pitch,    juce::Colour (0xFFFFD34D), true);
+    cap (voiceMarks.velocity, juce::Colour (0xFF5AC8FA), false);
 }
 
 juce::Rectangle<int> ActGridComponent::playheadRegion() const
@@ -903,13 +968,14 @@ void ActGridComponent::paint (juce::Graphics& g)
                 const int  laneLen = laneLength (act, lane);
                 const auto laneClk = laneRate (lane);
                 const bool ownSwing = laneHasOwnSwing (act, lane);
-                if (laneLen != actLength (act) || ! laneClk.isUnity() || ownSwing)
+                if (laneLen != actLength (act) || ! laneClk.isUnity() || ownSwing || lane.genLocked)
                 {
                     static const juce::Font laneLenFont (juce::FontOptions (10.0f, juce::Font::bold));
                     juce::String tag;
                     if (laneLen != actLength (act)) tag << laneLen;
                     if (! laneClk.isUnity())
                         tag << (tag.isEmpty() ? "" : " ") << laneRateLabel (laneClk);
+                    if (lane.genLocked) tag << (tag.isEmpty() ? "" : " ") << "K";
                     if (ownSwing)
                         tag << (tag.isEmpty() ? "" : " ") << "S"
                             << juce::roundToInt (laneSwing (act, lane) * 100.0f);
@@ -1242,6 +1308,8 @@ void ActGridComponent::paint (juce::Graphics& g)
         // Trig conditions are drawn in the condition strip under the grid
         // (see conditionStripArea), not on the cells.
     }
+
+    paintVoiceMarks (g);
 
     // Polymeter overlay (Drum Acts whose lanes loop over their own length).
     // Cells past a lane's end are dimmed (they never play), the lane's last
@@ -2775,6 +2843,17 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
                         auto& a = project.acts[(size_t) currentActIndex];
                         if (laneIdx < (int) a.drum.lanes.size())
                             a.drum.lanes[(size_t) laneIdx].soloed = ! a.drum.lanes[(size_t) laneIdx].soloed; }
+                      repaint();
+                      notifyGridChanged();
+                  });
+
+    menu.addItem ("Keep when generating (Dice leaves it alone)", true, lane.genLocked,
+                  [this, laneIdx] {
+                      if (onBeginEdit) onBeginEdit();
+                      { ScopedStateLock sl (stateLock);
+                        auto& a = project.acts[(size_t) currentActIndex];
+                        if (laneIdx < (int) a.drum.lanes.size())
+                            a.drum.lanes[(size_t) laneIdx].genLocked = ! a.drum.lanes[(size_t) laneIdx].genLocked; }
                       repaint();
                       notifyGridChanged();
                   });

@@ -40,8 +40,12 @@
 //            Left / Right show points 1-8 and 9-16).
 //   GEN      The pattern generators on pads. Drum: 11 styles, density /
 //            syncopation / ghosts / hats / fills faders. Mono / Poly: role
-//            (melody / bass / chords), follow the chord track, range,
-//            density / change / smooth faders, loop length, octave. Row 0:
+//            (melody / bass / chords in Poly, acid in Mono), follow the
+//            chord track, range, density / change / smooth faders, loop
+//            length, octave; ACID has slide / accent / octave-jump faders
+//            and three widths of note choice instead, CHORDS its style,
+//            what is stacked and how many. Row 1: keep the rhythm, keep the
+//            pitches, then the phrase amount. Row 0:
 //            DICE (new seed), NEXT (next generation), then thin / thicken or
 //            octave down / up, mutate, humanize, rotate left / right. Fader
 //            moves re-render with the same seed; Undo / Redo browse takes.
@@ -56,7 +60,8 @@
 //   ACTS     Top two rows pick the Act (hold one and tap another to copy it),
 //            the next two pick the Block, then a row of mode + length pads,
 //            SEQ / SONG + START (beat / bass / chords / melody), the view
-//            launcher, and the Act's step rate.
+//            launcher with canon voices 2-4 on its right (Mono / Poly), and
+//            the Act's step rate.
 //   ARRANGE  The focused Block's cells on rows 4-7 (32 per page, Left /
 //            Right), the 16 Acts as brushes on rows 0-1, a BLANK and an
 //            ERASE brush plus Block length on row 3, SEQ on row 2. Tap a cell
@@ -95,7 +100,10 @@ const char* noteParamName (NoteParam);
 
 // GEN fields a fader or pad sets.
 enum class GenField { Role, Density, Change, Smooth, Length, Range, Octave, Follow,
-                      Style, Sync, Ghosts, Hats, Fills };
+                      Style, Sync, Ghosts, Hats, Fills,
+                      Phrase, AcidSlide, AcidAccent, AcidJump, AcidColour,
+                      ChordStyle, ChordColour, ChordCount,
+                      Keep };   // 0 nothing, 1 the rhythm, 2 the pitches
 
 // GEN one-shot actions (row 0, and START in ACTS).
 enum class GenAction { Dice, Next, Thin, Thicken, OctDown, OctUp, Mutate, Humanize, RotLeft, RotRight };
@@ -171,6 +179,7 @@ struct Command
         SetKey,         // act, value = 0..11
         SetScale,       // act, value = (int) Scale
         SetAssist,      // arg = (int) AssistField, value
+        ToggleCanon,    // act, value = canon voice 0..2
         SetChordFollow, // act, value = 0 off, 1 transpose, 2 snap
         ToggleChordTrack, // act
         SetOctave,      // act, value = octaveTranspose

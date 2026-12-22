@@ -584,7 +584,43 @@ int main()
 
         a.mode = Mode::Mono;
         r.tap (padId (7, 2));
-        CHECK (! r.has (Command::Type::SetGen), "Mono: no CHORDS role");
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Role && c->value == kRoleAcid, "Mono: the third role is ACID");
+        r.tap (padId (1, 0));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Keep && c->value == 1, "pitched: keep rhythm");
+        r.tap (padId (1, 7));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Phrase && c->f == 1.0f, "melody: phrase row");
+        a.gen.melRole = kRoleAcid;
+        for (auto [row, field] : { std::pair { 5, GenField::AcidSlide }, std::pair { 4, GenField::AcidAccent },
+                                   std::pair { 3, GenField::AcidJump } })
+        {
+            r.tap (padId (row, 7));
+            c = r.first (Command::Type::SetGen);
+            CHECK (c != nullptr && c->arg == (int) field && std::abs (c->f - 1.0f) < 1e-4f, "acid faders");
+        }
+        a.mode = Mode::Poly;
+        r.tap (padId (7, 2));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->value == kRoleChords, "Poly: the third role is CHORDS");
+        a.gen.melRole = kRoleChords;
+        r.tap (padId (5, 4));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::ChordStyle && c->value == 4, "chords: style pads");
+        r.tap (padId (3, 3));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::ChordColour && c->value == 3, "chords: colour pads");
+        r.s.setView (View::Acts);
+        r.tap (padId (1, 6));
+        c = r.first (Command::Type::ToggleCanon);
+        CHECK (c != nullptr && c->value == 1, "ACTS: canon voice pads");
+        a.mode = Mode::Drum;
+        r.tap (padId (1, 6));
+        CHECK (! r.has (Command::Type::ToggleCanon), "ACTS: no canon voices on a Drum Act");
+        r.s.setView (View::Gen);
+        a.mode = Mode::Mono;
+        a.gen.melRole = kRoleMelody;
         r.tap (padId (3, 7));
         c = r.first (Command::Type::SetGen);
         CHECK (c != nullptr && c->arg == (int) GenField::Length && c->value == 16, "pitched: register length row");

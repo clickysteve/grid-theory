@@ -12,6 +12,7 @@
 #include "UI/LfoPanel.h"
 #include "UI/GlyphButton.h"
 #include "UI/GeneratorPanel.h"
+#include "UI/VoicesPanel.h"
 #include "UI/InspectorPanel.h"
 #include "UI/VirtualLaunchpad.h"
 
@@ -207,6 +208,7 @@ private:
         std::vector<std::optional<gridtheory::GenSettings>> gens;
         int                               index  = 0;
         juce::uint64                      signature = 0;
+        juce::uint64                      lockKey   = 0;   // genLockKey of the newest version
     };
     static constexpr int kMaxVariations = 12;      // versions kept, incl. original
     VariationRun          variation;
@@ -226,11 +228,20 @@ private:
     // ---- GEN panel ------------------------------------------------------
     // Docked under the grid, toggled by the rail's GEN button. Knob moves
     // re-render the version showing in place (one coalesced undo step per
-    // gesture); DICE / NEXT add a version to the keep / revert run.
+    // gesture); DICE / NEXT start a new take (Cmd+Z walks back through them).
     gridtheory::GeneratorPanel genPanel;
     enum class GenAction { Tweak, Dice, Next };
     void toggleGenPanel();
     void refreshGenPanel();
+    gridtheory::StepRange selectedRange() const;   // the grid's selection, or every step
+    // Wraps a tool so padlocked drums (and, for per-step tools, everything
+    // outside the selection) come through untouched.
+    std::function<void (gridtheory::Act&)> guarded (std::function<void (gridtheory::Act&)> fn, bool selectionOnly) const;
+
+    // VOICES panel: separate loops + canon voices. Shares GEN's dock.
+    gridtheory::VoicesPanel voicesPanel;
+    void toggleVoicesPanel();
+    void refreshVoicesPanel();
     void runGenerator (GenAction how);
     void runBeatDensity (bool thin);
     void storeGenSettings (int actIdx, const gridtheory::GenSettings& g);
@@ -262,7 +273,6 @@ private:
     int inspectorCheckTick = 0;
     void endVariation();
     void checkVariationStillValid();
-    static juce::uint64 stepsSignature (const StepsBank& steps);
 
     // Pitched-mode controls:
     //   scroll*  — change the visible octave range (display only)
@@ -340,6 +350,7 @@ private:
     juce::TextButton eraseBtn { "Erase" };
     juce::TextButton genBtn   { "Gen" };
     juce::TextButton inspectBtn { "Inspect" };
+    juce::TextButton voicesBtn { "Voices" };
     juce::TextButton lfoBtn   { "MOD" };
     juce::TextButton padsBtn  { "Pads" };
 

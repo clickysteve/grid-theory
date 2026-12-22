@@ -1285,7 +1285,14 @@ void ControllerHub::apply (const Command& c)
             const float f = juce::jlimit (0.0f, 1.0f, c.f);
             switch ((launchpad::GenField) c.arg)
             {
-                case launchpad::GenField::Role:    g.melRole = juce::jlimit (0, a0.mode == Mode::Poly ? 2 : 1, c.value); break;
+                case launchpad::GenField::Role:    
+                {
+                    const int role = juce::jlimit (0, 3, c.value);
+                    if (role == (a0.mode == Mode::Poly ? (int) kRoleAcid : (int) kRoleChords)) return;
+                    if (role == kRoleAcid && g.melRole != kRoleAcid) applyAcidDefaults (g);
+                    g.melRole = role;
+                    break;
+                }
                 case launchpad::GenField::Density: (drum ? g.drumDensity : g.melDensity) = f; break;
                 case launchpad::GenField::Change:  g.melChange = f; break;
                 case launchpad::GenField::Smooth:  g.melSmooth = f; break;
@@ -1301,6 +1308,18 @@ void ControllerHub::apply (const Command& c)
                 case launchpad::GenField::Ghosts:  g.drumGhosts = f; break;
                 case launchpad::GenField::Hats:    g.drumHats   = f; break;
                 case launchpad::GenField::Fills:   g.drumFills  = f; break;
+                case launchpad::GenField::Phrase:      g.melPhrase   = f; break;
+                case launchpad::GenField::AcidSlide:   g.acidSlide   = f; break;
+                case launchpad::GenField::AcidAccent:  g.acidAccent  = f; break;
+                case launchpad::GenField::AcidJump:    g.acidJump    = f; break;
+                case launchpad::GenField::AcidColour:  g.acidColour  = f; break;
+                case launchpad::GenField::ChordStyle:  g.chordStyle  = juce::jlimit (0, numChordStyles() - 1, c.value); break;
+                case launchpad::GenField::ChordColour: g.chordColour = juce::jlimit (0, 3, c.value); break;
+                case launchpad::GenField::ChordCount:  g.chordCount  = juce::jlimit (1, 8, c.value); break;
+                case launchpad::GenField::Keep:
+                    // A lock changes what the next roll does, not the notes.
+                    edit ("lp-keep", [&] (Act& a) { a.gen.lockRhythm = c.value == 1; a.gen.lockPitch = c.value == 2; });
+                    return;
             }
             regenerate (act, g, "lp-gen");
             break;
@@ -1386,6 +1405,10 @@ void ControllerHub::apply (const Command& c)
             break;
         }
 
+        case T::ToggleCanon:
+            edit (nullptr, [&] (Act& a) { auto& v = a.canon[(size_t) juce::jlimit (0, kNumCanonVoices - 1, c.value)]; v.on = ! v.on; });
+            break;
+
         case T::SetChordFollow:
             edit ("lp-follow", [&] (Act& a) { a.chordFollow = juce::jlimit (0, 2, c.value); });
             break;
@@ -1459,14 +1482,21 @@ void ControllerHub::transformSteps (int actIdx, const std::function<void (Act&)>
         work->drum            = src.drum;
         work->chord           = src.chord;
         work->steps           = src.steps;
+        work->gen             = src.gen;
     }
 
-    fn (*work);
+    if (gen != nullptr) fn (*work);     // regenerate applies the locks itself
+    else
+    {
+        const auto before = work->steps;
+        fn (*work);
+        applyGenLocks (*work, before, work->gen, {}, false);   // padlocked drums stay put
+    }
 
     {
         ScopedStateLock sl (processor.getStateLock());
         std::swap (proj.acts[(size_t) actIdx].steps, work->steps);
-        if (gen != nullptr) proj.acts[(size_t) actIdx].gen = *gen;
+        if (gen != nullptr) adoptGenSettings (proj.acts[(size_t) actIdx], *gen);
         proj.hasInteracted = true;
     }
     work.reset();   // frees the old note vectors, outside the lock
@@ -1491,12 +1521,22 @@ void ControllerHub::regenerate (int actIdx, const GenSettings& g, const char* co
         *chords = chordMapFromAct (acts[(size_t) g.melFollowAct], acts[(size_t) actIdx].seqRateDivision);
     }
 
-    transformSteps (actIdx, [&g, chords] (Act& a)
+    // A fader sweep keeps protecting the pattern it started from, as long as
+    // nothing else touched the steps or the locks (see runGenerator in the
+    // editor): otherwise density down and up again would wear it away.
+    const auto lockKey = genLockKey (acts[(size_t) actIdx], g, {});
+    if (coalesceTag == nullptr || genBase == nullptr || genBaseAct != actIdx || genBaseKey != lockKey
+        || genBaseMode != mode || genBaseSig != stepsSignature (acts[(size_t) actIdx].steps))
+        genBase = std::make_unique<std::array<GridStep, 64>> (acts[(size_t) actIdx].steps);
+    genBaseAct  = actIdx;
+    genBaseKey  = lockKey;
+    genBaseMode = mode;
+
+    transformSteps (actIdx, [this, &g, chords] (Act& a)
     {
-        if (a.mode == Mode::Drum && g.drumEngine == 1)     generateBreakery (a, g);   // as the editor's GEN panel
-        else if (a.mode == Mode::Drum)                     generateDrums (a, g);
-        else if (a.mode == Mode::Poly && g.melRole == 2)   generateChords (a, g);
-        else                                               generateMelody (a, g, chords.get());
+        generateAct (a, g, chords.get());
+        applyGenLocks (a, *genBase, g);
+        genBaseSig = stepsSignature (a.steps);
     }, coalesceTag, &g);
 }
 

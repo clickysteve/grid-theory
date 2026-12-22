@@ -248,6 +248,85 @@ juce::String trigConditionLabel (const TrigCondition& tc, bool compact)
     return {};
 }
 
+void addLockSubmenu (juce::PopupMenu& parent, const juce::String& title,
+                     const std::vector<PLock>& current,
+                     std::function<void (std::vector<PLock>)> apply)
+{
+    // The menu works on a copy and hands the whole new list back, so nothing
+    // here points into the Project while it is open, and the vector is built
+    // outside the lock.
+    auto valueOf = [&current] (const char* id) -> std::optional<float>
+    {
+        for (const auto& pl : current) if (pl.paramID == id) return pl.value;
+        return {};
+    };
+    auto with = [&current] (const char* id, std::optional<float> v)
+    {
+        auto out = current;
+        out.erase (std::remove_if (out.begin(), out.end(), [id] (const PLock& p) { return p.paramID == id; }), out.end());
+        if (v.has_value()) out.push_back (PLock { id, *v });
+        return out;
+    };
+    auto addItems = [&] (const char* name, const char* id, const std::vector<std::pair<juce::String, float>>& values)
+    {
+        juce::PopupMenu m;
+        const auto cur = valueOf (id);
+        m.addItem ("(off)", true, ! cur.has_value(), [apply, l = with (id, {})] { apply (l); });
+        m.addSeparator();
+        juce::String now;
+        for (const auto& [text, v] : values)
+        {
+            const bool on = cur.has_value() && std::abs (*cur - v) < 0.01f;
+            if (on) now = text;
+            m.addItem (text, true, on, [apply, l = with (id, v)] { apply (l); });
+        }
+        return std::make_pair (juce::String (name) + (now.isEmpty() ? juce::String() : " (" + now + ")"), m);
+    };
+
+    auto signedText = [] (int n) { return (n > 0 ? "+" : "") + juce::String (n); };
+    juce::PopupMenu menu;
+    auto add = [&] (const char* name, const char* id, std::vector<std::pair<juce::String, float>> values)
+    {
+        auto item = addItems (name, id, values);
+        menu.addSubMenu (item.first, item.second, true, nullptr, valueOf (id).has_value());
+    };
+
+    std::vector<std::pair<juce::String, float>> v;
+    for (int d : { 7, 5, 4, 3, 2, 1, -1, -2, -3, -4, -5, -7 }) v.push_back ({ signedText (d) + (std::abs (d) == 1 ? " scale step" : " scale steps"), (float) d });
+    add ("Transpose in key", plock_id::degree, v);
+    v.clear();
+    for (int st : { 12, 7, 5, 2, 1, -1, -2, -5, -7, -12 }) v.push_back ({ signedText (st) + " semi", (float) st });
+    add ("Transpose in semitones", plock_id::transpose, v);
+    v.clear();
+    for (int o : { 2, 1, -1, -2 }) v.push_back ({ signedText (o) + " oct", (float) o });
+    add ("Octave", plock_id::octave, v);
+    v.clear();
+    for (int p : { 10, 25, 40, 55, 70, 85, 100 }) v.push_back ({ juce::String (p) + "%", p / 100.0f });
+    add ("Velocity", plock_id::velocity, v);
+    v.clear();
+    for (int p : { 10, 25, 50, 75, 95 }) v.push_back ({ juce::String (p) + "%", p / 100.0f });
+    add ("Gate", plock_id::gate, v);
+    v.clear();
+    for (int r : { 1, 2, 3, 4, 6, 8 }) v.push_back ({ juce::String::fromUTF8 ("\xc3\x97") + juce::String (r), (float) r });
+    add ("Ratchet", plock_id::ratchet, v);
+    menu.addSeparator();
+    menu.addItem ("Clear all", ! current.empty(), false, [apply] { apply ({}); });
+
+    parent.addSubMenu (title + (current.empty() ? juce::String() : " (" + juce::String ((int) current.size()) + ")"),
+                       menu, true, nullptr, ! current.empty());
+}
+
+juce::String lockSummary (const std::vector<PLock>& locks)
+{
+    if (locks.empty()) return {};
+    const auto r = resolvePLocks (locks);
+    auto num = [] (int n) { return (n > 0 ? "+" : "") + juce::String (n); };
+    if (r.transposeDegrees != 0) return num (r.transposeDegrees);
+    if (r.transposeSemis != 0)
+        return r.transposeSemis % 12 == 0 ? num (r.transposeSemis / 12) + "o" : num (r.transposeSemis) + "s";
+    return "*";
+}
+
 void showStepMenu (juce::Component* parent,
                    GridStep* step,
                    StateLockType* lock,
@@ -269,6 +348,31 @@ void showStepMenu (juce::Component* parent,
                               onChange();
                           });
     }
+    ratchets.addSeparator();
+    ratchets.addSectionHeader ("Shape");
+    struct Shape { const char* name; int curve, fade, pitch; };
+    for (const auto& sh : { Shape { "Even",                      0,    0,  0 },
+                            Shape { "Speed up",                 70,    0,  0 },
+                            Shape { "Slow down",               -70,    0,  0 },
+                            Shape { "Fade out",                  0,  -80,  0 },
+                            Shape { "Build up",                  0,   80,  0 },
+                            Shape { "Climb",                     0,    0,  1 },
+                            Shape { "Fall",                      0,    0, -1 },
+                            Shape { "Bouncing ball (speed up, fade)",  80, -80, 0 },
+                            Shape { "Riser (speed up, build, climb)",  70,  70, 1 } })
+        ratchets.addItem (sh.name, step->ratchetCount > 1,
+                          step->ratchetCurve == sh.curve && step->ratchetFade == sh.fade
+                              && step->ratchetPitch == sh.pitch,
+                          [step, sh, lock, onChange]
+                          {
+                              {
+                                  ScopedStateLock sl (*lock);
+                                  step->ratchetCurve = (juce::int8) sh.curve;
+                                  step->ratchetFade  = (juce::int8) sh.fade;
+                                  step->ratchetPitch = (juce::int8) sh.pitch;
+                              }
+                              onChange();
+                          });
     menu.addSubMenu ("Ratchet", ratchets);
 
     // Note length — sets lengthSteps on ALL notes on this step. A step can
@@ -316,113 +420,14 @@ void showStepMenu (juce::Component* parent,
             onChange();
         });
 
-    // P-lock submenu — per-step parameter overrides. Values beyond the presets
-    // can be set by clearing a lock and using the PLock API directly later.
+    // P-lock submenu: per-step parameter overrides.
     menu.addSeparator();
-    {
-        auto setPLock = [step, lock, onChange] (juce::String id, float value) {
-            {
-                ScopedStateLock sl (*lock);
-                // Replace any existing lock with the same paramID, else add.
-                bool found = false;
-                for (auto& pl : step->pLocks)
-                    if (pl.paramID == id) { pl.value = value; found = true; break; }
-                if (! found) step->pLocks.push_back (PLock{ id, value });
-            }
-            onChange();
-        };
-        auto clearPLock = [step, lock, onChange] (juce::String id) {
-            {
-                ScopedStateLock sl (*lock);
-                step->pLocks.erase (
-                    std::remove_if (step->pLocks.begin(), step->pLocks.end(),
-                                    [&] (const PLock& pl) { return pl.paramID == id; }),
-                    step->pLocks.end());
-            }
-            onChange();
-        };
-        auto currentPLock = [step] (const juce::String& id) -> float {
-            for (const auto& pl : step->pLocks)
-                if (pl.paramID == id) return pl.value;
-            return std::numeric_limits<float>::quiet_NaN();   // signal "unset"
-        };
-        auto pLockIsSet = [currentPLock] (const juce::String& id) {
-            return ! std::isnan (currentPLock (id));
-        };
-
-        juce::PopupMenu plockMenu;
-
-        juce::PopupMenu vel;
-        float curVel = currentPLock (plock_id::velocity);
-        vel.addItem ("(unlocked)", true, std::isnan (curVel),
-                     [clearPLock] { clearPLock (plock_id::velocity); });
-        vel.addSeparator();
-        for (int p : { 10, 25, 40, 55, 70, 85, 100 })
-        {
-            float v = p / 100.0f;
-            vel.addItem (juce::String (p) + "%", true,
-                         ! std::isnan (curVel) && std::abs (curVel - v) < 0.01f,
-                         [setPLock, v] { setPLock (plock_id::velocity, v); });
-        }
-        plockMenu.addSubMenu ("Velocity", vel);
-
-        juce::PopupMenu gate;
-        float curGate = currentPLock (plock_id::gate);
-        gate.addItem ("(unlocked)", true, std::isnan (curGate),
-                      [clearPLock] { clearPLock (plock_id::gate); });
-        gate.addSeparator();
-        for (int p : { 10, 25, 50, 75, 95 })
-        {
-            float v = p / 100.0f;
-            gate.addItem (juce::String (p) + "%", true,
-                          ! std::isnan (curGate) && std::abs (curGate - v) < 0.01f,
-                          [setPLock, v] { setPLock (plock_id::gate, v); });
-        }
-        plockMenu.addSubMenu ("Gate", gate);
-
-        juce::PopupMenu tr;
-        float curTr = currentPLock (plock_id::transpose);
-        tr.addItem ("(unlocked)", true, std::isnan (curTr),
-                    [clearPLock] { clearPLock (plock_id::transpose); });
-        tr.addSeparator();
-        for (int s : { -12, -7, -5, -2, -1, 1, 2, 5, 7, 12 })
-        {
-            juce::String label = (s > 0 ? "+" : "") + juce::String (s) + " semi";
-            tr.addItem (label, true,
-                        ! std::isnan (curTr) && (int) std::round (curTr) == s,
-                        [setPLock, s] { setPLock (plock_id::transpose, (float) s); });
-        }
-        plockMenu.addSubMenu ("Transpose", tr);
-
-        juce::PopupMenu rat;
-        float curRat = currentPLock (plock_id::ratchet);
-        rat.addItem ("(unlocked)", true, std::isnan (curRat),
-                     [clearPLock] { clearPLock (plock_id::ratchet); });
-        rat.addSeparator();
-        for (int r : { 1, 2, 3, 4, 6, 8 })
-        {
-            rat.addItem (juce::String::fromUTF8 ("\xc3\x97") + juce::String (r), true,
-                         ! std::isnan (curRat) && (int) std::round (curRat) == r,
-                         [setPLock, r] { setPLock (plock_id::ratchet, (float) r); });
-        }
-        plockMenu.addSubMenu ("Ratchet override", rat);
-
-        plockMenu.addSeparator();
-        plockMenu.addItem ("Clear all P-locks", ! step->pLocks.empty(), false,
-                           [step, lock, onChange] {
-                               { ScopedStateLock sl (*lock); step->pLocks.clear(); }
-                               onChange();
-                           });
-
-        // Compact summary of the current lock count, so the menu is readable
-        // even when the user isn't sure what's set.
-        juce::String countSuffix;
-        if (! step->pLocks.empty())
-            countSuffix = " (" + juce::String ((int) step->pLocks.size()) + ")";
-        menu.addSubMenu ("P-locks" + countSuffix, plockMenu);
-
-        juce::ignoreUnused (pLockIsSet);
-    }
+    addLockSubmenu (menu, "P-locks", step->pLocks,
+                    [step, lock, onChange] (std::vector<PLock> locks)
+                    {
+                        { ScopedStateLock sl (*lock); std::swap (step->pLocks, locks); }
+                        onChange();
+                    });
 
     menu.addSeparator();
 
@@ -494,6 +499,13 @@ void showBlockCellMenu (juce::Component* parent,
                         onChange();
                     });
     menu.addSubMenu ("Retrigger", retrig);
+
+    addLockSubmenu (menu, "Change while this cell plays", cell->pLocks,
+                    [cell, lock, onChange] (std::vector<PLock> locks)
+                    {
+                        { ScopedStateLock sl (*lock); std::swap (cell->pLocks, locks); }
+                        onChange();
+                    });
 
     menu.addSeparator();
 

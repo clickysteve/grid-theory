@@ -1,6 +1,7 @@
 // PluginEditor.cpp
 
 #include "PluginEditor.h"
+#include "ActVoices.h"
 #include "Palette.h"
 #include "MidiExport.h"
 #include "UI/ContextMenus.h"
@@ -774,13 +775,20 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // GEN is a momentary button, not a toggle — it drops a menu.
     stylise (genBtn, false);
     addAndMakeVisible (genBtn);
-    genBtn.setTooltip ("Generator: a Turing Machine melody / bass in Mono and Poly, a styled "
-                       "beat in Drum. Right-click for the transform tools.");
+    genBtn.setTooltip ("Generator: melody, bass or a 303-style acid line in Mono, melody, bass or chords "
+                       "in Poly, beats in Drum. Select steps first (Cmd-drag) to change only those. "
+                       "Right-click for the transform tools.");
     genBtn.onClick = [this]
     {
         if (juce::ModifierKeys::currentModifiers.isPopupMenu()) showPatternToolsMenu();
         else                                                    toggleGenPanel();
     };
+
+    stylise (voicesBtn, false);
+    addAndMakeVisible (voicesBtn);
+    voicesBtn.setTooltip ("Voices: loop the rhythm, the pitches and the velocities separately, and add "
+                          "up to three more playheads for canons and rounds (Mono and Poly).");
+    voicesBtn.onClick = [this] { toggleVoicesPanel(); };
 
     stylise (inspectBtn, false);
     addAndMakeVisible (inspectBtn);
@@ -806,6 +814,34 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     genPanel.onFill   = [this] { runBeatDensity (false); };
     genPanel.onMore   = [this] { showPatternToolsMenu(); };
     genPanel.onClose  = [this] { toggleGenPanel(); };
+    genPanel.onLocksChanged = [this] (const gridtheory::GenSettings& g) { storeGenSettings (processor.getCurrentActIndex(), g); };
+    genPanel.onLaneLock = [this] (int lane, bool locked)
+    {
+        processor.pushUndoSnapshot();
+        {
+            ScopedStateLock sl (processor.getStateLock());
+            auto& ls = processor.getProject().acts[(size_t) processor.getCurrentActIndex()].drum.lanes;
+            if (lane >= 0 && lane < (int) ls.size()) ls[(size_t) lane].genLocked = locked;
+        }
+        processor.markStateDirty();
+        actGrid.repaint();
+    };
+
+    addChildComponent (voicesPanel);
+    voicesPanel.onClose  = [this] { toggleVoicesPanel(); };
+    voicesPanel.onChange = [this] (const gridtheory::ParamLoops& l, const gridtheory::VoicesPanel::Canon& c)
+    {
+        const int ai = processor.getCurrentActIndex();
+        processor.pushUndoSnapshotCoalesced ("voices-" + juce::String (ai));
+        {
+            ScopedStateLock sl (processor.getStateLock());
+            auto& a = processor.getProject().acts[(size_t) ai];
+            a.loops = l;
+            a.canon = c;
+        }
+        processor.markStateDirty();
+        actGrid.repaint();
+    };
 
     addChildComponent (inspector);
     inspector.onEdit      = [this] (gridtheory::InspectorPanel::Field f, double v) { applyInspectorEdit (f, v); };
@@ -992,7 +1028,7 @@ GridTheoryEditor::~GridTheoryEditor()
                      &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
                      &modeConfigBtn, &clearBtn, &ccBtn, &followBtn, &recButton, &arpLatchBtn, &chordAssistBtn,
-                     &eraseBtn, &genBtn, &inspectBtn, &lfoBtn, &padsBtn,
+                     &eraseBtn, &genBtn, &voicesBtn, &inspectBtn, &lfoBtn, &padsBtn,
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
@@ -1203,6 +1239,21 @@ void GridTheoryEditor::showFeelMenu()
                            });
     }
     menu.addSubMenu ("Swing", swingMenu);
+
+    if (act.mode == Mode::Mono)
+    {
+        juce::PopupMenu slides;
+        for (const auto& [style, name] : { std::pair { (int) kSlideBend,   "Overlap + pitch-bend sweep" },
+                                           std::pair { (int) kSlideLegato, "Overlap only (303, TD-3, mono synths with glide)" } })
+            slides.addItem (name, true, act.slideStyle == style, [this, st = style]
+            {
+                processor.pushUndoSnapshot();
+                { ScopedStateLock sl (processor.getStateLock());
+                  processor.getProject().acts[(size_t) processor.getCurrentActIndex()].slideStyle = st; }
+                processor.markStateDirty();
+            });
+        menu.addSubMenu ("Slides", slides);
+    }
 
     menu.addSeparator();
     menu.addSectionHeader ("Transport (Act)");
@@ -1839,6 +1890,7 @@ void GridTheoryEditor::refreshModeButtons()
     transposeDnBtn.setVisible (pitched);
 
     refreshGenPanel();
+    refreshVoicesPanel();
     refreshInspector();
     refreshFollowButton();
 }
@@ -1896,6 +1948,7 @@ bool GridTheoryEditor::transformAct (int actIdx, const std::function<void (gridt
         work.key    = src.key;
         work.length = src.length;
         work.drum   = src.drum;
+        work.gen    = src.gen;
         work.steps  = src.steps;
     }
 
@@ -1919,51 +1972,6 @@ bool GridTheoryEditor::transformAct (int actIdx, const std::function<void (gridt
     actGrid.repaint();
     proc.markStateDirty();
     return true;
-}
-
-juce::uint64 GridTheoryEditor::stepsSignature (const StepsBank& steps)
-{
-    // FNV-1a over everything an edit can change in a step. Only used to tell
-    // "the steps are still the version we put there" from "something else
-    // edited them", so a collision just means a stale bar stays up a little.
-    juce::uint64 h = 1469598103934665603ull;
-    auto mix = [&h] (juce::uint64 v)
-    {
-        for (int i = 0; i < 8; ++i)
-        {
-            h ^= (v >> (i * 8)) & 0xFFu;
-            h *= 1099511628211ull;
-        }
-    };
-    auto mixF = [&mix] (float f) { juce::uint32 b; std::memcpy (&b, &f, 4); mix (b); };
-
-    for (const auto& st : steps)
-    {
-        mix ((juce::uint64) st.notes.size());
-        for (const auto& n : st.notes)
-        {
-            mix ((juce::uint64) (juce::int64) n.pitch);
-            mixF (n.velocity); mixF (n.gate); mixF (n.probability);
-            mix ((juce::uint64) (juce::int64) n.lengthSteps);
-            mix ((juce::uint64) (n.slide ? 1 : 0));
-            mix ((juce::uint64) (juce::int64) n.chordVoicingOverride);
-            mix ((juce::uint64) (juce::int64) n.chordOctaveOverride);
-        }
-        mix ((juce::uint64) (juce::int64) st.ratchetCount);
-        mix ((juce::uint64) st.trig.type);
-        mix ((juce::uint64) (juce::int64) st.trig.ratioN);
-        mix ((juce::uint64) (juce::int64) st.trig.ratioM);
-        mixF (st.trig.percent);
-        mix ((juce::uint64) st.pLocks.size());
-        for (const auto& pl : st.pLocks)
-        {
-            mix ((juce::uint64) pl.paramID.hashCode64());
-            mixF (pl.value);
-        }
-        mix ((juce::uint64) ((st.muted ? 1 : 0) | (st.chordStab ? 2 : 0)));
-        mixF (st.timingNudge);
-    }
-    return h;
 }
 
 void GridTheoryEditor::applyVariation (int actIdx, const juce::String& label,
@@ -2037,11 +2045,51 @@ void GridTheoryEditor::checkVariationStillValid()
 void GridTheoryEditor::toggleGenPanel()
 {
     const bool show = ! genPanel.isVisible();
+    if (show && voicesPanel.isVisible()) toggleVoicesPanel();   // one dock, one panel
     genPanel.setVisible (show);
     genBtn.setToggleState (show, juce::dontSendNotification);
     if (show) refreshGenPanel();
     layoutContent();
     content.repaint();
+}
+
+void GridTheoryEditor::toggleVoicesPanel()
+{
+    const bool show = ! voicesPanel.isVisible();
+    if (show && genPanel.isVisible()) toggleGenPanel();
+    voicesPanel.setVisible (show);
+    voicesBtn.setToggleState (show, juce::dontSendNotification);
+    if (show) refreshVoicesPanel();
+    layoutContent();
+    content.repaint();
+}
+
+void GridTheoryEditor::refreshVoicesPanel()
+{
+    if (! voicesPanel.isVisible()) return;
+    const auto& acts = processor.getProject().acts;
+    const auto& a = acts[(size_t) juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex())];
+    voicesPanel.setData (gridtheory::actHasVoices (a), gridtheory::actLength (a), a.loops, a.canon);
+}
+
+gridtheory::StepRange GridTheoryEditor::selectedRange() const
+{
+    gridtheory::StepRange r;
+    int from = 0, to = 0;
+    if (actGrid.getSelectedSteps (from, to)) r = { juce::jlimit (0, 63, from), juce::jlimit (0, 63, to) };
+    return r;
+}
+
+std::function<void (gridtheory::Act&)> GridTheoryEditor::guarded (std::function<void (gridtheory::Act&)> fn,
+                                                                  bool selectionOnly) const
+{
+    const auto range = selectionOnly ? selectedRange() : gridtheory::StepRange{};
+    return [fn = std::move (fn), range] (gridtheory::Act& a)
+    {
+        const auto before = a.steps;
+        fn (a);
+        gridtheory::applyGenLocks (a, before, a.gen, range, false);
+    };
 }
 
 void GridTheoryEditor::refreshGenPanel()
@@ -2072,7 +2120,10 @@ void GridTheoryEditor::refreshGenPanel()
         names.add (n);
         idx.push_back (i);
     }
-    genPanel.setTarget (kind, act.gen, names, idx, act.mode == Mode::Poly);
+    std::vector<std::pair<juce::String, bool>> lanes;
+    if (act.mode == Mode::Drum)
+        for (const auto& l : act.drum.lanes) lanes.push_back ({ l.name, l.genLocked });
+    genPanel.setTarget (kind, act.gen, names, idx, act.mode == Mode::Poly, lanes);
 }
 
 void GridTheoryEditor::storeGenSettings (int actIdx, const gridtheory::GenSettings& g)
@@ -2081,7 +2132,7 @@ void GridTheoryEditor::storeGenSettings (int actIdx, const gridtheory::GenSettin
     if (actIdx < 0 || actIdx >= (int) acts.size()) return;
     {
         ScopedStateLock sl (processor.getStateLock());
-        acts[(size_t) actIdx].gen = g;   // a few dozen bytes: fine under the lock
+        gridtheory::adoptGenSettings (acts[(size_t) actIdx], g);   // small: fine under the lock
     }
     processor.markStateDirty();
 }
@@ -2118,27 +2169,37 @@ void GridTheoryEditor::runGenerator (GenAction how)
                                    acts[(size_t) actIdx].seqRateDivision);
     }
 
-    auto fn = [g, chords] (Act& a)
+    // A knob turn on a version the generator made re-renders that version in
+    // place; anything else (DICE, NEXT, a first knob turn on a hand-written
+    // pattern) adds a version. Changing what is locked or selected in between
+    // starts over from the pattern as it stands.
+    checkVariationStillValid();
+    const auto range = selectedRange();
+    const auto lockKey = genLockKey (acts[(size_t) actIdx], g, range);
+    if (variation.active && variation.lockKey != lockKey) endVariation();
+    const bool inPlace = how == GenAction::Tweak
+                      && variation.active && variation.actIdx == actIdx && variation.mode == mode
+                      && (size_t) variation.index < variation.gens.size()
+                      && variation.gens[(size_t) variation.index].has_value();
+
+    // What the locks protect: the pattern before this take, so sweeping a
+    // knob down and up again cannot wear away the pitches or rhythm it keeps.
+    std::shared_ptr<StepsBank> base;
+    if (inPlace && variation.index > 0)
+        base = std::make_shared<StepsBank> (variation.versions[(size_t) variation.index - 1]);
+
+    auto fn = [g, chords, range, base] (Act& a)
     {
-        if (a.mode == Mode::Drum && g.drumEngine == 1)     generateBreakery (a, g);
-        else if (a.mode == Mode::Drum)                     generateDrums (a, g);
-        else if (a.mode == Mode::Poly && g.melRole == 2)   generateChords (a, g);
-        else                                               generateMelody (a, g, chords.get());
+        const auto before = base != nullptr ? *base : a.steps;
+        generateAct (a, g, chords.get());
+        applyGenLocks (a, before, g, range);
     };
 
     const juce::String label = mode == Mode::Drum
         ? (g.drumEngine == 1 ? "Breakery: " + juce::String (breakeryRecipeName (g.brkRecipe))
                              : "Beat: " + juce::String (drumStyleName (g.drumStyle)))
-        : juce::String (g.melRole == 1 ? "Bass" : g.melRole == 2 && mode == Mode::Poly ? "Chords" : "Melody");
+        : juce::String (g.melRole == kRoleAcid ? "Acid" : g.melRole == 1 ? "Bass" : g.melRole == 2 && mode == Mode::Poly ? "Chords" : "Melody");
 
-    // A knob turn on a version the generator made re-renders that version in
-    // place; anything else (DICE, NEXT, a first knob turn on a hand-written
-    // pattern) adds a version, so REVERT always gets back to the original.
-    checkVariationStillValid();
-    const bool inPlace = how == GenAction::Tweak
-                      && variation.active && variation.actIdx == actIdx && variation.mode == mode
-                      && (size_t) variation.index < variation.gens.size()
-                      && variation.gens[(size_t) variation.index].has_value();
     if (inPlace)
     {
         StepsBank after;
@@ -2153,6 +2214,7 @@ void GridTheoryEditor::runGenerator (GenAction how)
         applyVariation (actIdx, label, fn, &before, &g);
         if (! variation.active || variation.actIdx != actIdx) return;   // a guard bailed
     }
+    variation.lockKey = lockKey;
 
     // A new line can sit outside the rows in view: bring it on screen.
     actGrid.scrollToShowNotes();
@@ -2168,13 +2230,13 @@ void GridTheoryEditor::runBeatDensity (bool thin)
     const int actIdx = juce::jlimit (0, (int) processor.getProject().acts.size() - 1,
                                      processor.getCurrentActIndex());
     if (processor.getProject().acts[(size_t) actIdx].mode != Mode::Drum) return;
-    applyVariation (actIdx, thin ? "Thin" : "Thicken", [thin] (Act& a)
+    applyVariation (actIdx, thin ? "Thin" : "Thicken", guarded ([thin] (Act& a)
     {
         // A fresh seed each run (message thread), so AGAIN thins or fills further.
         const auto seed = (juce::uint32) juce::Random::getSystemRandom().nextInt();
         if (thin) thinDrums (a, 0.35f, seed);
         else      fillDrums (a, 0.35f, seed);
-    });
+    }, true));
 }
 
 void GridTheoryEditor::refreshFollowButton()
@@ -2324,7 +2386,7 @@ void GridTheoryEditor::drainRecording()
                 if (e.noteOn)
                 {
                     const int raw = (int) std::floor (e.stepPos + 0.5);
-                    const int idx = juce::jlimit (0, len - 1, applyTransportMode (raw, len, a.transportMode));
+                    const int idx = juce::jlimit (0, len - 1, rhythmStepAt (a, raw));   // where the playhead is
                     if (writeNote (a, idx, pitch, e.velocity))
                     {
                         recOpenAct[(size_t) pitch]  = ai;
@@ -2410,6 +2472,9 @@ void GridTheoryEditor::refreshInspector()
         d.step      = f.step;
         d.noteCount = (int) st.notes.size();
         d.ratchet   = st.ratchetCount;
+        d.ratchetCurve = st.ratchetCurve;
+        d.ratchetFade  = st.ratchetFade;
+        d.ratchetPitch = st.ratchetPitch;
         d.nudge     = st.timingNudge;
         d.muted     = st.muted;
         d.condition = trigConditionLabel (st.trig, false);
@@ -2444,7 +2509,8 @@ void GridTheoryEditor::applyInspectorEdit (gridtheory::InspectorPanel::Field fie
     using F = InspectorPanel::Field;
     const auto f = actGrid.getFocus();
     if (f.step < 0) return;
-    const bool noteField = ! (field == F::Ratchet || field == F::Nudge || field == F::Mute);
+    const bool noteField = ! (field == F::Ratchet || field == F::Nudge || field == F::Mute
+                              || field == F::RatchetCurve || field == F::RatchetFade || field == F::RatchetPitch);
     if (noteField && f.noteIdx < 0) return;
 
     const int actIdx = juce::jlimit (0, (int) processor.getProject().acts.size() - 1,
@@ -2491,6 +2557,9 @@ void GridTheoryEditor::applyInspectorEdit (gridtheory::InspectorPanel::Field fie
                 st.ratchetCount = kR[juce::jlimit (0, 5, (int) v)];
                 break;
             }
+            case F::RatchetCurve: st.ratchetCurve = (juce::int8) juce::jlimit (-100.0, 100.0, v); break;
+            case F::RatchetFade:  st.ratchetFade  = (juce::int8) juce::jlimit (-100.0, 100.0, v); break;
+            case F::RatchetPitch: st.ratchetPitch = (juce::int8) juce::jlimit (-7.0, 7.0, v); break;
             case F::Nudge: st.timingNudge = (float) juce::jlimit (-50.0, 50.0, v) / 100.0f; break;
             case F::Mute:  st.muted = v > 0.5; break;
         }
@@ -2527,17 +2596,19 @@ void GridTheoryEditor::showPatternToolsMenu()
     // "cannot convert argument 2 from 'void'". Clang and GCC deduce it
     // correctly, so this only ever broke the Windows CI build. Do not
     // "tidy" the arrow away.
-    auto withAct = [this, actIdx] (std::function<void (Act&)> fn)
+    // selectionOnly: with steps selected, only they change. Off for the tools
+    // that move steps along the Act.
+    auto withAct = [this, actIdx] (std::function<void (Act&)> fn, bool selectionOnly = true)
                        -> std::function<void()>
     {
         // MSVC reads `this` inside a nested lambda's init-capture as the
         // enclosing lambda's own pointer (C2440), so name the editor first.
         GridTheoryEditor* self = this;
         return [safe = juce::Component::SafePointer<GridTheoryEditor> (self),
-                actIdx, fn = std::move (fn)]
+                actIdx, selectionOnly, fn = std::move (fn)]
         {
             if (safe != nullptr)
-                safe->transformAct (actIdx, fn, nullptr, nullptr);
+                safe->transformAct (actIdx, safe->guarded (fn, selectionOnly), nullptr, nullptr);
         };
     };
 
@@ -2552,7 +2623,7 @@ void GridTheoryEditor::showPatternToolsMenu()
                 actIdx, label, fn = std::move (fn)]
         {
             if (safe != nullptr)
-                safe->applyVariation (actIdx, label, fn);
+                safe->applyVariation (actIdx, label, safe->guarded (fn, true));
         };
     };
 
@@ -2698,7 +2769,7 @@ void GridTheoryEditor::showPatternToolsMenu()
     // safe in every mode. Invert and Transpose do semitone arithmetic, which
     // in Drum mode would push notes off every configured lane.
     menu.addItem ("Reverse (horizontal)",
-        withAct ([] (Act& a) { reverseGrid (a); }));
+        withAct ([] (Act& a) { reverseGrid (a); }, false));
 
     if (! isDrum)
     {
@@ -2716,7 +2787,7 @@ void GridTheoryEditor::showPatternToolsMenu()
     for (int d : { -4, -2, -1, 1, 2, 4 })
         rotate.addItem ((d > 0 ? "+" : "") + juce::String (d)
                           + " step" + (std::abs (d) == 1 ? "" : "s"),
-            withAct ([d] (Act& a) { rotateGrid (a, d); }));
+            withAct ([d] (Act& a) { rotateGrid (a, d); }, false));
     menu.addSubMenu ("Nudge / rotate", rotate);
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&genBtn));
@@ -2735,6 +2806,29 @@ void GridTheoryEditor::timerCallback()
     actGrid.setPlayheadRaw  (showsPlayingAct ? seq.getCurrentActRaw() : -1,
                              showsPlayingAct ? seq.getActStepPos() : -1.0);
     actGrid.setPlayheadPhase (seq.getActStepPhase(), seq.isPlaying());
+    {
+        ActGridComponent::VoiceMarks m;
+        const auto& a = processor.getProject().acts[(size_t) actGrid.getCurrentActIndex()];
+        if (showsPlayingAct && seq.isPlaying() && gridtheory::actHasVoices (a))
+        {
+            if (gridtheory::loopsActive (a))
+            {
+                m.rhythm   = seq.getLoopRhythmStep();
+                m.pitch    = a.loops.pitchLen > 0 ? seq.getLoopPitchStep()    : -1;
+                m.velocity = a.loops.velLen > 0   ? seq.getLoopVelocityStep() : -1;
+            }
+            for (int i = 0; i < gridtheory::kNumCanonVoices; ++i)
+                if (a.canon[(size_t) i].on) m.canon[(size_t) i] = seq.getCanonStep (i);
+        }
+        actGrid.setVoiceMarks (m);
+    }
+    refreshVoicesPanel();   // a no-op unless the Act, its length or a pad changed it
+    if (genPanel.isVisible())
+    {
+        const auto range = selectedRange();
+        genPanel.setStepRange (range.isAll() ? juce::String()
+                                             : juce::String (range.from + 1) + "-" + juce::String (range.to + 1));
+    }
     blockView.setPlayheadCell (blockCell);
     songView.setPlayheadCell (seq.getCurrentSongCell());
     songView.setActiveBlock (seq.getActiveBlockIndex());
@@ -3050,7 +3144,8 @@ void GridTheoryEditor::layoutContent()
         // is still wired (kept invisible) so the APVTS attachment stays valid
         // for any external automation.
         panicButton.setVisible (false);
-        auto right = topBar.removeFromRight (240).reduced (8, 10);
+        // Narrower at the minimum window width, where 240 would run under Rec.
+        auto right = topBar.removeFromRight (juce::jmin (240, topBar.getRight() - row.getX())).reduced (8, 10);
         globalClusterR = right;
         int bw = (right.getWidth() - 16) / 3;
         toolsButton.setBounds (right.removeFromLeft (bw)); right.removeFromLeft (8);
@@ -3082,21 +3177,17 @@ void GridTheoryEditor::layoutContent()
         // 16 caption + 3 x 24 buttons + 2 x 4 gaps = 96, plus 4px of slack so
         // MOD isn't flush against the bottom edge of the content area (that
         // matches the slack VIEW gets above it).
-        auto tools = r.removeFromBottom (128);
+        auto tools = r.removeFromBottom (132);
         {
             auto t = tools;
             railToolsCapR = t.removeFromTop (16);
-            // Five 20px buttons with 3px gaps: the same 112px the four 24px
-            // ones took, so the Acts panel above keeps its height.
-            eraseBtn.setBounds (t.removeFromTop (20));
-            t.removeFromTop (3);
-            genBtn  .setBounds (t.removeFromTop (20));
-            t.removeFromTop (3);
-            inspectBtn.setBounds (t.removeFromTop (20));
-            t.removeFromTop (3);
-            lfoBtn  .setBounds (t.removeFromTop (20));
-            t.removeFromTop (3);
-            padsBtn .setBounds (t.removeFromTop (20));
+            // Six 18px buttons with 2px gaps fit the height the four 24px ones
+            // took, so the Acts panel above keeps its own.
+            for (auto* b : { &eraseBtn, &genBtn, &voicesBtn, &inspectBtn, &lfoBtn, &padsBtn })
+            {
+                b->setBounds (t.removeFromTop (18));
+                t.removeFromTop (1);
+            }
         }
 
         // VIEW 2x2 cluster, sitting directly above TOOLS: scroll pair over
@@ -3208,6 +3299,9 @@ void GridTheoryEditor::layoutContent()
     // GEN panel docks under the grid when open.
     if (genPanel.isVisible())
         genPanel.setBounds (mainArea.removeFromBottom (78).reduced (6, 2));
+
+    if (voicesPanel.isVisible())
+        voicesPanel.setBounds (mainArea.removeFromBottom (gridtheory::VoicesPanel::kHeight).reduced (6, 2));
 
     // Inspector docks to the right of the grid when open.
     if (inspector.isVisible())

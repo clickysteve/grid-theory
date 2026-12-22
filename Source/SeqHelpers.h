@@ -177,6 +177,22 @@ inline LaneClock laneRate (const DrumLane& lane)
     return { n / g, d / g };
 }
 
+// Rate of a canon voice, same rules as a lane's.
+inline LaneClock canonRate (const CanonVoice& v)
+{
+    const int n = juce::jlimit (1, 4, v.rateNum), d = juce::jlimit (1, 4, v.rateDen);
+    const int g = std::gcd (n, d);
+    return { n / g, d / g };
+}
+
+// Mono / Poly rhythm loop (ParamLoops): how many steps the rhythm runs over.
+inline int rhythmLength (const Act& act)
+{
+    const int al = actLength (act);
+    if (act.mode != Mode::Mono && act.mode != Mode::Poly) return al;
+    return act.loops.rhythmLen > 0 ? juce::jlimit (1, al, act.loops.rhythmLen) : al;
+}
+
 // Short label for a lane rate: "x2", "x1/2", "x3/4".
 inline juce::String laneRateLabel (LaneClock c)
 {
@@ -275,7 +291,7 @@ inline int laneStepGroups (const Act& act, int raw,
                            LaneClock clock = {})
 {
     const int al       = actLength (act);
-    const int mainStep = applyTransportMode (raw, al, act.transportMode);
+    const int mainStep = applyTransportMode (raw, rhythmLength (act), act.transportMode);
     if (! actIsPolymetric (act))
     {
         if (! clock.isUnity()) return 0;
@@ -400,6 +416,7 @@ namespace plock_id
     constexpr const char* transpose = "transpose";  // offset: semis, added
     constexpr const char* octave    = "octave";     // offset: semis * 12
     constexpr const char* ratchet   = "ratchet";    // override: 1..8
+    constexpr const char* degree    = "degree";     // offset: steps of the Act's scale, added
 }
 
 struct PLockResolved
@@ -409,6 +426,7 @@ struct PLockResolved
     bool  overrideGate     = false;
     float gate             = 0.0f;
     int   transposeSemis   = 0;
+    int   transposeDegrees = 0;      // stays in the Act's scale (pitched modes)
     bool  overrideRatchet  = false;
     int   ratchet          = 1;
 };
@@ -436,6 +454,10 @@ inline PLockResolved resolvePLocks (const std::vector<PLock>& locks)
         {
             r.transposeSemis  += 12 * (int) std::round (pl.value);
         }
+        else if (pl.paramID == plock_id::degree)
+        {
+            r.transposeDegrees += (int) std::round (pl.value);
+        }
         else if (pl.paramID == plock_id::ratchet)
         {
             r.overrideRatchet  = true;
@@ -443,6 +465,18 @@ inline PLockResolved resolvePLocks (const std::vector<PLock>& locks)
         }
     }
     return r;
+}
+
+// Outer-layer (Block-cell / Song-cell) locks onto step-level ones: outer
+// overrides win, transposes add up.
+inline PLockResolved mergeLocks (PLockResolved inner, const PLockResolved& outer)
+{
+    if (outer.overrideVelocity) { inner.overrideVelocity = true; inner.velocity = outer.velocity; }
+    if (outer.overrideGate)     { inner.overrideGate     = true; inner.gate     = outer.gate;     }
+    if (outer.overrideRatchet)  { inner.overrideRatchet  = true; inner.ratchet  = outer.ratchet;  }
+    inner.transposeSemis   += outer.transposeSemis;
+    inner.transposeDegrees += outer.transposeDegrees;
+    return inner;
 }
 
 } // namespace gridtheory

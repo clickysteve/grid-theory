@@ -208,6 +208,16 @@ void SongComponent::paint (juce::Graphics& g)
             g.fillEllipse ((float) r.getRight() - 8.0f, (float) r.getY() + 3.0f, 5.0f, 5.0f);
         }
 
+        // Transpose and the other per-cell changes ("+3", "-1o", "*").
+        if (! cell.pLocks.empty())
+        {
+            static const juce::Font lockFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.setColour (juce::Colour (0xFFFFC46B).withAlpha (inactive ? 0.4f : 1.0f));
+            g.setFont (lockFont);
+            g.drawText (gridtheory::lockSummary (cell.pLocks), r.reduced (3, 1).removeFromTop (11),
+                        juce::Justification::topLeft, false);
+        }
+
         if (cellGlobalIdx == playheadCell)
         {
             g.setColour (playheadOutln);
@@ -345,6 +355,14 @@ void SongComponent::showCellMenu (int globalIdx, juce::Point<int> screenPos)
     // current Block forward like an empty cell.
     gridtheory::addTrigConditionSubmenu (menu, &project.song.cells[globalIdx].trig, &stateLock,
                                          [this] { repaint(); if (onSongChanged) onSongChanged(); });
+
+    gridtheory::addLockSubmenu (menu, "Change while this cell plays", project.song.cells[globalIdx].pLocks,
+        [this, globalIdx] (std::vector<gridtheory::PLock> locks)
+        {
+            if (onBeginEdit) onBeginEdit();
+            { ScopedStateLock sl (stateLock); std::swap (project.song.cells[globalIdx].pLocks, locks); }
+            repaint(); if (onSongChanged) onSongChanged();
+        });
 
     // Song-wide transport mode (not per-cell, but this is the Song's only menu).
     {

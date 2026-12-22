@@ -117,6 +117,13 @@ public:
     // Song mode enable/disable
     void setSongModeEnabled (bool e) { songModeEnabled = e; }
 
+    // Steps the separate loops and canon voices are on (UI only), -1 = none.
+    int getLoopRhythmStep() const   { return loopRhythmStep.load (std::memory_order_relaxed); }
+    int getLoopPitchStep() const    { return loopPitchStep.load (std::memory_order_relaxed); }
+    int getLoopVelocityStep() const { return loopVelStep.load (std::memory_order_relaxed); }
+    int getCanonStep (int v) const  { return canonStep[(size_t) juce::jlimit (0, kNumCanonVoices - 1, v)]
+                                                 .load (std::memory_order_relaxed); }
+
     // FILL switch (FILL / !FILL trig conditions). The processor pushes the
     // host "fill" parameter in every block, under the state lock.
     void setFillActive (bool f) { fillActive = f; }
@@ -282,8 +289,32 @@ private:
     std::vector<AuditionEvent> auditionPending;
 
     // Scheduled note-offs (both sequencer and audition contribute)
-    struct PendingNoteOff { int64_t sampleTimestamp; int channel; int note; };
+    // slide: the note was held over to slide into the next one, so the same
+    // pitch arriving while it sounds is a tie, not a retrigger.
+    struct PendingNoteOff { int64_t sampleTimestamp; int channel; int note; bool slide = false; };
     std::vector<PendingNoteOff> pendingNoteOffs;
+
+    // Events still to come: ratchet and arp repeats and pitch-bend sweeps are
+    // spaced in musical time, so most of them land in a later buffer than the
+    // step that made them. Kept in time order in a fixed array (the audio
+    // thread never allocates) and sent by emitScheduledNoteOffs, in order
+    // with the note-offs. (They used to be clamped to the end of the current
+    // buffer, which squashed every ratchet into a few milliseconds.)
+    struct PendingEvent
+    {
+        int64_t sampleTimestamp = 0;
+        int     channel  = 1;
+        int     note     = -1;       // -1 = a pitch bend, value in `value`
+        int     value    = 0;        // velocity, or the 14-bit bend
+        int64_t length   = 0;        // note-on to note-off
+        bool    slide    = false;
+        bool    bend     = false;    // sweep into this note from the last one
+    };
+    static constexpr int kMaxPendingEvents = 512;
+    std::array<PendingEvent, kMaxPendingEvents> pendingEvents {};
+    int  pendingEventCount = 0;
+    void schedule  (const PendingEvent& e);
+    void startNote (const PendingEvent& e, int sampleOffset, juce::MidiBuffer& midi);
 
     // Mono-portamento book-keeping: last note-on pitch per channel, so a
     // sliding Mono note can emit a pitch-bend ramp from the previous pitch
@@ -302,13 +333,9 @@ private:
 
     int64_t currentSamplePosition = 0;
 
-    // Number of samples in the block currently being rendered. fireStep and
-    // emitNote need it to clamp sub-step event offsets: a ratchet or arp
-    // sub-fire is spaced by a MUSICAL step, which is routinely longer than
-    // the buffer, so an unclamped offset landed past the end of the block.
-    // Hosts either assert on that or silently drop the event, and the
-    // matching note-off (scheduled from the in-range side) could then be
-    // consumed BEFORE its note-on, hanging the note indefinitely.
+    // Number of samples in the block currently being rendered: every event
+    // offset is clamped inside it. Events meant for later go through
+    // pendingEvents, never through the clamp.
     int currentBlockNumSamples = 0;
 
     // Reused across blocks so the boundary walk does not malloc a fresh
@@ -318,7 +345,7 @@ private:
     // clock: the lane step clock an act boundary belongs to (unity = the Act's
     // own grid; per-lane rate adds one walk per distinct clock).
     struct Boundary { double eff; double base; int type; juce::uint32 laneMask;
-                      LaneClock clock; }; // type 1 = block, 2 = act
+                      LaneClock clock; int voice = -1; }; // type 1 = block, 2 = act, 3 = canon voice
     std::vector<Boundary> boundaries;
 
     // Scratch for fireStep's per-note pitch resolution. It used to return a
@@ -329,6 +356,25 @@ private:
     // Host ppq of the Act boundary being executed (unswung): where the
     // chord track is read for Acts that follow it.
     double fireBoundaryPpq = 0.0;
+
+    // Separate loops: the step assembled from them (ActVoices.h).
+    GridStep loopScratch;
+    // Canon voices: PRE history, and where each one is for the UI (-1 = not
+    // playing). loopPitchStep / loopVelStep likewise for the separate loops.
+    std::array<std::array<bool, 64>, kNumCanonVoices> canonPrevFired {};
+    std::array<std::atomic<int>, kNumCanonVoices> canonStep { { { -1 }, { -1 }, { -1 } } };
+    std::atomic<int> loopRhythmStep { -1 }, loopPitchStep { -1 }, loopVelStep { -1 };
+    void onCanonVoice (int voice, int rawStep, int sampleOffset, juce::MidiBuffer& midi);
+
+    // What fireStep needs to know about who is playing the step.
+    struct FireContext
+    {
+        const CanonVoice* voice = nullptr;   // nullptr = the lead
+        int axis = 60;                       // inversion axis of the voice
+        int pass = 0;                        // the voice's own pass, 1-based
+        int raw  = 0;
+        bool reverse = false;
+    };
 
     juce::Random random;
     // Re-seeded per roll from ChanceHash.h for Acts with locked chance
@@ -387,11 +433,15 @@ private:
     // lane running at its own rate; 1 everywhere else.
     void fireStep (const GridStep& step, const Act& act, int stepIdx,
                    juce::uint32 laneMask, int sampleOffset, juce::MidiBuffer& midi,
-                   double stepScale = 1.0);
-    void emitNote (int channel, int pitch, float vel, float gate,
-                   double stepSamples, int sampleOffset, juce::MidiBuffer& midi,
-                   bool slide = false);
+                   double stepScale, const FireContext& ctx);
+    // Plays a note `delaySamples` after sampleOffset: now if that is 0,
+    // through the event queue otherwise. holdSamples = note-on to note-off.
+    void emitNote (int channel, int pitch, float vel, double holdSamples,
+                   int sampleOffset, double delaySamples, juce::MidiBuffer& midi,
+                   bool slide, bool bend);
 
+    // Sends every scheduled note-off and pending event due in the next
+    // lookAheadSamples of the block, in time order.
     void emitScheduledNoteOffs (int lookAheadSamples, juce::MidiBuffer& midi);
     void emitAllNoteOffsNow    (juce::MidiBuffer& midi, int sampleOffset);
 

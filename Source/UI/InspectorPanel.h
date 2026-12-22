@@ -27,6 +27,7 @@ struct InspectorData
     int   lengthSteps = 1, maxLength = 64;
     bool  slide = false;
     int   ratchet = 1;
+    int   ratchetCurve = 0, ratchetFade = 0, ratchetPitch = 0;   // GridStep's shape fields
     float nudge = 0.0f;
     bool  muted = false;
     juce::String condition;      // label, empty = none
@@ -38,6 +39,8 @@ struct InspectorData
             && noteName == o.noteName && velocity == o.velocity && gate == o.gate
             && probability == o.probability && lengthSteps == o.lengthSteps
             && maxLength == o.maxLength && slide == o.slide && ratchet == o.ratchet
+            && ratchetCurve == o.ratchetCurve && ratchetFade == o.ratchetFade
+            && ratchetPitch == o.ratchetPitch
             && nudge == o.nudge && muted == o.muted && condition == o.condition;
     }
     bool operator!= (const InspectorData& o) const { return ! (*this == o); }
@@ -46,7 +49,8 @@ struct InspectorData
 class InspectorPanel : public juce::Component
 {
 public:
-    enum class Field { Velocity, Length, Gate, Chance, Slide, Pitch, Ratchet, Nudge, Mute, DeleteNote };
+    enum class Field { Velocity, Length, Gate, Chance, Slide, Pitch, Ratchet, Nudge, Mute, DeleteNote,
+                       RatchetCurve, RatchetFade, RatchetPitch };
 
     // value: the new value (Pitch: -1 / +1 row; Slide / Mute: 0 or 1).
     std::function<void (Field, double)> onEdit;
@@ -69,6 +73,22 @@ public:
         bar (chance,   Field::Chance);
         bar (ratchet,  Field::Ratchet);
         bar (nudge,    Field::Nudge);
+        bar (rCurve,   Field::RatchetCurve);
+        bar (rFade,    Field::RatchetFade);
+        bar (rPitch,   Field::RatchetPitch);
+
+        for (auto* s : { &rCurve, &rFade }) { s->setRange (-100, 100, 5); s->setDoubleClickReturnValue (true, 0.0); }
+        rPitch.setRange (-7, 7, 1);
+        rPitch.setDoubleClickReturnValue (true, 0.0);
+        rCurve.textFromValueFunction = [] (double v)
+        { return v == 0 ? juce::String ("Even") : (v > 0 ? "Speed up " : "Slow down ") + juce::String (std::abs ((int) v)) + "%"; };
+        rFade.textFromValueFunction = [] (double v)
+        { return v == 0 ? juce::String ("Level flat") : (v > 0 ? "Build up " : "Fade out ") + juce::String (std::abs ((int) v)) + "%"; };
+        rPitch.textFromValueFunction = [] (double v)
+        { return v == 0 ? juce::String ("Same pitch") : (v > 0 ? "Climb +" : "Fall ") + juce::String ((int) v) + " each"; };
+        rCurve.setTooltip ("Ratchet timing: the repeats bunch up towards the end, or start fast and slow down");
+        rFade .setTooltip ("Ratchet level: the repeats get louder, or die away");
+        rPitch.setTooltip ("Ratchet pitch: scale steps added with every repeat");
 
         velocity.setRange (1, 127, 1);
         velocity.textFromValueFunction = [] (double v) { return "Velocity " + juce::String ((int) v); };
@@ -125,7 +145,8 @@ public:
         initialised = true;
         const juce::ScopedValueSetter<bool> svs (updating, true);
         const bool shapeChanged = d.hasNote != data.hasNote || d.hasStep != data.hasStep
-                               || d.pitched != data.pitched || d.mono != data.mono;
+                               || d.pitched != data.pitched || d.mono != data.mono
+                               || (d.ratchet > 1) != (data.ratchet > 1);
         data = d;
 
         velocity.setValue (std::round (d.velocity * 127.0f), juce::dontSendNotification);
@@ -136,6 +157,10 @@ public:
         int ri = 0;
         for (int i = 0; i < 6; ++i) if (kRatchets[(size_t) i] == d.ratchet) ri = i;
         ratchet .setValue (ri, juce::dontSendNotification);
+        rCurve.setValue (d.ratchetCurve, juce::dontSendNotification);
+        rFade .setValue (d.ratchetFade,  juce::dontSendNotification);
+        rPitch.setValue (d.ratchetPitch, juce::dontSendNotification);
+        for (auto* s : { &rCurve, &rFade, &rPitch }) s->updateText();
         nudge   .setValue (std::round (d.nudge * 100.0f), juce::dontSendNotification);
         slideBtn.setToggleState (d.slide, juce::dontSendNotification);
         muteBtn .setToggleState (d.muted, juce::dontSendNotification);
@@ -152,6 +177,9 @@ public:
         for (auto* c : { (juce::Component*) &ratchet, (juce::Component*) &nudge,
                          (juce::Component*) &muteBtn, (juce::Component*) &condBtn })
             c->setVisible (d.hasStep);
+        rCurve.setVisible (d.hasStep && d.ratchet > 1);
+        rFade .setVisible (d.hasStep && d.ratchet > 1);
+        rPitch.setVisible (d.hasStep && d.ratchet > 1 && d.pitched);
 
         if (shapeChanged) resized();
         repaint();
@@ -237,6 +265,12 @@ public:
         stepHeader = r.removeFromTop (18);
         r.removeFromTop (3);
         ratchet.setBounds (row());
+        if (data.ratchet > 1)
+        {
+            rCurve.setBounds (row());
+            rFade .setBounds (row());
+            if (data.pitched) rPitch.setBounds (row());
+        }
         nudge  .setBounds (row());
         condBtn.setBounds (row());
         muteBtn.setBounds (row());
@@ -249,7 +283,7 @@ private:
     bool initialised = false;
     bool updating = false;
 
-    juce::Slider velocity, length, gate, chance, ratchet, nudge;
+    juce::Slider velocity, length, gate, chance, ratchet, nudge, rCurve, rFade, rPitch;
     juce::TextButton pitchDown { "-" }, pitchUp { "+" };
     juce::TextButton slideBtn { "Slide" }, muteBtn { "Mute" }, condBtn { "Every pass" };
     juce::TextButton deleteBtn { "Delete" }, closeBtn { "x" };
