@@ -887,6 +887,38 @@ LinnStrumentTests (Stage roles, muted tail, rec cursor, short lane).
 **Next:** check in Logic with the Pads panel on Stage and Classic: run a
 polymetric Drum Act and watch each lane's playhead, open the Inspector on
 a note, step-record with Rec armed and the transport stopped.
+Mode + drum colours (2026-12-22, v0.18.0): the Custom palette grew two
+optional rows (Settings > Display, `PaletteRow`, now 120px): a colour per
+MODE (Mono / Poly / Drum / Arp: the rail button and the notes) and per DRUM
+SOUND (Kick, Snare, HH-C, HH-O, Tom-L, Tom-R, FX, Clap, Crash, Ride: that
+lane's notes and its label). 0 = not set: a mode follows ink, a drum sound
+follows the Drum colour, then ink (an unset swatch is drawn with a slash).
+Click = colour picker, right-click = follow again, "set" = Classic colours
+for every slot / clear all. Stored in `ui-custom-palette.txt` as extra
+"key #rrggbb" lines (mono, poly, drum, arp, kick .. ride), only when set;
+the loader now reads every line BY KEY (position only as a fallback for the
+six roles), so old files still load. Theme: `CustomStore` (roles + extras),
+`makeCustom()` = makeSlop + the extras (noteChord follows Poly); new token
+`noteDrum` (Classic = Palette.h kDrum, 1-bit = ink). A drum slot is the
+FACTORY slot the lane's stored colour names (`ui::laneColour` already worked
+that way), so a lane keeps its sound's colour when reordered; a colour
+picked in the lane menu still wins. Rail mode buttons carry the property
+`gtModeTint`: `applyModeButtonColours()` (ctor + applyTheme) sets their
+on-colour from the theme's note tokens, and the Outline (1-bit) button draws
+frame / text / fill in it, text over a fill in paper or black / white by
+contrast. With nothing set every token is ink, so presets look unchanged;
+Classic's tokens ARE Palette.h's colours. 1-bit lane names use the lane
+colour when it differs from ink. CONTROLLERS: `PadPalette::modes[5]` (by
+Mode) and `lanes[10]` (factory slots), 0 = note colour; `laneARGB` mirrors
+`ui::laneColour` (user pick kept, else slot, else Drum colour, else note).
+`refreshPadPalette` fills them from the theme tokens, skipping a token equal
+to ink or too dark to light (max channel < 0x40), and now passes `t.text`
+(not noteMono) as the ink role. LinnStrument snaps them via `nearestColour`.
+Tests: LaunchpadTests (mode colour on a note, slot / Drum / note fallbacks,
+slot rides on the factory colour, lane-menu colour kept, Classic ignores
+slots), LinnStrumentTests (yellow Poly -> Yellow LED).
+**Next:** in Logic, Settings > Display: give Mono / Poly / Arp colours and
+a few drum sounds theirs, check the rail, grid and Pads panel follow.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

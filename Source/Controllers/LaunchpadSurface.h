@@ -206,22 +206,40 @@ struct PadPalette
     juce::uint32 current  = 0xFFFF3B5C;   // focused Act / Block / cell
     juce::uint32 playing  = 0xFF00E05A;   // the Act / Block that is playing
 
-    juce::uint32 modeARGB (Mode m) const { return themed ? note : palette::modeARGB (m); }
+    // The theme's own colours where it has them (the Custom palette's mode
+    // and drum-sound colours), 0 = the note colour. Indexed by Mode and by
+    // factory drum slot (Kick .. Ride, Palette.h order).
+    std::array<juce::uint32, 5>  modes {};
+    std::array<juce::uint32, 10> lanes {};
 
-    // A drum lane: its own colour if the user picked one (the screen keeps
-    // those too), otherwise the theme's note colour. Classic: unchanged.
+    juce::uint32 modeARGB (Mode m) const
+    {
+        if (! themed) return palette::modeARGB (m);
+        const auto v = modes[(size_t) juce::jlimit (0, 4, (int) m)];
+        return v != 0 ? v : note;
+    }
+
+    // A drum lane, the way the screen picks it (ui::laneColour): a colour
+    // the user picked in the lane menu is kept; a factory colour (or none)
+    // is the theme's colour for that drum slot, else the Drum colour, else
+    // the note colour. Classic: unchanged.
     juce::uint32 laneARGB (const Act& a, int lane) const
     {
         if (! themed) return palette::drumLaneARGB (a, lane);
+        int slot = ((lane % 10) + 10) % 10;
         if (lane >= 0 && lane < (int) a.drum.lanes.size())
         {
             const auto argb = a.drum.lanes[(size_t) lane].colourARGB;
             if (argb != 0)
+            {
+                slot = -1;
                 for (int i = 0; i < 10; ++i)
-                    if (palette::drumFallbackARGB (i) == argb) return note;
-            if (argb != 0) return argb;
+                    if (palette::drumFallbackARGB (i) == argb) slot = i;
+                if (slot < 0) return argb;
+            }
         }
-        return note;
+        if (lanes[(size_t) slot] != 0) return lanes[(size_t) slot];
+        return modeARGB (Mode::Drum);
     }
 };
 

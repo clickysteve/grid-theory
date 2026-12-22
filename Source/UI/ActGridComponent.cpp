@@ -935,7 +935,10 @@ void ActGridComponent::paint (juce::Graphics& g)
                 }
 
                 // The lane name itself, dimmer when muted.
-                g.setColour (lane.muted ? ui::theme().textDim : ui::theme().laneName);
+                // 1-bit: a lane given its own colour (Custom palette or the
+                // lane menu) names itself in it too.
+                const bool tintName = ui::theme().oneBit && laneCol != ui::theme().laneName;
+                g.setColour (lane.muted ? ui::theme().textDim : tintName ? laneCol : ui::theme().laneName);
                 g.setFont (drumLaneFont);
                 int nameX = 18;
                 g.drawText (label, nameX, y, nameRight - nameX, rh,

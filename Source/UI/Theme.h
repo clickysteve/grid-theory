@@ -117,6 +117,7 @@ struct Theme
     juce::Colour notePoly      { 0xFFF5CB3A };
     juce::Colour noteArp       { 0xFFFF7A3C };
     juce::Colour noteChord     { 0xFF7DD46A };
+    juce::Colour noteDrum      { 0xFFE53935 };  // the Drum mode button (lanes have their own)
     juce::Colour noteTail      { 0xB31A1A1A };  // gate cut overlay
     juce::Colour noteInk       { 0xFF1A1A1A };  // glyphs drawn on top of a note
     juce::Colour ratchet       { 0xFFFAC775 };
@@ -251,6 +252,24 @@ juce::Colour paletteColour (int themeIndex, PaletteRole);
 // theme (GridTheoryEditor::applyTheme) to repaint.
 void         setCustomColour (PaletteRole, juce::Colour);
 void         copyPaletteToCustom (int fromThemeIndex);
+
+// Optional extras of the Custom palette: a colour per mode (its rail button
+// and its notes) and per drum sound (that lane's notes and label). 0 = not
+// set: a mode follows ink; a drum sound follows the Drum colour, then ink.
+// The drum slots are the default kit's, in ensureDrumLanes() order; a lane
+// keeps its slot when moved because the slot rides on its stored colour.
+constexpr int kNumModeSlots = 4;    // Mono, Poly, Drum, Arp (the rail order)
+constexpr int kNumDrumSlots = 10;   // Kick .. Ride
+const char*  modeSlotName (int slot);
+const char*  drumSlotName (int slot);
+juce::uint32 customModeColour (int slot);
+juce::uint32 customDrumColour (int slot);
+void         setCustomModeColour (int slot, juce::uint32 argb);   // 0 clears
+void         setCustomDrumColour (int slot, juce::uint32 argb);
+// Fill every mode and drum slot with Classic's colours (a starting point),
+// or clear them all back to ink.
+void         setCustomExtrasToClassic();
+void         clearCustomExtras();
 // WCAG contrast ratio, 1..21 (slopfactory-core asks ink >= 4.5 on paper,
 // dim >= 1.6, activity and selection >= 2).
 float        contrastRatio (juce::Colour a, juce::Colour b);

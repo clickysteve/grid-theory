@@ -278,6 +278,7 @@ private:
     void setRecordArmed (bool armed);
     void drainRecording();
     void publishScreenStateToPads();
+    void applyModeButtonColours();
 
     // Inspector: the focused note + step, docked right of the grid.
     gridtheory::InspectorPanel inspector;

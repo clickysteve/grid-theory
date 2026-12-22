@@ -602,6 +602,19 @@ int main()
         }
     }
 
+    // --- Custom mode colours reach the LinnStrument --------------------------------
+    {
+        auto r = std::make_unique<Rig>();
+        r->ctx.palette = launchpad::padPaletteFromRoles (0xFF111111, 0xFFF2F2F2, 0xFF00E05A, 0xFFFF3B5C);
+        r->ctx.palette.modes[(size_t) Mode::Poly] = 0xFFFFDC00;   // a yellow Poly
+        r->s.sync (r->proj, r->ctx);
+        Note n; n.pitch = r->s.stepRowPitch (r->proj.acts[0], 0, 0); n.velocity = 1.0f;
+        r->proj.acts[0].steps[1].notes.push_back (n);
+        const auto f = r->frame();
+        CHECK (r->proj.acts[0].mode == Mode::Poly && f[(size_t) cellIndex (2, 0)] == Yellow,
+               "a Poly note snaps to the Yellow LED");
+    }
+
     if (failures == 0) std::cout << "all LinnStrument tests passed\n";
     return failures == 0 ? 0 : 1;
 }
