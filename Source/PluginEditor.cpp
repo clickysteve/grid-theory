@@ -186,6 +186,23 @@ namespace
             return themed (15.0f);
         }
 
+        // A mode button's colour (its buttonOnColourId, set from the theme's
+        // note tokens); any other button: the theme's "on" ink.
+        static juce::Colour modeTint (juce::Button& b)
+        {
+            return b.getProperties()["gtModeTint"] ? b.findColour (juce::TextButton::buttonOnColourId)
+                                                   : ui::theme().controlOn;
+        }
+        // Text over a filled mode colour: paper when it reads, else black or
+        // white, whichever contrasts more.
+        static juce::Colour textOn (juce::Colour fill)
+        {
+            const auto paper = ui::theme().controlOnText;
+            if (ui::contrastRatio (paper, fill) >= 3.0f) return paper;
+            return ui::contrastRatio (juce::Colours::black, fill) >= ui::contrastRatio (juce::Colours::white, fill)
+                       ? juce::Colours::black : juce::Colours::white;
+        }
+
         // Button face per theme style (ui::ButtonStyle). Classic = rounded
         // chip with hover/press feedback.
         void drawButtonBackground (juce::Graphics& g, juce::Button& b,
@@ -215,10 +232,13 @@ namespace
                 {
                     // GEM button: 1px ink frame on paper, inverted when on or
                     // held. Disabled = dotted frame (no greys in 1-bit).
+                    // A mode button draws in its mode colour (ink unless the
+                    // Custom palette gives the mode one).
                     const auto box = b.getLocalBounds();
+                    const auto ink = modeTint (b);
                     if (on || shouldDrawButtonAsDown)
                     {
-                        g.setColour (t.controlOn);
+                        g.setColour (ink);
                         g.fillRect (box);
                     }
                     else
@@ -229,7 +249,7 @@ namespace
                         // label, which is the strongest "not now" in 1-bit.
                         if (b.isEnabled())
                         {
-                            g.setColour (t.controlBorder);
+                            g.setColour (b.getProperties()["gtModeTint"] ? ink : t.controlBorder);
                             g.drawRect (box, shouldDrawButtonAsHighlighted ? 3 : 2);
                         }
                     }
@@ -248,7 +268,10 @@ namespace
             // inverted while held.
             const bool inverted = b.getToggleState() || down;
             g.setFont (getTextButtonFont (b, b.getHeight()));
-            g.setColour (inverted ? ui::theme().controlOnText : ui::theme().controlText);
+            if (b.getProperties()["gtModeTint"])
+                g.setColour (inverted ? textOn (modeTint (b)) : modeTint (b));
+            else
+                g.setColour (inverted ? ui::theme().controlOnText : ui::theme().controlText);
             g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (3, 0),
                               juce::Justification::centred, 1, 0.8f);
         }
@@ -482,16 +505,11 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         stylise (*b, false);
         addAndMakeVisible (b);
     }
-    // A selected mode button lights in the colour its notes are drawn in
-    // (the grid and the Launchpad share palette.h), not the generic accent.
-    {
-        using namespace gridtheory;
-        const std::pair<juce::TextButton*, Mode> modeColours[] = {
-            { &monoBtn, Mode::Mono }, { &polyBtn, Mode::Poly }, { &drumBtn, Mode::Drum },
-            { &arpBtn, Mode::Arp }, { &chordBtn, Mode::Chord } };
-        for (auto& [b, m] : modeColours)
-            b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (palette::modeARGB (m)));
-    }
+    // A selected mode button lights in the colour its notes are drawn in,
+    // not the generic accent (applyModeButtonColours, again on theme change).
+    for (auto* b : { &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn })
+        b->getProperties().set ("gtModeTint", true);
+    applyModeButtonColours();
     for (auto* b : { &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
                      &modeConfigBtn, &clearBtn })
@@ -3560,9 +3578,22 @@ void GridTheoryEditor::setThemeIndex (int index)
     applyTheme();
 }
 
+// Classic's note tokens are Palette.h's mode colours, so Classic looks as it
+// always did; a 1-bit theme's are ink unless the Custom palette sets a mode.
+void GridTheoryEditor::applyModeButtonColours()
+{
+    const auto& t = ui::theme();
+    const std::pair<juce::TextButton*, juce::Colour> modeColours[] = {
+        { &monoBtn, t.noteMono }, { &polyBtn, t.notePoly }, { &drumBtn, t.noteDrum },
+        { &arpBtn, t.noteArp }, { &chordBtn, t.noteChord } };
+    for (auto& [b, c] : modeColours)
+        b->setColour (juce::TextButton::buttonOnColourId, c);
+}
+
 void GridTheoryEditor::applyTheme()
 {
     sharedLF().applyThemeColours();
+    applyModeButtonColours();
     arpBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));
     arpBarLabel.setColour (juce::Label::textColourId, ui::theme().arpAccent);
     chordBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));

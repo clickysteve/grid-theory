@@ -71,7 +71,7 @@ namespace
         t.shade = dim;
         t.playheadFill = act; t.playheadGlow = act; t.playheadCore = act; t.lanePlayhead = act;
 
-        t.noteMono = ink; t.notePoly = ink; t.noteArp = ink; t.noteChord = ink;
+        t.noteMono = ink; t.notePoly = ink; t.noteArp = ink; t.noteChord = ink; t.noteDrum = ink;
         t.noteTail = paper; t.noteInk = paper;
         t.ratchet = ink; t.plock = ink; t.plockRing = paper; t.selection = sel;
         t.tagBg = ink; t.tagText = paper; t.customHueShift = false;
@@ -138,29 +138,76 @@ namespace
                    .getChildFile ("AMFAS").getChildFile ("Grid Theory").getChildFile ("ui-custom-palette.txt");
     }
 
-    // Six "role #rrggbb" lines; missing or bad lines keep the Atari default.
-    SlopPalette& customPalette()
+    constexpr const char* kModeSlotKeys[kNumModeSlots] = { "mono", "poly", "drum", "arp" };
+    constexpr const char* kModeSlotNames[kNumModeSlots] = { "Mono", "Poly", "Drum", "Arp" };
+    constexpr const char* kDrumSlotKeys[kNumDrumSlots]  = { "kick", "snare", "hh-c", "hh-o", "tom-l",
+                                                            "tom-r", "fx", "clap", "crash", "ride" };
+    constexpr const char* kDrumSlotNames[kNumDrumSlots] = { "Kick", "Snare", "HH-C", "HH-O", "Tom-L",
+                                                            "Tom-R", "FX", "Clap", "Crash", "Ride" };
+    // Factory lane colours, slot for slot with ensureDrumLanes() (and
+    // Palette.h): what laneColour() recognises as "never customised".
+    constexpr juce::uint32 kFactoryLanes[kNumDrumSlots] = { 0xFFE53935, 0xFF43A047, 0xFFFB8C00, 0xFFFDD835,
+                                                            0xFF1E3A8A, 0xFF8E24AA, 0xFFE91E63, 0xFFFFFFFF,
+                                                            0xFF00BCD4, 0xFF9E9E9E };
+
+    struct CustomStore
     {
-        static SlopPalette p = []
+        SlopPalette pal = kStagePalette;
+        std::array<juce::uint32, kNumModeSlots> mode {};   // 0 = follow ink
+        std::array<juce::uint32, kNumDrumSlots> drum {};   // 0 = follow Drum, then ink
+    };
+
+    // "key #rrggbb" lines. The six roles come first (older files have only
+    // those, and older still were read by position), then any mode / drum
+    // slot that is set. Missing or bad lines keep the default.
+    CustomStore& customStore()
+    {
+        static CustomStore s = []
         {
-            SlopPalette c = kStagePalette;
-            c.name = "Custom";
+            CustomStore c;
+            c.pal.name = "Custom";
             const auto f = customPaletteFile();
-            if (f.existsAsFile())
+            if (! f.existsAsFile()) return c;
+            juce::StringArray lines;
+            lines.addLines (f.loadFileAsString());
+            juce::uint32* roles[] = { &c.pal.desktop, &c.pal.paper, &c.pal.ink, &c.pal.dim,
+                                      &c.pal.activity, &c.pal.selection };
+            for (int i = 0; i < lines.size(); ++i)
             {
-                juce::StringArray lines;
-                lines.addLines (f.loadFileAsString());
-                juce::uint32* slots[] = { &c.desktop, &c.paper, &c.ink, &c.dim, &c.activity, &c.selection };
-                for (int i = 0; i < juce::jmin (kNumPaletteRoles, lines.size()); ++i)
-                {
-                    const auto hex = lines[i].fromLastOccurrenceOf ("#", false, false).trim();
-                    if (hex.length() == 6 && hex.containsOnly ("0123456789abcdefABCDEF"))
-                        *slots[i] = 0xFF000000u | (juce::uint32) hex.getHexValue32();
-                }
+                const auto key = lines[i].upToFirstOccurrenceOf ("#", false, false).trim().toLowerCase();
+                const auto hex = lines[i].fromLastOccurrenceOf ("#", false, false).trim();
+                if (hex.length() != 6 || ! hex.containsOnly ("0123456789abcdefABCDEF")) continue;
+                const auto v = 0xFF000000u | (juce::uint32) hex.getHexValue32();
+                juce::uint32* slot = nullptr;
+                for (int r = 0; r < kNumPaletteRoles; ++r)
+                    if (key == paletteRoleName ((PaletteRole) r)) slot = roles[r];
+                for (int m = 0; m < kNumModeSlots; ++m)
+                    if (key == kModeSlotKeys[m]) slot = &c.mode[(size_t) m];
+                for (int d = 0; d < kNumDrumSlots; ++d)
+                    if (key == kDrumSlotKeys[d]) slot = &c.drum[(size_t) d];
+                if (slot == nullptr && i < kNumPaletteRoles) slot = roles[i];
+                if (slot != nullptr) *slot = v;
             }
             return c;
         }();
-        return p;
+        return s;
+    }
+    SlopPalette& customPalette() { return customStore().pal; }
+
+    // The Custom theme: the six roles, then whichever extras are set.
+    Theme makeCustom()
+    {
+        const auto& s = customStore();
+        Theme t = makeSlop (s.pal);
+        auto set = [] (juce::Colour& tok, juce::uint32 v) { if (v != 0) tok = C (v); };
+        set (t.noteMono, s.mode[0]);
+        set (t.notePoly, s.mode[1]);
+        set (t.noteDrum, s.mode[2]);
+        set (t.noteArp,  s.mode[3]);
+        t.noteChord = t.notePoly;   // legacy Chord Acts read as Poly
+        for (size_t i = 0; i < (size_t) kNumDrumSlots; ++i)
+            t.lanes[i] = s.drum[i] != 0 ? s.drum[i] : s.mode[2] != 0 ? s.mode[2] : s.pal.ink;
+        return t;
     }
 
     std::array<Theme, kNumThemes>& allThemes()
@@ -172,7 +219,7 @@ namespace
             for (size_t i = 0; i < kNumSlop; ++i)
                 a[i + 1] = makeSlop (kSlopPalettes[i]);
             a[kStage]  = makeSlop (kStagePalette);
-            a[kCustom] = makeSlop (customPalette());
+            a[kCustom] = makeCustom();
             return a;
         }();
         return themes;
@@ -194,15 +241,18 @@ namespace
 
     void saveCustomPalette()
     {
-        auto& p = customPalette();
+        auto& s = customStore();
+        auto hex = [] (juce::uint32 v) { return juce::String::toHexString ((int) (v & 0xFFFFFFu)).paddedLeft ('0', 6); };
         juce::String text;
         for (int i = 0; i < kNumPaletteRoles; ++i)
         {
             const auto r = (PaletteRole) i;
-            text << paletteRoleName (r) << " #"
-                 << juce::String::toHexString ((int) (roleSlot (p, r) & 0xFFFFFFu)).paddedLeft ('0', 6)
-                 << "\n";
+            text << paletteRoleName (r) << " #" << hex (roleSlot (s.pal, r)) << "\n";
         }
+        for (int m = 0; m < kNumModeSlots; ++m)
+            if (s.mode[(size_t) m] != 0) text << kModeSlotKeys[m] << " #" << hex (s.mode[(size_t) m]) << "\n";
+        for (int d = 0; d < kNumDrumSlots; ++d)
+            if (s.drum[(size_t) d] != 0) text << kDrumSlotKeys[d] << " #" << hex (s.drum[(size_t) d]) << "\n";
         const auto f = customPaletteFile();
         f.getParentDirectory().createDirectory();
         f.replaceWithText (text);
@@ -288,7 +338,55 @@ juce::Colour paletteColour (int themeIndex, PaletteRole r)
 void setCustomColour (PaletteRole r, juce::Colour c)
 {
     roleSlot (customPalette(), r) = c.withAlpha (1.0f).getARGB();
-    allThemes()[kCustom] = makeSlop (customPalette());
+    allThemes()[kCustom] = makeCustom();
+    saveCustomPalette();
+}
+
+const char* modeSlotName (int slot) { return kModeSlotNames[juce::jlimit (0, kNumModeSlots - 1, slot)]; }
+const char* drumSlotName (int slot) { return kDrumSlotNames[juce::jlimit (0, kNumDrumSlots - 1, slot)]; }
+
+juce::uint32 customModeColour (int slot)
+{
+    return slot >= 0 && slot < kNumModeSlots ? customStore().mode[(size_t) slot] : 0u;
+}
+juce::uint32 customDrumColour (int slot)
+{
+    return slot >= 0 && slot < kNumDrumSlots ? customStore().drum[(size_t) slot] : 0u;
+}
+
+void setCustomModeColour (int slot, juce::uint32 argb)
+{
+    if (slot < 0 || slot >= kNumModeSlots) return;
+    customStore().mode[(size_t) slot] = argb == 0 ? 0u : (argb | 0xFF000000u);
+    allThemes()[kCustom] = makeCustom();
+    saveCustomPalette();
+}
+
+void setCustomDrumColour (int slot, juce::uint32 argb)
+{
+    if (slot < 0 || slot >= kNumDrumSlots) return;
+    customStore().drum[(size_t) slot] = argb == 0 ? 0u : (argb | 0xFF000000u);
+    allThemes()[kCustom] = makeCustom();
+    saveCustomPalette();
+}
+
+void setCustomExtrasToClassic()
+{
+    const Theme classic = makeClassic();
+    auto& s = customStore();
+    s.mode = { classic.noteMono.getARGB(), classic.notePoly.getARGB(),
+               classic.noteDrum.getARGB(), classic.noteArp.getARGB() };
+    for (size_t i = 0; i < (size_t) kNumDrumSlots; ++i) s.drum[i] = kFactoryLanes[i];
+    allThemes()[kCustom] = makeCustom();
+    saveCustomPalette();
+}
+
+void clearCustomExtras()
+{
+    auto& s = customStore();
+    s.mode.fill (0);
+    s.drum.fill (0);
+    allThemes()[kCustom] = makeCustom();
     saveCustomPalette();
 }
 
@@ -296,7 +394,7 @@ void copyPaletteToCustom (int fromThemeIndex)
 {
     for (int i = 0; i < kNumPaletteRoles; ++i)
         roleSlot (customPalette(), (PaletteRole) i) = paletteColour (fromThemeIndex, (PaletteRole) i).getARGB();
-    allThemes()[kCustom] = makeSlop (customPalette());
+    allThemes()[kCustom] = makeCustom();
     saveCustomPalette();
 }
 
@@ -398,9 +496,7 @@ juce::Colour laneColour (juce::uint32 storedArgb, int laneIndex)
 {
     // Factory defaults, in ensureDrumLanes() order. A stored colour equal to
     // one of these was never customised, so it follows the theme.
-    static constexpr juce::uint32 factory[] = { 0xFFE53935, 0xFF43A047, 0xFFFB8C00, 0xFFFDD835,
-                                                0xFF1E3A8A, 0xFF8E24AA, 0xFFE91E63, 0xFFFFFFFF,
-                                                0xFF00BCD4, 0xFF9E9E9E };
+    const auto& factory = kFactoryLanes;
     const auto& t = theme();
     if (storedArgb == 0)
         return juce::Colour (t.lanes[(size_t) (((laneIndex % 10) + 10) % 10)]);

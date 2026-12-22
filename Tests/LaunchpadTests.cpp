@@ -413,6 +413,41 @@ int main()
         CHECK (f[(size_t) padId (7, 0)] == rgbFromARGB (stage.current), "themed: the focused Act is the selection colour");
     }
 
+    // --- Custom palette: per-mode and per-drum-sound colours ---------------------
+    {
+        auto pal = padPaletteFromRoles (0xFF111111, 0xFFF2F2F2, 0xFF00E05A, 0xFFFF3B5C);
+        pal.modes[(size_t) Mode::Mono] = 0xFFAA00FF;
+        pal.modes[(size_t) Mode::Drum] = 0xFFFF8000;
+        pal.lanes[1] = 0xFF3C8CFF;   // Snare
+        CHECK (pal.modeARGB (Mode::Mono) == 0xFFAA00FF && pal.modeARGB (Mode::Poly) == pal.note,
+               "a mode with a colour uses it; one without uses the note colour");
+
+        Rig r;
+        r.ctx.palette = pal;
+        r.proj.acts[0].mode = Mode::Mono;
+        r.s.sync (r.proj, r.ctx);
+        Note n; n.pitch = r.s.stepRowPitch (r.proj.acts[0], 0, 0); n.velocity = 1.0f;
+        r.proj.acts[0].steps[1].notes.push_back (n);
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 1)] == rgbFromARGB (0xFFAA00FF), "a Mono note lights in the Mono colour");
+
+        auto& a = r.proj.acts[1];
+        a.mode = Mode::Drum;
+        addDrumLanes (a);   // lanes with no stored colour: slot = lane index
+        CHECK (pal.laneARGB (a, 1) == 0xFF3C8CFF, "the Snare slot's colour");
+        CHECK (pal.laneARGB (a, 0) == 0xFFFF8000, "a drum sound without one takes the Drum colour");
+        a.drum.lanes[0].colourARGB = palette::drumFallbackARGB (1);   // carries the Snare factory colour
+        CHECK (pal.laneARGB (a, 0) == 0xFF3C8CFF, "the slot rides on the lane's factory colour, not its row");
+        a.drum.lanes[2].colourARGB = 0xFF123456;
+        CHECK (pal.laneARGB (a, 2) == 0xFF123456, "a colour picked in the lane menu is kept");
+        PadPalette noDrum = pal; noDrum.modes[(size_t) Mode::Drum] = 0;
+        CHECK (noDrum.laneARGB (a, 3) == noDrum.note, "no slot and no Drum colour: the note colour");
+        PadPalette classic;
+        CHECK (classic.laneARGB (a, 1) == palette::drumFallbackARGB (1) && classic.modeARGB (Mode::Mono) == palette::kMono,
+               "Classic ignores the slots");
+    }
+
     // --- Screen state on the pads ----------------------------------------------
     {
         // Polymeter: a 3-step kick under a 16-step Act, a hat at double rate.

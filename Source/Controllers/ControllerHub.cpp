@@ -724,8 +724,25 @@ void ControllerHub::refreshPadPalette()
     ui::loadSavedThemeOnce();
     const auto& t = ui::theme();
     if (! registry().padsMatchTheme || ! t.oneBit) { padPalette = {}; return; }   // Classic: mode colours
-    padPalette = launchpad::padPaletteFromRoles (t.gridBg.getARGB(), t.noteMono.getARGB(),
+    padPalette = launchpad::padPaletteFromRoles (t.gridBg.getARGB(), t.text.getARGB(),
                                                  t.playheadFill.getARGB(), t.actCurrent.getARGB());
+    // The Custom palette's mode and drum-sound colours. A token that is just
+    // the theme's ink (every preset) leaves the slot to the note colour,
+    // which is the lighter of ink / paper; one too dark to light does too.
+    const auto ink = t.text.getARGB();
+    auto own = [ink] (juce::uint32 v) -> juce::uint32
+    {
+        const int mx = juce::jmax ((int) ((v >> 16) & 0xFF), (int) ((v >> 8) & 0xFF), (int) (v & 0xFF));
+        return (v != ink && mx >= 0x40) ? v : 0u;
+    };
+    using gridtheory::Mode;
+    padPalette.modes[(size_t) Mode::Mono]  = own (t.noteMono.getARGB());
+    padPalette.modes[(size_t) Mode::Poly]  = own (t.notePoly.getARGB());
+    padPalette.modes[(size_t) Mode::Drum]  = own (t.noteDrum.getARGB());
+    padPalette.modes[(size_t) Mode::Arp]   = own (t.noteArp.getARGB());
+    padPalette.modes[(size_t) Mode::Chord] = own (t.noteChord.getARGB());
+    for (size_t i = 0; i < padPalette.lanes.size(); ++i)
+        padPalette.lanes[i] = own (t.lanes[i]);
 }
 
 launchpad::Context ControllerHub::buildContext()
