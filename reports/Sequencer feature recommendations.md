@@ -19,7 +19,7 @@ Sources are at the end. Where I couldn't confirm how a machine works, I say so.
 | **Built in v0.23.0** | 20 to 31. 28 has five fixed shapes, not free drawing |
 | **Built in v0.24.0** | 13, 14, 15. All in the MIDI button's menu, plus dropping a .mid on the grid |
 | **Built in v0.25.0** | 33, 34, 35, 36, 38, 39, 40. All in one panel (Move > Develop), except 35 (hold L) and one-lane turns (the lane menu) |
-| **Yes: new material** | 41 to 47, 49 |
+| **Built in v0.26.0** | 41, 42, 43, 44, 45, 46, 47, 49. The Muse, Shapes, Counters and the Style map are choices in the Make panel; tapping, playing new pitches and Continue this are in its Tools menu; Bounce is an ornament in the step menu; P pins a note |
 | **Yes: harmony** | 50 to 57 |
 | **Yes: arranging and performing** | 58 to 66; 67 later |
 | **Yes, but designed for several Acts at once, needs a rethink** | 18, 19, 48 |

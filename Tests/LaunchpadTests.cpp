@@ -755,6 +755,37 @@ int main()
         r.tap (padId (3, 3));
         c = r.first (Command::Type::SetGen);
         CHECK (c != nullptr && c->arg == (int) GenField::ChordColour && c->value == 3, "chords: colour pads");
+
+        // The newer engines: a pad for MUSE and SHAPES, three among the drum styles.
+        r.tap (padId (7, 3));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Role && c->value == kRoleMuse, "pitched: MUSE pad");
+        a.gen.melRole = kRoleMuse;
+        r.tap (padId (7, 3));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->value == kRoleShapes, "again: SHAPES");
+        r.tap (padId (6, 7));
+        CHECK (! r.has (Command::Type::SetGen), "MUSE: rows it has no use for do nothing");
+        a.gen.melRole = kRoleShapes;
+        r.tap (padId (5, 3));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::ListItem && c->value == 32 + 4, "SHAPES: a row per shape");
+        r.tap (padId (7, 0));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Role && c->value == kRoleMelody, "and back to MELODY");
+        a.mode = Mode::Drum;
+        r.tap (padId (6, 7));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Engine && c->value == kEngineCounters, "Drum: COUNTERS pad");
+        a.gen.drumEngine = kEngineCounters;
+        r.tap (padId (4, 2));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::ListItem && c->value == 32 + 3, "COUNTERS: a row per drum");
+        a.gen.drumEngine = kEngineMap;
+        r.tap (padId (1, 7));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::ListItem && c->value / 32 == kMapPerc && c->f == 1.0f, "MAP: a fader per drum");
+        a.gen.drumEngine = 0; a.gen.melRole = kRoleMelody; a.mode = Mode::Poly;
         r.s.setView (View::Acts);
         r.tap (padId (1, 6));
         c = r.first (Command::Type::ToggleCanon);

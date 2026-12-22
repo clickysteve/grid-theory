@@ -2,6 +2,7 @@
 
 #include "Generators.h"
 #include "Breakery.h"
+#include "NewMaterial.h"
 #include "ActVoices.h"
 #include <cstring>
 #include "ChordTrack.h"
@@ -787,13 +788,27 @@ void generateAct (Act& act, const GenSettings& settings, const ChordMap* chords)
 {
     if (act.mode == Mode::Drum)
     {
-        if (settings.drumEngine == 1) generateBreakery (act, settings);
-        else                          generateDrums (act, settings);
+        switch (settings.drumEngine)
+        {
+            case kEngineBreakery: generateBreakery (act, settings); break;
+            case kEngineMap:      generateStyleMap (act, settings); break;
+            case kEngineShapes:   generateShapes   (act, settings); break;
+            case kEngineCounters: generateCounters (act, settings); break;
+            default:              generateDrums    (act, settings); break;
+        }
         return;
     }
     if (act.mode == Mode::Poly && settings.melRole == kRoleChords) { generateChords (act, settings); return; }
 
+    if (settings.melRole == kRoleShapes) { generateShapes (act, settings); return; }
+
     GenSettings g = settings;
+    if (g.melRole == kRoleMuse)
+    {
+        if (g.lockRhythm) g.museRest = false;     // a pitch for every step, as below
+        generateMuse (act, g);
+        return;
+    }
     // The old rhythm will be laid over this: give it a pitch for every step.
     if (g.lockRhythm) g.melDensity = 1.0f;
     if (act.mode == Mode::Mono && g.melRole == kRoleAcid) generateAcid (act, g, chords);
@@ -825,7 +840,7 @@ juce::uint64 stepsSignature (const std::array<GridStep, 64>& steps)
             mix ((juce::uint64) (juce::int64) n.pitch);
             mixF (n.velocity); mixF (n.gate); mixF (n.probability);
             mix ((juce::uint64) (juce::int64) n.lengthSteps);
-            mix ((juce::uint64) (n.slide ? 1 : 0));
+            mix ((juce::uint64) ((n.slide ? 1 : 0) | (n.pinned ? 2 : 0)));
             mix ((juce::uint64) (juce::int64) n.chordVoicingOverride);
             mix ((juce::uint64) (juce::int64) n.chordOctaveOverride);
         }
@@ -930,6 +945,8 @@ void applyGenLocks (Act& act, const std::array<GridStep, 64>& before,
     }
     else if (pitchLocks && g.lockRhythm && g.lockPitch)
         act.steps = before;
+
+    keepPinned (act, before, g, pitchLocks);
 
     for (int s = 0; s < 64; ++s)
         if (! range.contains (s)) act.steps[(size_t) s] = before[(size_t) s];
@@ -1257,6 +1274,78 @@ int numDrumStyles() { return kNumStyles; }
 const char* drumStyleName (int index)
 {
     return kStyles[juce::jlimit (0, kNumStyles - 1, index)].name;
+}
+
+bool styleClaps (int style) { return kStyles[juce::jlimit (0, kNumStyles - 1, style)].clapBackbeat; }
+
+float styleLevel (int style, MapDrum drum, int step)
+{
+    const auto& st = kStyles[juce::jlimit (0, kNumStyles - 1, style)];
+    const int s = ((step % 16) + 16) % 16;
+    auto backbeat = [&st] (int x) { return st.halfTime ? x == 8 : (x == 4 || x == 12); };
+    switch (drum)
+    {
+        case kMapKick:
+            if (s == 0 || (st.fourFloor && s % 4 == 0)) return 1.0f;
+            if (backbeat (s)) return 0.0f;
+            return s == st.fixedKick ? 0.9f : 0.8f * st.kickW[(size_t) s];
+        case kMapSnare:
+        {
+            if (backbeat (s)) return 1.0f;
+            // Ghosts, where placeGhosts likes them.
+            float near = s % 2 == 1 ? 0.2f : 0.05f;
+            for (int b : { 4, 8, 12 })
+                if (backbeat (b))
+                    near = juce::jmax (near, s == b - 1 ? 0.6f : s == b + 3 ? 0.5f : s == b + 1 ? 0.4f : s == b - 3 ? 0.35f : 0.0f);
+            return near * juce::jlimit (0.2f, 1.0f, st.ghostScale);
+        }
+        case kMapHats:
+            switch (st.hatMode)
+            {
+                case Hat8:       return s % 4 == 0 ? 0.95f : s % 2 == 0 ? 0.8f : 0.3f;
+                case Hat16:      return s % 4 == 0 ? 0.95f : s % 2 == 0 ? 0.85f : 0.55f;
+                case HatOffbeat: return s % 4 == 2 ? 0.95f : s % 2 == 1 ? 0.45f : 0.3f;
+                case HatShuffle: return s % 4 == 0 ? 0.9f : s % 4 == 2 ? 0.7f : s % 4 == 3 ? 0.6f : 0.15f;
+                default:         return 0.0f;
+            }
+        case kMapOpen:
+            if (st.hatMode == HatOffbeat && s % 4 == 2) return 0.5f + 0.5f * st.openHatP;
+            return s == 14 ? 0.35f + st.openHatP : s == 6 ? 0.2f + st.openHatP : s == 10 ? 0.6f * st.openHatP : 0.0f;
+        case kMapPerc:
+        {
+            static const float where[16] { 0, .3f, .5f, .9f, 0, .4f, .8f, .6f, .1f, .5f, .9f, .7f, 0, .4f, .7f, .8f };
+            return where[s] * (0.4f + 1.4f * st.percP);
+        }
+        case kNumMapDrums: break;
+    }
+    return 0.0f;
+}
+
+KitLanes kitLanesOf (const Act& act)
+{
+    KitLanes k;
+    for (int i = 0; i < (int) act.drum.lanes.size(); ++i)
+    {
+        const auto& lane = act.drum.lanes[(size_t) i];
+        Role role = roleForNote (lane.midiNote);
+        if (lane.midiNote == 48 && ! lane.name.containsIgnoreCase ("tom")) role = Role::Perc;   // see generateDrums
+        auto first = [i] (int& x) { if (x < 0) x = i; };
+        switch (role)
+        {
+            case Role::Kick:      first (k.kick);  break;
+            case Role::Snare:     first (k.snare); break;
+            case Role::Clap:      first (k.clap);  break;
+            case Role::ClosedHat: first (k.hat);   break;
+            case Role::OpenHat:   first (k.open);  break;
+            case Role::Ride:      first (k.ride);  break;
+            case Role::Tom:       k.toms.push_back (i); break;
+            case Role::Rim: case Role::Perc: first (k.perc); break;
+            case Role::Crash: case Role::None: break;
+        }
+    }
+    std::sort (k.toms.begin(), k.toms.end(), [&act] (int a, int b)
+               { return act.drum.lanes[(size_t) a].midiNote > act.drum.lanes[(size_t) b].midiNote; });
+    return k;
 }
 
 void generateDrums (Act& act, const GenSettings& g)

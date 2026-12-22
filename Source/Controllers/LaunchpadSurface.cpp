@@ -2,6 +2,7 @@
 
 #include "LaunchpadSurface.h"
 #include "../ScaleUtil.h"
+#include "../NewMaterial.h"
 #include "../SeqHelpers.h"
 #include "../Palette.h"
 #include "../Generators.h"
@@ -920,6 +921,10 @@ namespace
 {
     constexpr std::array<float, 3> kAcidWidths  { 0.1f, 0.45f, 1.0f };
     constexpr std::array<int, 3>   kChordCounts { 2, 4, 8 };
+    constexpr std::array<int, 8>   kCounterPads { 0, 2, 3, 4, 5, 6, 7, 8 };   // steps between hits
+    constexpr std::array<int, 8>   kShapePads   { 0, 2, 3, 4, 5, 6, 7, 8 };   // corners
+    // The drum engines on the last three style pads.
+    constexpr std::array<int, 3>   kEnginePads  { kEngineMap, kEngineShapes, kEngineCounters };
 
     // The role the generator will really use in this mode.
     int pitchedRole (const Act& a)
@@ -956,6 +961,15 @@ void Surface::handleGen (const Project& proj, const Context& ctx, int id, bool i
     }
     if (! canGenerate (a.mode)) return;
 
+    if (a.mode == Mode::Drum && a.gen.drumEngine >= kEngineMap && row <= 5)
+    {
+        // One row per shape, drum counter or fill.
+        const int item = 5 - row, e = a.gen.drumEngine;
+        if (item < 0 || row == 0 || (e == kEngineShapes && item >= kNumGenShapes)) return;
+        const int v = e == kEngineShapes ? kShapePads[(size_t) col] : e == kEngineCounters ? kCounterPads[(size_t) col] : 0;
+        set (GenField::ListItem, item * 32 + v, fv);
+        return;
+    }
     if (a.mode == Mode::Drum)
     {
         switch (row)
@@ -964,6 +978,7 @@ void Surface::handleGen (const Project& proj, const Context& ctx, int id, bool i
             {
                 const int idx = (7 - row) * 8 + col;
                 if (idx < numDrumStyles()) set (GenField::Style, idx, 0.0f);
+                else if (idx >= 13) set (GenField::Engine, kEnginePads[(size_t) (idx - 13)], 0.0f);
                 break;
             }
             case 5: set (GenField::Density, 0, fv); break;
@@ -978,6 +993,14 @@ void Surface::handleGen (const Project& proj, const Context& ctx, int id, bool i
 
     const int role = pitchedRole (a);
     const bool acid = role == kRoleAcid, chords = role == kRoleChords;
+    if (row == 7 && col == 3) { set (GenField::Role, role == kRoleMuse ? kRoleShapes : kRoleMuse, 0.0f); return; }
+    if (role >= kRoleMuse && row >= 2 && ! (row == 7 && col < 3))
+    {
+        // Muse: DICE sets its sliders, the pads its octave. Shapes: corners.
+        if (role == kRoleMuse && row == 2 && col < 7) set (GenField::Octave, col + 1, 0.0f);
+        if (role == kRoleShapes && row >= 3 && row <= 6) set (GenField::ListItem, (6 - row) * 32 + kShapePads[(size_t) col], 0.0f);
+        return;
+    }
     switch (row)
     {
         case 7:
@@ -1005,7 +1028,7 @@ void Surface::handleGen (const Project& proj, const Context& ctx, int id, bool i
         case 1:
             if (col == 0) set (GenField::Keep, a.gen.lockRhythm ? 0 : 1, 0.0f);
             if (col == 1) set (GenField::Keep, a.gen.lockPitch  ? 0 : 2, 0.0f);
-            if (col >= 3 && ! acid && ! chords) set (GenField::Phrase, 0, (float) (col - 3) / 4.0f);
+            if (col >= 3 && ! acid && ! chords && role < kRoleMuse) set (GenField::Phrase, 0, (float) (col - 3) / 4.0f);
             break;
         default: break;
     }
@@ -1560,7 +1583,22 @@ void Surface::renderGen (const Project& proj, const Context& ctx, Frame& f) cons
         for (int i = 0; i < 16; ++i)
         {
             const int r = 7 - i / 8, c = i % 8;
-            f[(size_t) padId (r, c)] = i >= numDrumStyles() ? kOff : i == g.drumStyle ? mix (kColGen, kWhite, 0.25f) : dim (kColGen, 0.15f);
+            const bool on = i < 13 ? g.drumEngine == kEngineBeat && i == g.drumStyle : g.drumEngine == kEnginePads[(size_t) (i - 13)];
+            const Rgb  col = i < 13 ? kColGen : Rgb { 0, 90, 110 };
+            f[(size_t) padId (r, c)] = i >= numDrumStyles() && i < 13 ? kOff : on ? mix (col, kWhite, 0.25f) : dim (col, 0.15f);
+        }
+        if (g.drumEngine >= kEngineMap)
+        {
+            static const Rgb cols[5] { { 127, 90, 0 }, { 110, 0, 90 }, { 0, 90, 110 }, { 110, 110, 0 }, { 0, 120, 30 } };
+            for (int item = 0; item < (g.drumEngine == kEngineShapes ? kNumGenShapes : 5); ++item)
+            {
+                if (g.drumEngine == kEngineMap) { fader (f, 5 - item, g.mapFill[(size_t) item], cols[item]); continue; }
+                const bool sh = g.drumEngine == kEngineShapes;
+                const int  v  = sh ? (int) g.shapes[(size_t) item].sides : (int) g.counters[(size_t) item].count;
+                for (int c = 0; c < 8; ++c)
+                    f[(size_t) padId (5 - item, c)] = (sh ? kShapePads : kCounterPads)[(size_t) c] == v ? cols[item] : dim (cols[item], 0.1f);
+            }
+            return;
         }
         fader (f, 5, g.drumDensity, Rgb { 127, 90, 0 });
         fader (f, 4, g.drumSync,    Rgb { 110, 0, 90 });
@@ -1575,9 +1613,24 @@ void Surface::renderGen (const Project& proj, const Context& ctx, Frame& f) cons
     const Rgb cGold { 127, 90, 0 }, cMag { 110, 0, 90 }, cTeal { 0, 90, 110 }, cYel { 110, 110, 0 };
     const Rgb roleCol[3] { rgbFromARGB (palette::kMono), Rgb { 0, 40, 127 },
                            a.mode == Mode::Poly ? rgbFromARGB (palette::kPoly) : Rgb { 90, 127, 0 } };
-    const int rolePad = role == kRoleBass ? 1 : role == kRoleMelody ? 0 : 2;
+    const int rolePad = role == kRoleBass ? 1 : role == kRoleMelody ? 0 : role >= kRoleMuse ? 3 : 2;
     for (int c = 0; c < 3; ++c)
         f[(size_t) padId (7, c)] = rolePad == c ? roleCol[c] : dim (roleCol[c], 0.12f);
+    const Rgb other { 0, 90, 110 };        // MUSE, pressed again SHAPES
+    f[(size_t) padId (7, 3)] = role == kRoleShapes ? mix (other, kWhite, 0.4f) : role == kRoleMuse ? other : dim (other, 0.12f);
+    if (role >= kRoleMuse)
+    {
+        if (role == kRoleMuse)
+            for (int c = 0; c < 7; ++c) f[(size_t) padId (2, c)] = c + 1 == g.melOctave ? kColLength : dim (kColLength, 0.12f);
+        else
+            for (int item = 0; item < kNumGenShapes; ++item)
+                for (int c = 0; c < 8; ++c)
+                    f[(size_t) padId (6 - item, c)] = kShapePads[(size_t) c] == (int) g.shapes[(size_t) item].sides ? kColGen : dim (kColGen, 0.1f);
+        const Rgb keepCol { 127, 40, 20 };
+        f[(size_t) padId (1, 0)] = g.lockRhythm ? keepCol : dim (keepCol, 0.12f);
+        f[(size_t) padId (1, 1)] = g.lockPitch  ? keepCol : dim (keepCol, 0.12f);
+        return;
+    }
     if (! chords)
         f[(size_t) padId (7, 4)] = g.melFollowAct >= 0 ? Rgb { 0, 120, 60 } : Rgb { 0, 12, 6 };
     for (int c = 5; c < 8; ++c)

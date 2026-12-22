@@ -118,6 +118,7 @@ public:
     // Deletes the selected steps, else the selected note, else the selected
     // step's contents. False when nothing was selected.
     bool  deleteSelected();
+    void  togglePin();      // the selected note, or every note in the selected steps
     bool  hasSelection() const { return selBegin >= 0 && selEnd >= selBegin; }
     std::function<void()> onFocusChanged;
 
@@ -145,7 +146,7 @@ public:
     // One line over the grid: while a file hovers, or for a few seconds to
     // answer something the user just did. Never on its own accord.
     void setDropHint (const juce::String& text);
-    void flash (const juce::String& text);
+    void flash (const juce::String& text, bool stay = false);   // stay = until the next one
     juce::String getMessage() const { return dropHint.isNotEmpty() ? dropHint : message; }
 
     int columnWidthForTest() const { return columnWidth(); }

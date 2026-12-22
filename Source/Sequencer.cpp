@@ -1899,8 +1899,14 @@ void Sequencer::startNote (const PendingEvent& e, int sampleOffset, juce::MidiBu
             if (e.fireId < it->fireId && it->since >= 0 && e.sampleTimestamp - it->since <= 2) return;
             if (it->slide)
             {
+                // An echo of this step or an earlier one, while the note is
+                // still held: nothing to hear, and it must not take the place
+                // of the note it slides to.
+                if (e.fireId <= it->fireId && ! e.slide) return;
                 it->sampleTimestamp = e.sampleTimestamp + e.length;
                 it->slide = e.slide;
+                it->since = e.sampleTimestamp;      // from here on it is the new step's note
+                it->fireId = e.fireId;
                 return;
             }
             midi.addEvent (juce::MidiMessage::noteOff (e.channel, e.note), sampleOffset);

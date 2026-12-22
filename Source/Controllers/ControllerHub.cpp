@@ -1,6 +1,7 @@
 // ControllerHub.cpp
 
 #include "../StepValues.h"
+#include "../NewMaterial.h"
 #include "ControllerHub.h"
 #include "../PluginProcessor.h"
 #include "../ChordTrack.h"
@@ -1323,7 +1324,7 @@ void ControllerHub::apply (const Command& c)
             {
                 case launchpad::GenField::Role:    
                 {
-                    const int role = juce::jlimit (0, 3, c.value);
+                    const int role = juce::jlimit (0, 5, c.value);
                     if (role == (a0.mode == Mode::Poly ? (int) kRoleAcid : (int) kRoleChords)) return;
                     if (role == kRoleAcid && g.melRole != kRoleAcid) applyAcidDefaults (g);
                     g.melRole = role;
@@ -1352,6 +1353,16 @@ void ControllerHub::apply (const Command& c)
                 case launchpad::GenField::ChordStyle:  g.chordStyle  = juce::jlimit (0, numChordStyles() - 1, c.value); break;
                 case launchpad::GenField::ChordColour: g.chordColour = juce::jlimit (0, 3, c.value); break;
                 case launchpad::GenField::ChordCount:  g.chordCount  = juce::jlimit (1, 8, c.value); break;
+                case launchpad::GenField::Engine:  g.drumEngine = juce::jlimit (0, 4, c.value); break;
+                case launchpad::GenField::ListItem:
+                {
+                    const auto i = (size_t) juce::jmax (0, c.value / 32);
+                    const int  v = c.value % 32;
+                    if (! drum || g.drumEngine == kEngineShapes) { if (i < g.shapes.size())   g.shapes[i].sides   = (juce::int8) juce::jmin (v, kMaxShapeSides); }
+                    else if (g.drumEngine == kEngineCounters)    { if (i < g.counters.size()) g.counters[i].count = (juce::int8) juce::jmin (v, kMaxCounter); }
+                    else if (i < g.mapFill.size())               g.mapFill[i] = f;
+                    break;
+                }
                 case launchpad::GenField::Keep:
                     // A lock changes what the next roll does, not the notes.
                     edit ("lp-keep", [&] (Act& a) { a.gen.lockRhythm = c.value == 1; a.gen.lockPitch = c.value == 2; });
@@ -1370,6 +1381,7 @@ void ControllerHub::apply (const Command& c)
                 case launchpad::GenAction::Dice:
                     g.seed = (juce::uint32) rng.nextInt() | 1u;
                     g.generation = 0;
+                    rollGenSettings (g, a0);
                     regenerate (act, g, nullptr);
                     break;
                 case launchpad::GenAction::Next:
@@ -1563,13 +1575,17 @@ void ControllerHub::regenerate (int actIdx, const GenSettings& g, const char* co
     const auto lockKey = genLockKey (acts[(size_t) actIdx], g, {});
     if (coalesceTag == nullptr || genBase == nullptr || genBaseAct != actIdx || genBaseKey != lockKey
         || genBaseMode != mode || genBaseSig != stepsSignature (acts[(size_t) actIdx].steps))
+    {
         genBase = std::make_unique<std::array<GridStep, 64>> (acts[(size_t) actIdx].steps);
+        genBaseGen = acts[(size_t) actIdx].gen;
+    }
     genBaseAct  = actIdx;
     genBaseKey  = lockKey;
     genBaseMode = mode;
 
     transformSteps (actIdx, [this, &g, chords] (Act& a)
     {
+        if (generatorNeedsBase (a, g)) { a.steps = *genBase; a.gen = genBaseGen; }
         generateAct (a, g, chords.get());
         applyGenLocks (a, *genBase, g);
         genBaseSig = stepsSignature (a.steps);

@@ -140,6 +140,7 @@ private:
     void regenerate (int act, const gridtheory::GenSettings& g, const char* coalesceTag);
     // The pattern the generator locks protect during a fader sweep.
     std::unique_ptr<std::array<gridtheory::GridStep, 64>> genBase;
+    gridtheory::GenSettings genBaseGen;
     int              genBaseAct  = -1;
     gridtheory::Mode genBaseMode = gridtheory::Mode::Poly;
     juce::uint64     genBaseKey  = 0, genBaseSig = 0;

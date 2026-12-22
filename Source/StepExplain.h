@@ -231,8 +231,9 @@ inline juce::String describeStep (const Act& act, int step, int noteIdx, bool fo
         {
             static const char* names[] = { "", "A soft hit comes just before it.", "Two soft hits come just before it.",
                                            "Three notes climb into it.", "Trills with the note above.",
-                                           "Turns around the notes above and below.", "Echoes three times, fading." };
-            out.add (names[(int) fx.orn]);
+                                           "Turns around the notes above and below.", "Echoes three times, fading.", "" };
+            out.add (fx.orn == Ornament::Bounce ? "Bounces like a dropped ball for " + juce::String (bounceSteps (fx.ornSize)) + " steps."
+                                                : juce::String (names[(int) fx.orn]));
         }
         if (act.mode == Mode::Poly && st.notes.size() > 1 && pl.overrideStrum && std::abs (pl.strum) >= 0.005f)
             out.add (pl.strum > 0 ? "Strummed from the bottom up." : "Strummed from the top down.");

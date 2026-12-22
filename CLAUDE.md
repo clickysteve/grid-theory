@@ -1184,6 +1184,40 @@ NOT checked in Logic, and pluginval was not run locally.
 "every 4 passes, backwards, last quarter"; hold L while it plays. Then items
 41-47 and 49.
 
+New material batch (2026-12-22, v0.26.0; items 41-47 and 49 of the report). No
+new buttons: the GEN panel's own menus, its Tools menu, the step menu, two keys.
+**`Source/NewMaterial.h`** (pure, seeded) holds all of it; `generateAct` calls it.
+Roles (Mono / Poly): `kRoleMuse` (Triadex Muse: 40 positions, 31-bit register),
+`kRoleShapes`. `GenSettings::drumEngine`: Beat, Breakery, Map, Shapes, Counters
+(`DrumEngine`). Editors with a picture open from the panel's `extraBtn`
+(`UI/GenEditors.h`: "Draw...", "Rules...", "Map...").
+**DICE** goes through `rollGenSettings`: for these engines it changes the
+settings, not only the seed. **BASE**: engines for which `generatorNeedsBase` is
+true write over the pattern from BEFORE the take, so a knob sweep must restore
+those steps AND their gen settings (editor: `variation`; hub: `genBase` /
+`genBaseGen`).
+**PINS**: `Note::pinned` (saved as `pin`; key P, step menu, Keep menu unpins all).
+`keepPinned` runs inside `applyGenLocks`, so every generator and random tool
+respects them.
+**TAP** (T, Tools > By hand): `Source/PluginEditorPlay.cpp`. It uses the record
+queue (`recordArmed`), and `drainRecording` hands over to `drainTaps` while it
+runs. T or any note is a tap, Return / a pause ends it, Escape drops it; one undo
+step. "Play new pitches" is the reverse. **CONTINUE THIS** = `continuePattern`.
+**BOUNCE** = `Ornament::Bounce` in StepFx.h, so live and export share it.
+**FIX (older than this batch)**: an Echo due just as its step slides on to the same
+key could replace the note it slid to. While a slid note is held, echoes of that
+or an earlier step on its key are now silent, in playback and export. RULE:
+MidiExport renders canon voices one after another, so its `fireId`s are NOT in
+time order; compare `RenderedNote::fired` first.
+**TESTS**: `GT_SEED=n SequencerSongTests 0 6 8` runs one random seed. UISnapshot
+scenes `muse`, `shapes`, `pins`, `drumshapes`, `counters`, `map`. Do not run two
+`clicks` at once: they share a temp .mid.
+Launchpad pads for the new choices are tested in code only. NOT tried in Logic,
+and pluginval was not run locally.
+**Next:** in Logic: Shapes with a triangle and a square on kick and clap, drag a
+corner; Muse for a few minutes; T over a bassline; pin two notes and Dice. Then
+harmony (items 50-57).
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC

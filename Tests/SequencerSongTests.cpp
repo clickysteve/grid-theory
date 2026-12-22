@@ -511,7 +511,7 @@ namespace
             auto f = [&] (float lo, float hi) { return lo + (hi - lo) * r.nextFloat(); };
             if (timing && r.nextInt (6) == 0) lock (a, s, plock_id::ticks, (float) (2 + r.nextInt (3)));
             if (timing && r.nextInt (7) == 0) { const int n[] { 1, 2, 3, 4, 8 }; lock (a, s, plock_id::skip, (float) n[r.nextInt (5)]); }
-            if (r.nextInt (5) == 0) { lock (a, s, plock_id::orn, (float) (1 + r.nextInt (6))); lock (a, s, plock_id::ornSize, r.nextFloat()); }
+            if (r.nextInt (5) == 0) { lock (a, s, plock_id::orn, (float) (1 + r.nextInt (7))); lock (a, s, plock_id::ornSize, r.nextFloat()); }
             if (r.nextInt (5) == 0)
             {
                 lock (a, s, plock_id::accDeg, (float) (r.nextInt (7) - 3)); lock (a, s, plock_id::accVel, f (-0.1f, 0.1f));
@@ -541,7 +541,9 @@ int main (int argc, char** argv)
     const int part = argc > 2 ? std::atoi (argv[1]) : 0, parts = argc > 2 ? std::max (1, std::atoi (argv[2])) : 1;
     // A third number makes them that many times longer.
     const int more = argc > 3 ? std::max (1, std::atoi (argv[3])) : 1;
-    auto notMine = [&] (int seed) { return seed % parts != part; };
+    // GT_SEED=216 runs only that seed (with a third number big enough to reach it).
+    const char* only = std::getenv ("GT_SEED");
+    auto notMine = [&] (int seed) { return only != nullptr ? seed != std::atoi (only) : seed % parts != part; };
     // --- 1. Forward: cell holds for exactly length * cycles cell-arrivals ---
     {
         Harness h;
@@ -2204,6 +2206,38 @@ int main (int argc, char** argv)
         m.steps[4].pLocks[0].value = (float) (int) Ornament::Echo;
         v = playLive (*p, 2.9, 512);
         CHECK (v.size() == 4 && v[0].vel > v[1].vel && v[1].vel > v[2].vel && v[2].vel > v[3].vel, "echo");
+        // Bounce: gaps and hits shrink by a quarter each time, all within the span.
+        m.steps[4].pLocks[0].value = (float) (int) Ornament::Bounce;
+        const float sizeBefore = m.steps[4].pLocks[1].value;
+        for (const auto& [size, span] : { std::pair { 0.25f, 1.0 }, std::pair { 0.75f, 2.0 } })
+        {
+            m.steps[4].pLocks[1].value = size;
+            v = playLive (*p, 3.0 - 0.01, 64);
+            while (! v.empty() && v.back().on > 1.0 + span) v.pop_back();       // the next pass
+            bool falls = v.size() >= 5 && std::abs (v[0].on - 1.0) < 0.001;
+            for (size_t i = 2; i < v.size(); ++i)
+                falls = falls && std::abs ((v[i].on - v[i - 1].on) - 0.75 * (v[i - 1].on - v[i - 2].on)) < 0.002 && v[i].vel < v[i - 1].vel && v[i - 1].off <= v[i].on + 1e-6;
+            CHECK (falls && std::abs (v[1].on - v[0].on - 0.25 * span) < 0.001 && v.back().on < 1.0 + span, "bounce over " + std::to_string (span) + " beats: " + std::to_string (v.size()) + " hits");
+        }
+        checkExportMatches (*p, 2.0, "bounce");
+        m.steps[4].pLocks[1].value = sizeBefore;
+        // An echo due just when its note slides on to the same key, at sample
+        // positions that round either way: the slide still wins.
+        {
+            auto q = std::make_unique<Project> (*p);
+            auto& e = q->acts[0];
+            e.steps[4].pLocks[0].value = (float) (int) Ornament::Echo;
+            e.steps[4].pLocks[1].value = 0.2f;                       // one step apart
+            e.steps[4].notes[0].slide = true;
+            e.steps[5] = {}; e.steps[5].notes.push_back (e.steps[4].notes[0]);
+            e.steps[5].notes[0].slide = false;
+            for (int bs : { 64, 128, 500, 512, 1024 })
+            {
+                v = playLive (*q, 1.95, bs);      // the echoes after the slide still sound
+                CHECK (v.size() == 3 && std::abs (v[0].on - 1.0) < 0.001 && v[0].off > 1.3, "echo under a slide, buffer " + std::to_string (bs) + ": " + std::to_string (v.size()) + " notes, off " + (v.empty() ? std::string ("-") : std::to_string (v[0].off)));
+            }
+            checkExportMatches (*q, 1.95, "echo under a slide");
+        }
         // On the very first step there is no earlier: the note keeps its beat.
         m.steps[0] = m.steps[4]; m.steps[4] = {};
         m.steps[0].pLocks[0].value = (float) (int) Ornament::Flam;
@@ -2334,6 +2368,7 @@ int main (int argc, char** argv)
         randomStepFx (a, r, true);
         // Several times round, so that skips and build-ups have moved on. Grace
         // notes of the next pass begin just before the end.
+        p->polyphonyCap = 64;                  // a limit for the synth: files do not have it
         checkExportMatches (*p, juce::jmin (12.0, midiexport::polymeterCycleSteps (a) / 4.0) - 0.1, ("everything, seed " + std::to_string (seed)).c_str());
     }
 

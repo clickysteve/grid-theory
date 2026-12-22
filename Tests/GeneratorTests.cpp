@@ -3,6 +3,7 @@
 #include <juce_core/juce_core.h>
 #include "Generators.h"
 #include "Breakery.h"
+#include "NewMaterial.h"
 #include "ChordTrack.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
@@ -701,6 +702,211 @@ int main()
             for (int s = 0; s < 16; ++s) if (hitsOf (d, 36, s, s + 1) != hitsOf (was, 36, s, s + 1)) kick = false;
             CHECK (kick && ! sameNotes (d, was), "padlock: the kick stays, the rest changes (engine " + std::to_string (engine) + ")");
         }
+    }
+
+    // --- MUSE --------------------------------------------------------------
+    {
+        // The worked example in "Programming the Muse Computer": A=C1 B=B4 C=B2
+        // D=B7, theme OFF B1 B3 B6. Notes 1-10: low D G D B A E, high F, low G,
+        // high D E.
+        const std::array<juce::int8, 8> book { { 3, 12, 10, 15, 0, 9, 11, 14 } };
+        const std::vector<int> want { 1, 4, 1, 6, 5, 2, 11, 4, 9, 10 };
+        CHECK (museNotes (book, 10) == want, "muse: the booklet's ten notes");
+        CHECK (GenSettings{}.muse == book, "muse: that is what the sliders start on");
+        const auto all = museNotes (book, 80);
+        CHECK (museNotes (book, 30, 50) == std::vector<int> (all.begin() + 50, all.end()), "muse: skipping is the same as listening");
+        auto half = book; half[0] = 2;
+        const auto h = museNotes (half, 8);
+        CHECK (h[1] == h[0] + 1 && h[3] == h[2] + 1, "muse: C1/2 moves twice a beat");
+        CHECK (musePositionName (0) == "OFF" && musePositionName (9) == "B1" && musePositionName (39) == "B31", "muse: position names");
+
+        GenSettings g; g.melRole = kRoleMuse; g.melOctave = 4;
+        Act a = pitchedAct (16);
+        generateAct (a, g, nullptr);
+        CHECK (pitchAt (a, 0) == 50 && pitchAt (a, 1) == 55 && pitchAt (a, 6) == 65, "muse: through the scale, D is an octave");
+        g.generation = 1;
+        Act b = pitchedAct (16);
+        generateAct (b, g, nullptr);
+        CHECK (! sameNotes (a, b), "muse: NEXT plays on");
+
+        // DICE never gives a machine that is stuck on one note.
+        int stuck = 0;
+        for (int seed = 1; seed <= 200; ++seed)
+        {
+            GenSettings d; d.seed = (juce::uint32) seed * 7919u; d.melRole = kRoleMuse;
+            rollGenSettings (d, a);
+            for (auto v : d.muse) CHECK (v >= 0 && v < kNumMusePositions, "muse: dice in range");
+            const auto line = museNotes (d.muse, 64);
+            if (std::set<int> (line.begin(), line.end()).size() < 3) ++stuck;
+        }
+        CHECK (stuck <= 4, "muse: dice makes lines, " + std::to_string (stuck) + " of 200 stuck");
+    }
+
+    // --- SHAPES ------------------------------------------------------------
+    {
+        CHECK ((shapeCorners ({ 4, 2, 0 }, 16) == std::vector<double> { 2, 6, 10, 14 }), "shapes: a square turned by two");
+        CHECK (shapeCorners ({ 0, 0, 0 }, 16).empty() && shapeCorners ({ 12, 0, 0 }, 5).size() == 5, "shapes: off, and never more corners than steps");
+
+        Act d = drumAct (16);
+        for (int s = 0; s < 16; s += 2) { Note n; n.pitch = 38; d.steps[(size_t) s].notes = { n }; }
+        GenSettings g; g.drumEngine = kEngineShapes;
+        g.shapes = { { { 4, 0, 0 }, { 3, 1, 2 }, {}, {} } };
+        generateAct (d, g, nullptr);
+        CHECK (hitsOf (d, 36) == 4 && hitsOf (d, 42) == 3 && hitsOf (d, 38) == 8, "shapes: each plays its drum, the others stay");
+        CHECK (std::abs (d.steps[1].timingNudge) < 1e-6f && hitsOf (d, 42, 1, 2) == 1, "shapes: the first corner is on its step");
+        CHECK (hitsOf (d, 42, 6, 7) == 1 && hitsOf (d, 42, 12, 13) == 1 && d.steps[6].timingNudge == 0.0f, "shapes: a shared step keeps its timing");
+        d.gen = g; g.shapes[0].turn = 1;
+        generateAct (d, g, nullptr);
+        CHECK (hitsOf (d, 36, 0, 1) == 0 && hitsOf (d, 36, 1, 2) == 1 && hitsOf (d, 36) == 4, "shapes: turning moves the hits");
+
+        // Pitched: a triangle over 16 steps lands exactly, and the tune stays.
+        Act m = pitchedAct (16);
+        for (int i = 0; i < 3; ++i) { Note n; n.pitch = 60 + i; m.steps[(size_t) i].notes = { n }; }
+        GenSettings pg; pg.melRole = kRoleShapes; pg.shapes = { { { 3, 0, 0 }, {}, {}, {} } };
+        generateAct (m, pg, nullptr);
+        CHECK (pitchAt (m, 0) == 60 && pitchAt (m, 5) == 61 && pitchAt (m, 11) == 62 && totalHits (m) == 3, "shapes: same pitches, new rhythm");
+        CHECK (std::abs (5 + m.steps[5].timingNudge - 16.0 / 3) < 1e-4 && std::abs (11 + m.steps[11].timingNudge - 32.0 / 3) < 1e-4, "shapes: corners off the grid are nudged there");
+    }
+
+    // --- COUNTERS ----------------------------------------------------------
+    {
+        Act d = drumAct (16);
+        GenSettings g; g.drumEngine = kEngineCounters; g.counters = {};
+        g.counters[0] = { 4, 0, 0 };
+        g.counters[2] = { 3, 0, 0 };
+        generateAct (d, g, nullptr);
+        auto steps = [&d] (int pitch) { std::vector<int> r; for (int s = 0; s < 16; ++s) if (hitsOf (d, pitch, s, s + 1)) r.push_back (s); return r; };
+        CHECK ((steps (36) == std::vector<int> { 0, 4, 8, 12 }) && (steps (42) == std::vector<int> { 0, 3, 6, 9, 12, 15 }), "counters: plain counting");
+        d.gen = g; g.generation = 1;
+        generateAct (d, g, nullptr);
+        CHECK ((steps (42) == std::vector<int> { 2, 5, 8, 11, 14 }) && steps (36).size() == 4, "counters: NEXT counts on");
+        d.gen = g; g.generation = 0; g.counters[0].rule = (int) CounterRule::Restart; g.counters[0].target = 2;
+        generateAct (d, g, nullptr);
+        CHECK ((steps (42) == std::vector<int> { 0, 3, 7, 11, 15 }), "counters: the kick restarts the hat");
+        d.gen = g; g.counters[2] = { 1, (int) CounterRule::Longer, 2 }; g.counters[0].rule = 0;
+        generateAct (d, g, nullptr);
+        CHECK ((steps (42) == std::vector<int> { 0, 2, 5, 9, 14 }), "counters: adding one to itself slows it down");
+    }
+
+    // --- MAP ---------------------------------------------------------------
+    {
+        CHECK (numDrumStyles() == 11, "map: a place for every style (stylePosition)");
+        GenSettings g; g.drumEngine = kEngineMap; g.mapVary = 0.0f; g.mapFill = { { 0.35f, 0.3f, 0.6f, 0.0f, 0.0f } };
+        std::tie (g.mapX, g.mapY) = stylePosition (0);
+        Act house = drumAct (16);
+        generateAct (house, g, nullptr);
+        CHECK (hitsOf (house, 36) >= 4 && hitsOf (house, 36, 0, 1) && hitsOf (house, 36, 4, 5) && hitsOf (house, 36, 8, 9) && hitsOf (house, 36, 12, 13), "map: on House the kick is on every beat");
+        std::tie (g.mapX, g.mapY) = stylePosition (8);
+        Act jungle = drumAct (16);
+        generateAct (jungle, g, nullptr);
+        CHECK (! sameNotes (house, jungle) && ! hitsOf (jungle, 36, 4, 5) && hitsOf (jungle, 38, 4, 5), "map: on Jungle it is not");
+        int before = 0; bool grows = true;
+        for (float f : { 0.0f, 0.2f, 0.4f, 0.6f, 0.8f, 1.0f })
+        {
+            g.mapFill[kMapKick] = f;
+            Act d = drumAct (16); generateAct (d, g, nullptr);
+            const int n = hitsOf (d, 36); grows = grows && n >= before && (f > 0.0f || n == 0); before = n;
+        }
+        CHECK (grows && before >= 8, "map: more fill, more hits");
+        g.mapVary = 1.0f; g.seed = 9;
+        Act v = drumAct (64); generateAct (v, g, nullptr);
+        bool bars = false;
+        for (int s = 0; s < 16; ++s) if (v.steps[(size_t) s].notes.size() != v.steps[(size_t) (s + 16)].notes.size()) bars = true;
+        CHECK (bars, "map: Vary makes the bars differ");
+        Act bare; bare.mode = Mode::Drum; bare.drum.lanes.clear(); generateAct (bare, g, nullptr);
+        CHECK (totalHits (bare) == 0, "map: a kit without lanes is left alone");
+    }
+
+    // --- DICE on every engine, every length ---------------------------------
+    for (int engine : { (int) kEngineMap, (int) kEngineShapes, (int) kEngineCounters })
+        for (int len : { 1, 7, 16, 33, 64 })
+            for (int seed = 1; seed <= 20; ++seed)
+            {
+                Act d = drumAct (len); GenSettings g; g.drumEngine = engine; g.seed = (juce::uint32) seed * 104729u;
+                rollGenSettings (g, d); generateAct (d, g, nullptr);
+                CHECK (totalHits (d) > 0, "dice: engine " + std::to_string (engine) + " length " + std::to_string (len) + " writes something");
+                for (int s = len; s < 64; ++s) CHECK (d.steps[(size_t) s].notes.empty(), "dice: nothing past the end");
+                Act e = drumAct (len); generateAct (e, g, nullptr);
+                CHECK (sameNotes (d, e), "dice: the same settings give the same pattern");
+            }
+
+    // --- CONTINUE ----------------------------------------------------------
+    {
+        GenSettings g; g.seed = 21;
+        int fresh = 0, home = 0;
+        for (int seed = 1; seed <= 40; ++seed)
+        {
+            Act a = pitchedAct (16, Scale::NaturalMinor, 9);
+            generateAct (a, g, nullptr);
+            a.ccLanes[0].cc = 74; a.ccLanes[0].values[3] = 50;
+            const Act was = a;
+            CHECK (continuePattern (a, 4, (juce::uint32) seed) && a.length == 64, "continue: four times as long");
+            bool first = true, scale = true;
+            for (int s = 0; s < 16; ++s) first = first && pitchAt (a, s) == pitchAt (was, s);
+            for (int s = 0; s < 64; ++s) if (pitchAt (a, s) >= 0) scale = scale && inScale (pitchAt (a, s), a.scale, a.key);
+            CHECK (first && scale && a.ccLanes[0].values[35] == 50, "continue: the start is untouched, all of it in key, CC lanes come along");
+            for (int part = 1; part < 4; ++part)
+                for (int s = 0; s < 16; ++s) if (pitchAt (a, part * 16 + s) != pitchAt (was, s)) { ++fresh; break; }
+            int last = -1; for (int s = 0; s < 64; ++s) if (pitchAt (a, s) >= 0) last = pitchAt (a, s);
+            if (((last - 9) % 12 + 12) % 12 == 0) ++home;
+        }
+        CHECK (fresh == 120 && home == 40, "continue: every part differs and it ends on the key note");
+        Act d = drumAct (16); generateAct (d, g, nullptr); d.drum.lanes[2].length = 5;
+        const Act dw = d;
+        CHECK (continuePattern (d, 4, 3), "continue: drums");
+        CHECK (hitsOf (d, 42, 16) == 0 && d.drum.lanes[2].length == 5, "continue: a lane with its own loop is left to it");
+        CHECK (hitsOf (d, 38, 60) + hitsOf (d, 41, 60) + hitsOf (d, 45, 60) >= 2, "continue: a fill at the end");
+        Act e = pitchedAct (32); CHECK (! canContinue (e, 2), "continue: not from nothing");
+        generateAct (e, g, nullptr); CHECK (canContinue (e, 2) && ! canContinue (e, 4), "continue: 64 steps at most");
+    }
+
+    // --- TAP and PLAY ------------------------------------------------------
+    {
+        Act a = pitchedAct (16);
+        for (int i = 0; i < 3; ++i) { Note n; n.pitch = 60 + 2 * i; n.lengthSteps = 4; a.steps[(size_t) (i * 5)].notes = { n }; }
+        Act b = a;
+        applyTappedRhythm (b, { { 2, 0.9f, 0 }, { 4, 0.5f, 1 }, { 5, 0.7f, 9 }, { 12, 0.7f, 0 } });
+        CHECK (pitchAt (b, 2) == 60 && pitchAt (b, 4) == 62 && pitchAt (b, 5) == 64 && pitchAt (b, 12) == 60 && totalHits (b) == 4, "tap: the pitches go round over the new rhythm");
+        CHECK (b.steps[2].notes[0].lengthSteps == 2 && b.steps[5].notes[0].lengthSteps == 7 && std::abs (b.steps[4].notes[0].velocity - 0.5f) < 1e-6f, "tap: notes end where the next begins, as hard as tapped");
+        applyPlayedPitches (b, { { 72 }, { 74, 77 } });
+        CHECK (pitchAt (b, 2) == 72 && pitchAt (b, 4) == 74 && b.steps[4].notes.size() == 1 && pitchAt (b, 5) == 64, "play: one pitch per note in Mono, the rest stays");
+        a.mode = Mode::Poly; applyPlayedPitches (a, { { 72, 76, 79 } });
+        CHECK (a.steps[0].notes.size() == 3 && a.steps[0].notes[2].lengthSteps == 4, "play: a chord in Poly");
+        Act d = drumAct (16); GenSettings g; generateAct (d, g, nullptr); const int kicks = hitsOf (d, 36);
+        applyTappedRhythm (d, { { 0, 1, 0 }, { 7, 1, 0 } }, 38);
+        CHECK (hitsOf (d, 38) == 2 && hitsOf (d, 36) == kicks, "tap: one drum");
+    }
+
+    // --- PINS --------------------------------------------------------------
+    {
+        bool kept = true, near = true, single = true;
+        for (int seed = 1; seed <= 100; ++seed)
+        {
+            Act a = pitchedAct (16);
+            Note n; n.pitch = 76; n.pinned = true; n.lengthSteps = 2; a.steps[6].notes = { n }; a.steps[6].ratchetCount = 3;
+            const auto was = a.steps;
+            GenSettings g; g.seed = (juce::uint32) seed; g.melDensity = 0.9f; g.melOctave = 3;
+            generateAct (a, g, nullptr); applyGenLocks (a, was, g);
+            kept = kept && pitchAt (a, 6) == 76 && a.steps[6].notes[0].pinned && a.steps[6].ratchetCount == 3;
+            single = single && a.steps[6].notes.size() == 1 && a.steps[7].notes.empty();
+            for (int s = 0; s < 6; ++s) for (auto& x : a.steps[(size_t) s].notes) single = single && s + x.lengthSteps <= 6;
+            for (int s = 8; s < 16; ++s) if (pitchAt (a, s) >= 0) { near = near && std::abs (pitchAt (a, s) - 76) <= 4; break; }
+            for (int s = 5; s >= 0; --s) if (pitchAt (a, s) >= 0) { near = near && std::abs (pitchAt (a, s) - 76) <= 4; break; }
+        }
+        CHECK (kept, "pins: the note and its repeats stay");
+        CHECK (single, "pins: nothing under it or over it");
+        CHECK (near, "pins: the notes beside it join up");
+
+        Act d = drumAct (16); GenSettings g; generateAct (d, g, nullptr);
+        Note c; c.pitch = 49; c.pinned = true; d.steps[3].notes.push_back (c);
+        for (auto& x : d.steps[0].notes) if (x.pitch == 36) x.pinned = true;
+        const auto was = d.steps;
+        g.seed = 5; g.drumStyle = 9; generateAct (d, g, nullptr); applyGenLocks (d, was, g);
+        CHECK (hitsOf (d, 49, 3, 4) == 1 && hitsOf (d, 36, 0, 1) == 1, "pins: drums, once each");
+        Act r = pitchedAct (4); Note p; p.pitch = 60; p.pinned = true; r.steps[1].notes = { p }; p.pitch = 62; p.pinned = false; r.steps[2].notes = { p };
+        const auto rw = r.steps; std::rotate (r.steps.begin(), r.steps.begin() + 3, r.steps.begin() + 4);
+        applyGenLocks (r, rw, g, {}, false);
+        CHECK (pitchAt (r, 1) == 60 && pitchAt (r, 2) == -1 && pitchAt (r, 3) == 62, "pins: a tool that moves steps leaves it where it was");
     }
 
     if (failures == 0) { std::cout << "all generator tests passed\n"; return 0; }

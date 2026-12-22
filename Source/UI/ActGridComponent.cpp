@@ -1532,6 +1532,17 @@ void ActGridComponent::paint (juce::Graphics& g)
                 }
             }
 
+            // Pinned: a pin in the note's lower left, on its first column.
+            if (n.pinned && visFrom == juce::jmax (0, step))
+            {
+                const auto first = startRect.getIntersection (rect.withTrimmedRight (tailW)).toFloat();
+                const bool hollow = ui::theme().noteStyle == ui::NoteStyle::Block && vel < 0.5f;
+                const float d = juce::jlimit (4.0f, 7.0f, first.getHeight() * 0.4f);
+                const auto dot = juce::Rectangle<float> (d, d).withPosition (first.getX() + 3.0f, first.getBottom() - d - 3.0f);
+                g.setColour (hollow ? ui::theme().text : ui::theme().noteInk);
+                g.fillEllipse (dot);
+            }
+
             // Per-note chance (< 100%): the percentage in the note's top-left
             // when it fits, otherwise a small notch in that corner. Drawn on
             // the note's FIRST visible column only.
@@ -2477,6 +2488,10 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
                 menu.addSubMenu ("Octave (this note)", octSub);
             }
 
+            if (act.mode != Mode::Chord)
+                menu.addItem ("Pin: Dice and the random tools leave it alone   P", true, noteSnapshot.pinned,
+                    [editNote] { editNote ([] (Note& nn) { nn.pinned = ! nn.pinned; }); });
+
             menu.addSeparator();
             menu.addItem (juce::String::fromUTF8 ("Step: conditions, ornaments, build-ups, locks\xe2\x80\xa6"),
                 [safe = juce::Component::SafePointer<ActGridComponent> (this), actIdx = currentActIndex,
@@ -3136,11 +3151,42 @@ void ActGridComponent::setDropHint (const juce::String& text)
     repaint();
 }
 
-void ActGridComponent::flash (const juce::String& text)
+void ActGridComponent::togglePin()
+{
+    const auto f = getFocus();
+    int from = 0, to = 0;
+    const bool range = getSelectedSteps (from, to);
+    if (! range)
+    {
+        if (f.step < 0 || f.noteIdx < 0) { flash ("Shift-click a note first, then press P to pin it"); return; }
+        from = to = f.step;
+    }
+    auto& steps = project.acts[(size_t) currentActIndex].steps;
+    to = juce::jmin (to, (int) steps.size() - 1);
+    auto each = [&] (auto fn)
+    {
+        for (int s = juce::jmax (0, from); s <= to; ++s)
+            for (int i = 0; i < (int) steps[(size_t) s].notes.size(); ++i)
+                if (range || i == f.noteIdx) fn (steps[(size_t) s].notes[(size_t) i]);
+    };
+    bool any = false, all = true;
+    each ([&] (const Note& n) { any = true; all = all && n.pinned; });
+    if (! any) return;
+    if (onBeginEdit) onBeginEdit();         // takes the state lock itself
+    {
+        ScopedStateLock sl (stateLock);
+        each ([on = ! all] (Note& n) { n.pinned = on; });
+    }
+    repaint();
+    notifyGridChanged();
+}
+
+void ActGridComponent::flash (const juce::String& text, bool stay)
 {
     message = text;
     repaint();
     const int id = ++messageId;
+    if (stay || text.isEmpty()) return;
     juce::Component::SafePointer<ActGridComponent> safe (this);
     juce::Timer::callAfterDelay (4000, [safe, id]
     {

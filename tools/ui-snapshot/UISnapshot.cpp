@@ -6,7 +6,7 @@
 // with actual JUCE output instead of hand-drawn mockups.
 //
 //   UISnapshot <out.png> <scene> [theme] [scale]
-//     scene: poly | mono (every gate length + slides) | voices | develop | path | stepfx (long, skipped and listening steps) | drum | mod | arp | settings | midi | state (saves and reloads, no picture) | clicks (mouse and keys, no picture) | values | drumvalues | gen (GEN + Inspector docks) | pads | padsdrum
+//     scene: muse | shapes | pins | drumshapes | counters | map | poly | mono (every gate length + slides) | voices | develop | path | stepfx (long, skipped and listening steps) | drum | mod | arp | settings | midi | state (saves and reloads, no picture) | clicks (mouse and keys, no picture) | values | drumvalues | gen (GEN + Inspector docks) | pads | padsdrum
 //     theme: index into gridtheory::ui::themeName() (default 0)
 //     scale: render scale, 1 or 2 (default 2)
 
@@ -409,6 +409,107 @@ int runClicks()
         ed->showDevelopForSnapshot (false);       // closes it
     }
 
+    // --- Pins, tapping, continuing, and the engines with their own windows ---
+    {
+        auto& act = p.acts[0];
+        auto put = [&] (int s, int pitch) { Note n; n.pitch = pitch; act.steps[(size_t) s].notes = { n }; };
+        auto clean = [&] { for (auto& st : act.steps) st = {}; };
+        clean(); put (2, 60); put (5, 64);
+        while (proc->canUndo()) undo();
+        grid.setFocus (2, 0); key ('P');
+        check (notes (2)[0].pinned && ! notes (5)[0].pinned, "P pins the selected note");
+        undo();
+        check (! notes (2)[0].pinned && ! proc->canUndo(), "in one undo step");
+        drag (grid.cellCentre (2, 5), grid.cellCentre (5, 5), cmd); key ('P');
+        check (notes (2)[0].pinned && notes (5)[0].pinned, "or every note in the selected steps");
+        key ('P');
+        check (! notes (2)[0].pinned, "and again to let go");
+        key (juce::KeyPress::escapeKey);
+
+        while (proc->canUndo()) undo();
+        clean(); put (0, 60); put (4, 62); put (8, 64);
+        const double step = 240000.0 / proc->getSequencer().getLastKnownBpm() / act.seqRateDivision;
+        key ('T');
+        check (grid.getMessage().startsWith ("Tap the rhythm") && proc->getSequencer().isRecordArmed(), "T listens for taps");
+        key ('T');                                  // still held: not a tap
+        ed->timerCallback();
+        key ('T'); key ('T');                       // a held key repeats: one tap
+        ed->timerCallback();
+        juce::Thread::sleep ((int) (3 * step)); key ('T');
+        ed->timerCallback();
+        key (juce::KeyPress::returnKey);
+        check (notes (0).size() == 1 && notes (3).size() == 1 && notes (3)[0].pitch == 62 && notes (4).empty() && notes (8).empty(), "a tapped rhythm with the old pitches");
+        check (! proc->getSequencer().isRecordArmed() && grid.getMessage().isEmpty(), "and then it stops listening");
+        undo();
+        check (notes (8).size() == 1 && ! proc->canUndo(), "one undo step");
+        key ('T'); ed->timerCallback(); key ('T'); key (juce::KeyPress::escapeKey);
+        check (notes (8).size() == 1 && ! proc->canUndo() && ! proc->getSequencer().isRecordArmed(), "Escape forgets it");
+        key ('T'); ed->timerCallback(); key ('T'); key ('1'); ed->timerCallback();
+        check (! proc->getSequencer().isRecordArmed(), "changing mode ends it");
+        key ('2'); clean(); put (0, 60); put (4, 62); put (8, 64);
+        while (proc->canUndo()) proc->undo();
+        clean(); put (0, 60); put (4, 62); put (8, 64);
+
+        // New pitches, from MIDI, through the processor.
+        proc->setPlayConfigDetails (0, 2, 44100.0, 256);
+        proc->prepareToPlay (44100.0, 256);
+        juce::AudioBuffer<float> audio (2, 256);
+        auto play = [&] (std::initializer_list<int> pitches)
+        {
+            for (bool on : { true, false })
+            {
+                juce::MidiBuffer m;
+                for (int q : pitches) m.addEvent (on ? juce::MidiMessage::noteOn (1, q, 0.7f) : juce::MidiMessage::noteOff (1, q), 0);
+                proc->processBlock (audio, m);
+                m.clear(); proc->processBlock (audio, m);
+                ed->timerCallback();
+            }
+        };
+        ed->tapForTest (true);
+        check (grid.getMessage().startsWith ("Play 3 new"), "how many it wants");
+        play ({ 72 }); juce::Thread::sleep (80);
+        play ({ 74, 77 }); juce::Thread::sleep (80);
+        play ({ 79 }); juce::Thread::sleep (110);
+        ed->timerCallback();
+        check (notes (0).size() == 1 && notes (0)[0].pitch == 72 && notes (4).size() == 2 && notes (8)[0].pitch == 79 && ! proc->getSequencer().isRecordArmed(), "new pitches over the same rhythm");
+        undo();
+        check (notes (0)[0].pitch == 60, "undone");
+
+        while (proc->canUndo()) undo();
+        ed->continueForTest (4);
+        check (act.length == 64 && act.pageCount == 4 && ! notes (48).empty(), "Continue: four times as long");
+        undo();
+        check (act.length == 16 && ! proc->canUndo(), "one undo step");
+
+        // Shapes: turning one in its window moves the notes, as one take.
+        key ('3');
+        clean();
+        act.gen.drumEngine = kEngineShapes;
+        while (proc->canUndo()) proc->undo();
+        key ('3'); clean(); act.gen.drumEngine = kEngineShapes;
+        ed->showDocksForSnapshot (true, false, false);
+        auto g = act.gen;
+        ShapesEditor window (g, { "Kick", "Snare", "Hat" }, 16);
+        int changes = 0; GenSettings got;
+        window.onChange = [&] (const GenSettings& x) { ++changes; got = x; ed->genPanelForTest().onChange (x); };
+        const auto a = window.cornerForTest (0, 0).toFloat(), b = window.cornerForTest (0, 1).toFloat();
+        auto ev = [&] (juce::Point<float> at, juce::Point<float> down)
+        { return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, left, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &window, &window, juce::Time::getCurrentTime(), down, juce::Time::getCurrentTime(), 1, true); };
+        window.mouseDown (ev (a, a));
+        window.mouseDrag (ev ({ (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f }, a));
+        window.mouseUp (ev (b, a));
+        check (changes == 1 && got.shapes[0].turn == 2, "dragging a corner turns its shape");
+        ed->showDocksForSnapshot (true, false, false);       // closes it
+        clean(); act.gen = {};
+        key ('2');
+        clean();
+        while (proc->canUndo()) proc->undo();
+        proc->setActMode (0, Mode::Poly);
+        act.length = 16; clean();
+        ed->refreshForTest();
+        while (proc->canUndo()) proc->undo();
+    }
+
     // --- Making a step longer, and menu edits ---
     {
         auto length = [&] (int s) { for (const auto& l : p.acts[0].steps[(size_t) s].pLocks) if (l.paramID == plock_id::ticks) return (int) l.value; return 1; };
@@ -540,6 +641,10 @@ int main (int argc, char* argv[])
         fa.motion.rules[2] = { 8, PassAction::FifthUp, PassWhere::Eighth };
         while (fa.drum.lanes.size() < 2) fa.drum.lanes.push_back ({});
         fa.transportMode = TransportMode::RandomPages; fa.drum.lanes[1].turn = 2;
+        for (int i = 0; i < 8; ++i) fa.gen.muse[(size_t) i] = (juce::int8) (39 - i);
+        fa.gen.museRest = false; fa.gen.melRole = kRoleShapes; fa.gen.drumEngine = kEngineCounters;
+        fa.gen.shapes[3] = { 7, 5, 4 }; fa.gen.counters[11] = { 16, 4, 11 }; fa.gen.mapX = 0.25f; fa.gen.mapFill[4] = 0.75f; fa.gen.mapVary = 0.5f;
+        Note pinned; pinned.pinned = true; fa.steps[7].notes = { pinned, Note() };
         fa.passBase = 9; fa.holdLen = 3; fa.driftLive = 0.5f;            // of the moment: never saved
         juce::MemoryBlock mb;
         from->getStateInformation (mb);
@@ -549,7 +654,13 @@ int main (int argc, char* argv[])
         const bool motion = ta.motion == fa.motion && ta.transportMode == fa.transportMode && ta.drum.lanes.size() == fa.drum.lanes.size() && ta.drum.lanes[1].turn == 2
                          && ta.passBase == 0 && ta.holdLen == 0 && ta.driftLive == 0.0f && to->getProject().acts[1].motion == ActMotion();
         if (! motion) std::printf ("FAIL: how the Act develops is not saved\n");
-        const bool saved = motion && to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
+        const auto& tg = ta.gen;
+        const bool gen = tg.muse == fa.gen.muse && ! tg.museRest && tg.melRole == kRoleShapes && tg.drumEngine == kEngineCounters
+                      && tg.shapes[3].sides == 7 && tg.shapes[3].turn == 5 && tg.shapes[3].lane == 4 && tg.counters[11].count == 16 && tg.counters[11].rule == 4
+                      && tg.counters[11].target == 11 && tg.mapX == 0.25f && tg.mapFill[4] == 0.75f && tg.mapVary == 0.5f
+                      && ta.steps[7].notes.size() == 2 && ta.steps[7].notes[0].pinned && ! ta.steps[7].notes[1].pinned;
+        if (! gen) std::printf ("FAIL: the generator's settings or a pin are not saved\n");
+        const bool saved = motion && gen && to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
                         && [&] { const auto& x = fa.steps[5]; const auto& y = to->getProject().acts[2].steps[5];
                                  bool same = x.pLocks.size() == y.pLocks.size() && x.trig.type == y.trig.type && x.trig.ratioN == y.trig.ratioN && x.trig.ratioM == y.trig.ratioM;
                                  for (size_t i = 0; same && i < x.pLocks.size(); ++i)
@@ -569,6 +680,23 @@ int main (int argc, char* argv[])
         auto& a = p.acts[0];
         if (scene == "drum" || scene == "padsdrum" || scene == "drumvalues") { proc->setActMode (0, Mode::Drum); fillDrum (a); p.instanceMode = Mode::Drum; }
         else if (scene == "arp")   { fillPoly (a); a.mode = Mode::Arp; p.instanceMode = Mode::Arp; }
+        else if (scene == "drumshapes" || scene == "counters" || scene == "map")
+        {
+            proc->setActMode (0, Mode::Drum); a.length = 16; p.instanceMode = Mode::Drum;
+            a.gen.seed = 4;
+            a.gen.drumEngine = scene == "map" ? kEngineMap : scene == "counters" ? kEngineCounters : kEngineShapes;
+            rollGenSettings (a.gen, a);
+            generateAct (a, a.gen, nullptr);
+        }
+        else if (scene == "muse" || scene == "shapes" || scene == "pins")
+        {
+            proc->setActMode (0, Mode::Mono); a.length = 16; p.instanceMode = Mode::Mono;
+            a.gen.melRole = kRoleMuse; a.gen.melOctave = 5;
+            generateAct (a, a.gen, nullptr);
+            a.steps[7].notes[0].pinned = a.steps[8].notes[0].pinned = true;
+            if (scene == "shapes") { a.gen.melRole = kRoleShapes; a.gen.shapes[2] = { 5, 3, 0 }; a.gen.shapes[3] = { 2, 5, 0 }; generateAct (a, a.gen, nullptr); }
+            else if (scene == "pins") a.gen.melRole = kRoleMelody;
+        }
         else if (scene == "mono" || scene == "voices" || scene == "stepfx")
         {
             fillMono (a);
@@ -603,6 +731,13 @@ int main (int argc, char* argv[])
         if (scene == "clock")    gte->showSettingsForSnapshot (2);
         if (scene == "ctrl")     gte->showSettingsForSnapshot (4);
         if (scene == "gen")      gte->showDocksForSnapshot (true, true, false);
+        if (scene == "muse" || scene == "shapes" || scene == "pins" || scene == "drumshapes" || scene == "counters" || scene == "map")
+        {
+            ed->setSize (std::getenv ("GT_SMALL") != nullptr ? 820 : 1020, std::getenv ("GT_SMALL") != nullptr ? 560 : 700);
+            gte->showDocksForSnapshot (true, false, false);
+            if (scene != "muse" && std::getenv ("GT_CLOSED") == nullptr) gte->genPanelForTest().openExtra();
+            if (scene == "pins") gte->timerCallback();
+        }
         if (scene.startsWith ("pads")) gte->showDocksForSnapshot (false, false, true);
         if (scene.endsWith ("values"))
         {

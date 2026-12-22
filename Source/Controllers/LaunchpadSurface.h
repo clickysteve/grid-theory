@@ -104,7 +104,9 @@ enum class GenField { Role, Density, Change, Smooth, Length, Range, Octave, Foll
                       Style, Sync, Ghosts, Hats, Fills,
                       Phrase, AcidSlide, AcidAccent, AcidJump, AcidColour,
                       ChordStyle, ChordColour, ChordCount,
-                      Keep };   // 0 nothing, 1 the rhythm, 2 the pitches
+                      Keep,     // 0 nothing, 1 the rhythm, 2 the pitches
+                      Engine,   // Drum: a DrumEngine
+                      ListItem }; // corners / count / fill of item value / 32, set to value % 32 (fill: f)
 
 // GEN one-shot actions (row 0, and START in ACTS).
 enum class GenAction { Dice, Next, Thin, Thicken, OctDown, OctUp, Mutate, Humanize, RotLeft, RotRight };

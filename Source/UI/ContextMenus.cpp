@@ -580,7 +580,8 @@ juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplySte
                                Orn { Ornament::RunUp, "Run-up (three notes climbing in)", false },
                                Orn { Ornament::Trill, "Trill (with the note above)",    false },
                                Orn { Ornament::Turn,  "Turn (above, note, below, note)", false },
-                               Orn { Ornament::Echo,  "Echo (three fading repeats)",    true } })
+                               Orn { Ornament::Echo,  "Echo (three fading repeats)",    true },
+                               Orn { Ornament::Bounce, "Bounce (a dropped ball, over several steps)", true } })
             if (pitched || o.drums)
                 b.item (m, o.name, fx.orn == o.o, [k = o.o, drum, notePitch] (GridStep& s)
                 {
@@ -590,6 +591,9 @@ juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplySte
                 });
         m.addSeparator();
         m.addSectionHeader ("Size");
+        if (fx.orn == Ornament::Bounce)
+            b.choices (m, plock_id::ornSize, 0.5f, { { "2 steps", 0.0f }, { "4 steps", 0.25f }, { "6 steps", 0.5f }, { "8 steps", 0.75f }, { "16 steps", 1.0f } });
+        else
         b.choices (m, plock_id::ornSize, 0.5f, { { "Tight", 0.0f }, { "Close", 0.25f }, { "Medium", 0.5f }, { "Wide", 0.75f }, { "Widest", 1.0f } },
                    fx.orn != Ornament::None);
         if (drum && fx.orn != Ornament::None)
