@@ -385,6 +385,13 @@ void ControllerHub::applyBrightness()
     sendRaw (launchpad::brightnessSysex (lpModel, brightnessSent));
 }
 
+void ControllerHub::letGoOfPads()
+{
+    surface.letGo();
+    processor.getSequencer().setHoldFx (0, 1);
+    processor.getSequencer().setMutesWait (false, 1);
+}
+
 void ControllerHub::stopTextScroll()
 {
     if (lpOut != nullptr && launchpad::supportsTextScroll (lpModel) && scrollingUntil > 0.0)
@@ -418,6 +425,7 @@ void ControllerHub::closeLaunchpad()
             sendRaw (msg);
         lpOut.reset();
     }
+    letGoOfPads();
     lpModel = launchpad::Model::None;
     lpModelAtomic.store (launchpad::Model::None);
     lpName.clear();
@@ -663,6 +671,10 @@ void ControllerHub::timerCallback()
     ++tick;
     refreshPadPalette();
     if (lpOut != nullptr || virtualActive) updateLaunchpad();
+    // With no window open, a recording into the Song still ends with the transport.
+    auto& seq = processor.getSequencer();
+    if (seq.isBarLogOn() && ! seq.isPlaying() && seq.getBarLogCount() > 0 && processor.getActiveEditor() == nullptr)
+        processor.toggleSongRecording();
     if (owner && linnOut != nullptr)
     {
         if (linnGrid)           updateLinnGrid();
@@ -674,6 +686,7 @@ void ControllerHub::setVirtualActive (bool on)
 {
     if (virtualActive == on) return;
     virtualActive = on;
+    if (! on && lpOut == nullptr) letGoOfPads();
     if (! on)
     {
         // End anything the mouse was holding in KEYS.
@@ -751,6 +764,10 @@ launchpad::Context ControllerHub::buildContext()
     c.playStep     = (c.playing && c.playingAct == c.focusAct) ? seq.getCurrentActStep() : -1;
     c.playRaw      = c.playStep >= 0 ? seq.getCurrentActRaw() : -1;
     c.playPos      = c.playStep >= 0 ? seq.getActStepPos()    : -1.0;
+    c.queuedAct    = seq.getQueuedAct();
+    c.holdFx       = seq.getHoldFx();
+    c.scene        = paramValue (processor, "scene") / 100.0f;
+    c.songRec      = seq.isBarLogOn();
     c.recArmed     = seq.isRecordArmed();
     c.muted        = paramValue (processor, "globalMute") > 0.5f;
     c.fill         = paramValue (processor, "fill") > 0.5f;
@@ -820,6 +837,8 @@ void ControllerHub::updateLaunchpad()
         }
     }
     for (const auto& c : cmds) apply (c);
+    processor.getSequencer().setHoldFx (surface.heldFx(), 1);
+    processor.getSequencer().setMutesWait (surface.holdsMutes(), 1);
 
     // ---- Text: name what changed, on models that scroll text ----
     // A press ends a running scroll so it never sits over the pads being
@@ -1173,6 +1192,51 @@ void ControllerHub::apply (const Command& c)
 
         case T::ToggleRec:
             processor.getSequencer().setRecordArmed (! processor.getSequencer().isRecordArmed());
+            processor.bumpControllerEdit();
+            break;
+
+        case T::ToggleLaneMute:
+        {
+            auto toggle = [&] (Act& a)
+            {
+                if (c.value < 0 || c.value >= (int) a.drum.lanes.size()) return;
+                auto& l = a.drum.lanes[(size_t) c.value];
+                if (c.flag) l.muteQueued = ! l.muteQueued;
+                else        { l.muted = ! l.muted; l.muteQueued = false; }
+            };
+            if (c.flag)
+            {
+                processor.getSequencer().setMutesWait (true, 1);
+                ScopedStateLock sl (lock);
+                toggle (proj.acts[(size_t) act]);
+            }
+            else edit ("lp-mute", toggle);
+            processor.bumpControllerEdit();
+            break;
+        }
+
+        case T::SetSceneFader:
+            if (auto* p = processor.parameters.getParameter ("scene"))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->convertTo0to1 (juce::jlimit (0.0f, 1.0f, c.f) * 100.0f));
+                p->endChangeGesture();
+            }
+            break;
+
+        case T::SetLaunch:
+        {
+            {
+                ScopedStateLock sl (lock);
+                proj.launch = (Project::Launch) juce::jlimit (0, 3, c.value);
+                proj.launchCarryOn = c.flag;
+            }
+            processor.markStateDirty();
+            break;
+        }
+
+        case T::RecordSong:
+            processor.toggleSongRecording();
             processor.bumpControllerEdit();
             break;
 

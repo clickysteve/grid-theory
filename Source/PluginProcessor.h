@@ -115,6 +115,12 @@ public:
     // Returning to it is itself undoable. Message thread.
     void saveCheckpoint();
     bool returnToCheckpoint();
+    // One undoable edit of the whole Project, made on a copy outside the lock.
+    // `edit` returns false to leave everything as it is.
+    bool editProject (const std::function<bool (gridtheory::Project&)>& edit);
+    // Starts recording what is played into the Song, or stops and writes it.
+    // Returns what to tell the player.
+    juce::String toggleSongRecording();
     bool hasCheckpoint() const         { return checkpoint != nullptr; }
     juce::Time getCheckpointTime() const { return checkpointTime; }
     bool canRedo() const { return ! redoStack.empty(); }
@@ -265,7 +271,7 @@ private:
     juce::AbstractFifo        liveNoteFifo { 256 };
     juce::SpinLock            liveNoteProducerLock;   // two producers: MIDI thread + on-screen pads
     juce::MidiBuffer          liveScratch;
-    std::array<std::atomic<float>*, 9> liveModParams {};
+    std::array<std::atomic<float>*, 10> liveModParams {};
     gridtheory::LiveMods readLiveMods() const;
 
     // External MIDI output

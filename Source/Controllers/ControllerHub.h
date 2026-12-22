@@ -154,6 +154,7 @@ private:
     void sendRaw (const std::vector<uint8_t>& bytes);   // SysEx (F0..F7) or a 3-byte message
     void applyBrightness();
     void stopTextScroll();
+    void letGoOfPads();
 
     GridTheoryProcessor& processor;
 

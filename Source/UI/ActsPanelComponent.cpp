@@ -54,7 +54,9 @@ void ActsPanelComponent::timerCallback()
     const auto mask      = referencedActMask();
     const bool changed   = (currentActIndex   != lastPaintedActIndex)
                         || (currentBlockIndex != lastPaintedBlockIndex)
-                        || (mask              != lastPaintedRefMask);
+                        || (mask              != lastPaintedRefMask)
+                        || queuedAct >= 0 || queuedAct != lastPaintedQueued;
+    ++blink;
 
     if (! safetyNet && ! changed)
         return;
@@ -65,6 +67,7 @@ void ActsPanelComponent::timerCallback()
     lastPaintedActIndex   = currentActIndex;
     lastPaintedBlockIndex = currentBlockIndex;
     lastPaintedRefMask    = mask;
+    lastPaintedQueued     = queuedAct;
     repaint();
 }
 
@@ -182,6 +185,13 @@ void ActsPanelComponent::paint (juce::Graphics& g)
             }
         }
 
+        // Waiting for its moment to start: blinks.
+        if (i == queuedAct && (blink / 4) % 2 == 0)
+        {
+            g.setColour (ui::theme().text);
+            g.drawRect (r.expanded (1), 3);
+        }
+
         // Label
         g.setColour (isCurrent ? accentText.get() : (isInUse ? labelInUse.get() : labelMuted.get()));
         g.setFont (ui::font (ui::Role::Mono, 15.0f, true));
@@ -247,6 +257,22 @@ void ActsPanelComponent::mouseDown (const juce::MouseEvent& e)
                                   }),
                               true);
                       });
+
+        if (onLaunch)
+        {
+            juce::PopupMenu when;
+            auto add = [&] (const char* text, gridtheory::Project::Launch l)
+            { when.addItem (text, true, project.launch == l, [this, l] { onLaunch (l, project.launchCarryOn); }); };
+            add ("At once", gridtheory::Project::Launch::Now);
+            add ("On the next beat", gridtheory::Project::Launch::Beat);
+            add ("On the next bar", gridtheory::Project::Launch::Bar);
+            add ("When the pattern ends", gridtheory::Project::Launch::PatternEnd);
+            when.addSeparator();
+            when.addItem ("Go on from the same step", project.launch != gridtheory::Project::Launch::Now, project.launchCarryOn,
+                          [this] { onLaunch (project.launch, ! project.launchCarryOn); });
+            menu.addSeparator();
+            menu.addSubMenu ("While playing, an Act you pick starts", when);
+        }
 
         auto screen = e.getScreenPosition();
         menu.showMenuAsync (juce::PopupMenu::Options()

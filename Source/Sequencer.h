@@ -20,6 +20,8 @@
 #include "HeldChord.h"
 #include "LFOEngine.h"
 #include "MidiTake.h"
+#include "BlockWalk.h"
+#include "Perform.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace gridtheory
@@ -142,9 +144,9 @@ public:
     // under the state lock. A change of `act` switches at once.
     void setLiveMods (const LiveMods& m)
     {
-        const int before = mods.act;
-        mods = m;
-        for (auto& a : project.acts) a.driftLive = m.drift;
+        const int before = hostMods.act;
+        hostMods = mods = m;
+        for (auto& a : project.acts) { a.driftLive = m.drift; a.fillLive = 0.0f; }
         if (m.act != before && m.act >= 0 && m.act != activeActIndex.load())
             forceSwitchToAct (m.act);
     }
@@ -156,7 +158,31 @@ public:
     // What was just played, for "last bars" capture. Read it under the state
     // lock.
     const PlayedLog& getPlayedLog() const { return played; }
-    const LiveMods&  getLiveMods() const  { return mods; }
+    const LiveMods&  getLiveMods() const  { return hostMods; }
+
+    // ---- Performing --------------------------------------------------------
+    // Pick an Act to play, at the moment Project::launch says (at once when
+    // stopped). Under the state lock.
+    void launchAct (int actIndex);
+    int  getQueuedAct() const { return queuedAct.load (std::memory_order_relaxed); }
+    // Effects that last while held (HoldFx bits).
+    // `from`: who holds them (0 the screen, 1 the pads); both count.
+    void setHoldFx (juce::uint32 mask, int from = 0) { holdFx[(size_t) (from & 1)].store (mask, std::memory_order_relaxed); }
+    juce::uint32 getHoldFx() const { return holdFx[0].load (std::memory_order_relaxed) | holdFx[1].load (std::memory_order_relaxed); }
+    // While true, lanes whose mute is queued (DrumLane::muteQueued) wait;
+    // afterwards they change together on the next bar.
+    void setMutesWait (bool w, int from = 0) { mutesWait[(size_t) (from & 1)].store (w, std::memory_order_relaxed); }
+    bool doMutesWait() const { return mutesWait[0].load (std::memory_order_relaxed) || mutesWait[1].load (std::memory_order_relaxed); }
+
+    // What was played, a bar at a time (SongTools.h makes a Song of it).
+    // Start and read it under the state lock.
+    struct PlayedBar { int act = -1; int lanesOff = 0; float scene = 0.0f; };    // act -1 = silence
+    static constexpr int kMaxPlayedBars = 512;
+    void startBarLog()                    { barLogCount = 0; barLogOn = true; }
+    int  stopBarLog()                     { barLogOn = false; return barLogCount; }
+    bool isBarLogOn() const               { return barLogOn; }
+    int  getBarLogCount() const           { return barLogCount; }
+    const PlayedBar& getPlayedBar (int i) const { return barLog[(size_t) juce::jlimit (0, kMaxPlayedBars - 1, i)]; }
     // The pass the playing Act is on, counted from the start of playback.
     int getHeardPass() const { return heardPass.load (std::memory_order_relaxed); }
     // Where the Song came to the end of its loop for the first time since
@@ -333,7 +359,45 @@ private:
     BarGrid bars;
     std::atomic<int> tsNum { 4 }, tsDen { 4 };
 
-    LiveMods mods;
+    LiveMods hostMods;                   // as the host sent them
+    LiveMods mods;                       // with everything else on top, for the step being played
+    void refreshMods (double ppq);       // Perform.h
+
+    std::atomic<int>  queuedAct { -1 };
+    std::array<std::atomic<bool>, 2> mutesWait {};
+    double launchPoint (double from) const;
+    void   launchQueued (double at, int sampleOffset, juce::MidiBuffer& midi);
+
+    // Held effects: what is in force, and on which Act.
+    std::array<std::atomic<juce::uint32>, 2> holdFx {};
+    juce::uint32 fxNow = 0;
+    int    fxAct    = -1;
+    bool   fxHolds  = false;             // the held loop is ours, not the L key's
+    double fxSpeedNow = 1.0;
+    double fxFrom     = 0.0;             // where the other speed took over
+    void   syncHoldFx (double ppq);
+    double warpedAnchor (double anchor) const
+    {
+        if (fxSpeedNow == 1.0) return anchor;
+        const double p0 = juce::jmax (fxFrom, anchor);
+        return p0 + (anchor - p0) / fxSpeedNow;
+    }
+
+    // Bar lines: queued mutes land on them, the bar log looks between them.
+    static constexpr int kNoBar = std::numeric_limits<int>::min();
+    int  barSeen = kNoBar;
+    bool barLogOn = false, barLogged = false;
+    int  barLogCount = 0;
+    std::array<PlayedBar, kMaxPlayedBars> barLog {};
+    void seeBar (double ppq);
+    void landMutes();
+
+    // Blocks whose cells say what comes next.
+    BlockWalk    blockWalk;
+    int          walkPasses = 0;         // host cycles so far
+    int          walkSong   = 0;         // the Song's count when the Block came in
+    juce::uint32 walkSalt() const { return (juce::uint32) (walkPasses * 1000 + walkSong); }
+    double       songCellStart = -1.0;   // where the current Song cell began
     // Act::motion counts passes for as long as playback runs, while positions
     // start over with every Block cell and host cycle: these carry the count.
     std::atomic<int> heardPass { 0 };

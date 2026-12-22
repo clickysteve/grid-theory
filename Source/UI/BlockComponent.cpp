@@ -1,6 +1,7 @@
 // BlockComponent.cpp
 
 #include "BlockComponent.h"
+#include "../BlockWalk.h"
 #include "../Motion.h"
 #include "Theme.h"
 #include "ContextMenus.h"
@@ -175,6 +176,16 @@ juce::Rectangle<int> BlockComponent::rateChipBounds() const
     int x = 8;
     int y = 22 + (juce::jmax (24, getHeight() - 22 - 34)) / 2 + 1;
     return { x, y, kConfigChipW, kConfigChipH };
+}
+
+juce::String BlockComponent::tooltipAt (juce::Point<int> p) const
+{
+    const int at = cellAtPoint (p);
+    if (at < 0) return {};
+    const int cell = currentPage * 16 + at;
+    const auto& b = project.blocks[(size_t) currentBlockIndex];
+    if (cell >= juce::jlimit (1, 64, b.length) || ! gridtheory::followActive (b.cells[(size_t) cell].follow)) return {};
+    return gridtheory::followText (b.cells[(size_t) cell].follow);
 }
 
 int BlockComponent::cellAtPoint (juce::Point<int> pos) const
@@ -402,6 +413,23 @@ void BlockComponent::paint (juce::Graphics& g)
                         juce::Justification::topLeft, false);
         }
 
+        // What happens next: "x2", ">3".
+        if (gridtheory::followActive (cell.follow) && ! inactive)
+        {
+            // Beside a transpose tag there is room for the start of it only;
+            // the hover text has it all.
+            auto text = gridtheory::followSummary (cell.follow);
+            auto top  = r.reduced (3, 1).removeFromTop (14);
+            if (! cell.pLocks.empty())
+            {
+                text = cell.follow.plays > 1 ? "x" + juce::String (cell.follow.plays) : juce::String (">");
+                top.removeFromLeft (top.getWidth() / 2);
+            }
+            g.setColour (cell.actIndex >= 0 ? stampText.get() : ui::theme().text);
+            g.setFont (ui::fontToFit (ui::Role::Mono, 12.0f, true, text, top.getWidth()));
+            g.drawText (text, top, juce::Justification::topRight, false);
+        }
+
         // Trig condition glyph
         if (cell.trig.type != TrigConditionType::None)
         {
@@ -495,12 +523,9 @@ void BlockComponent::mouseDown (const juce::MouseEvent& e)
 
     if (e.mods.isRightButtonDown())
     {
-        auto screenPos = e.getScreenPosition();
-        juce::Rectangle<int> anchor (screenPos.x, screenPos.y, 1, 1);
-        gridtheory::showBlockCellMenu (this, &cell, activeActIndex, &stateLock, [this]() {
-            repaint();
-            if (onBlockChanged) onBlockChanged();
-        }, anchor);
+        const auto at = e.getScreenPosition();
+        buildCellMenu (cellGlobal).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this)
+                                                      .withTargetScreenArea ({ at.x, at.y, 1, 1 }));
         return;
     }
 
@@ -528,6 +553,23 @@ void BlockComponent::mouseDown (const juce::MouseEvent& e)
 
     repaint();
     if (onBlockChanged) onBlockChanged();
+}
+
+juce::PopupMenu BlockComponent::buildCellMenu (int cell)
+{
+    juce::Component::SafePointer<BlockComponent> safe (this);
+    const int block = currentBlockIndex;
+    return gridtheory::buildBlockCellMenu (project, block, cell, [safe, block, cell] (std::function<void (BlockCell&)> edit)
+    {
+        if (safe == nullptr) return;
+        auto& target = safe->project.blocks[(size_t) block].cells[(size_t) cell];
+        auto copy = target;
+        edit (copy);
+        if (safe->onBeginEdit) safe->onBeginEdit();
+        { ScopedStateLock sl (safe->stateLock); std::swap (target, copy); }
+        safe->repaint();
+        if (safe->onBlockChanged) safe->onBlockChanged();
+    });
 }
 
 void BlockComponent::showLengthMenu()

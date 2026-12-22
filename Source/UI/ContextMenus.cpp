@@ -1,6 +1,7 @@
 // ContextMenus.cpp
 
 #include "ContextMenus.h"
+#include "../BlockWalk.h"
 #include "../ScaleNames.h"
 #include "Theme.h"
 #include "../SeqHelpers.h"
@@ -10,20 +11,14 @@
 namespace gridtheory
 {
 
-void addTrigConditionSubmenu (juce::PopupMenu& parent,
-                              TrigCondition* target,
-                              StateLockType* lock,
-                              std::function<void()> onChange)
+void addTrigConditionSubmenu (juce::PopupMenu& parent, const TrigCondition& current,
+                              std::function<void (TrigCondition)> apply)
 {
     // Same grammar as the grid's condition strip, so every layer (Act step,
     // Block cell, Song cell) offers identical conditions.
     juce::PopupMenu sub;
-    addTrigConditionItems (sub, *target, [target, lock, onChange] (TrigCondition tc)
-    {
-        { ScopedStateLock sl (*lock); *target = tc; }
-        onChange();
-    });
-    parent.addSubMenu ("Trig condition", sub);
+    addTrigConditionItems (sub, current, std::move (apply));
+    parent.addSubMenu ("Trig condition", sub, true, nullptr, current.type != TrigConditionType::None);
 }
 
 namespace
@@ -266,7 +261,7 @@ namespace
 void addLockSubmenu (juce::PopupMenu& parent, const juce::String& title,
                      const std::vector<PLock>& current,
                      std::function<void (std::vector<PLock>)> apply,
-                     bool forStep)
+                     bool forStep, const juce::StringArray& drums)
 {
     // The menu works on a copy and hands the whole new list back, so nothing
     // here points into the Project while it is open, and the vector is built
@@ -353,6 +348,32 @@ void addLockSubmenu (juce::PopupMenu& parent, const juce::String& title,
         for (int p : { 0, 10, 20, 30, 40, 50, 60, 70, 80 }) v.push_back ({ p == 0 ? juce::String ("Straight") : juce::String (p) + "%", p / 100.0f });
         add ("Swing", plock_id::swing, v);
         add ("Strum (Poly)", plock_id::strum, strumChoices());
+        menu.addSeparator();
+        if (! drums.isEmpty())
+        {
+            const int off = juce::roundToInt (valueOf (plock_id::lanesOff).value_or (0.0f));
+            juce::PopupMenu m;
+            for (int i = 0; i < juce::jmin (16, drums.size()); ++i)
+            {
+                const int to = off ^ (1 << i);
+                m.addItem (drums[i], true, ((off >> i) & 1) != 0,
+                           [apply, l = with (plock_id::lanesOff, to == 0 ? std::optional<float>() : (float) to)] { apply (l); });
+            }
+            m.addSeparator();
+            m.addItem ("Leave none out", off != 0, false, [apply, l = with (plock_id::lanesOff, {})] { apply (l); });
+            menu.addSubMenu ("Leave out drums", m, true, nullptr, off != 0);
+        }
+        v.clear();
+        for (int p : { -75, -50, -25, 25, 50, 75, 100 }) v.push_back ({ signedText (p) + "%", p / 100.0f });
+        add ("Fewer or more notes", plock_id::density, v);
+        v.clear();
+        for (int p : { 40, 55, 70, 85, 115, 130, 150 }) v.push_back ({ juce::String (p) + "%", p / 100.0f });
+        add ("Louder or quieter", plock_id::level, v);
+        v.clear();
+        v.push_back ({ "Scene A", 0.0f });
+        for (int p : { 25, 50, 75 }) v.push_back ({ juce::String (p) + "% to B", p / 100.0f });
+        v.push_back ({ "Scene B", 1.0f });
+        add ("Scene fader", plock_id::scene, v);
     }
     menu.addSeparator();
     v.clear();
@@ -745,82 +766,118 @@ void showStepMenu (juce::Component* parent, const Act& act, int step, int notePi
     menu.showMenuAsync (opts);
 }
 
-void showBlockCellMenu (juce::Component* parent,
-                        BlockCell* cell,
-                        int preferredActIndex,
-                        StateLockType* lock,
-                        std::function<void()> onChange,
-                        juce::Rectangle<int> anchorScreenArea)
+juce::StringArray drumNames (const Project& p, int act)
 {
+    juce::StringArray names;
+    const Act* a = nullptr;
+    if (act >= 0 && act < 16) { if (p.acts[(size_t) act].mode == Mode::Drum) a = &p.acts[(size_t) act]; }
+    else
+        for (const auto& x : p.acts)
+        {
+            if (a != nullptr || x.mode != Mode::Drum) continue;
+            for (const auto& s : x.steps) if (! s.notes.empty()) { a = &x; break; }
+        }
+    if (a != nullptr) for (const auto& l : a->drum.lanes) names.add (l.name);
+    return names;
+}
+
+juce::String followText (const CellFollow& f)
+{
+    auto to = [] (int t) { return t == kFollowAny ? juce::String ("any other cell") : t == kFollowOn ? juce::String ("the next cell")
+                                                                                    : "cell " + juce::String (t + 1); };
+    juce::String s = f.plays > 1 ? "Plays " + juce::String ((int) f.plays) + " times, then goes to " : juce::String ("Goes to ");
+    s << to (f.then);
+    if (f.oneIn > 0) s << ", or one time in " << (int) f.oneIn << " to " << to (f.orElse);
+    return s;
+}
+
+juce::String followSummary (const CellFollow& f)
+{
+    juce::String s;
+    if (f.plays > 1) s << "x" << (int) f.plays;
+    auto to = [] (int t) { return t == kFollowAny ? juce::String ("?") : t == kFollowOn ? juce::String ("+") : juce::String (t + 1); };
+    if (f.then != kFollowOn || f.oneIn > 0)
+    {
+        s << ">" << to (f.then);
+        if (f.oneIn > 0) s << "/" << to (f.orElse);
+    }
+    return s;
+}
+
+namespace
+{
+    // Where a Block cell can lead: on, anywhere, or a cell of the Block.
+    void addGoTo (juce::PopupMenu& m, const Block& b, int cell, int current, bool ticked, std::function<void (int)> pick)
+    {
+        m.addItem ("The next cell", true, ticked && current == kFollowOn, [pick] { pick (kFollowOn); });
+        m.addItem ("Any other cell", b.length > 1, ticked && current == kFollowAny, [pick] { pick (kFollowAny); });
+        m.addSeparator();
+        for (int i = 0; i < juce::jlimit (1, 64, b.length); ++i)
+        {
+            const int a = b.cells[(size_t) i].actIndex;
+            juce::String t = "Cell " + juce::String (i + 1);
+            if (a >= 0) t << ": Act " << juce::String::charToString ((juce::juce_wchar) ('A' + a));
+            if (i == cell) t << " (this one)";
+            m.addItem (t, true, ticked && current == i, [pick, i] { pick (i); });
+        }
+    }
+}
+
+juce::PopupMenu buildBlockCellMenu (const Project& project, int block, int cellIndex, ApplyBlockCell apply)
+{
+    const auto& b    = project.blocks[(size_t) block];
+    const auto& cell = b.cells[(size_t) cellIndex];
     juce::PopupMenu menu;
 
     juce::PopupMenu stamp;
-    stamp.addItem (juce::String::fromUTF8 ("\xe2\x80\x94 (carry forward)"), true,  // — = U+2014
-                   cell->actIndex == kBlockCellEmpty,
-                   [cell, lock, onChange] {
-                       { ScopedStateLock sl (*lock); cell->actIndex = kBlockCellEmpty; }
-                       onChange();
-                   });
-    stamp.addItem ("Blank (silence)", true,
-                   cell->actIndex == kBlockCellBlank,
-                   [cell, lock, onChange] {
-                       { ScopedStateLock sl (*lock); cell->actIndex = kBlockCellBlank; }
-                       onChange();
-                   });
+    auto act = [apply] (int i) { return [apply, i] { apply ([i] (BlockCell& c) { c.actIndex = i; }); }; };
+    stamp.addItem (juce::String::fromUTF8 ("\xe2\x80\x94 (carry forward)"), true, cell.actIndex == kBlockCellEmpty, act (kBlockCellEmpty));
+    stamp.addItem ("Blank (silence)", true, cell.actIndex == kBlockCellBlank, act (kBlockCellBlank));
     stamp.addSeparator();
     for (int i = 0; i < 16; ++i)
-    {
-        char c = (char) ('A' + i);
-        stamp.addItem (juce::String::charToString ((juce_wchar) c), true,
-                       cell->actIndex == i,
-                       [cell, i, lock, onChange] {
-                           { ScopedStateLock sl (*lock); cell->actIndex = i; }
-                           onChange();
-                       });
-    }
-    juce::ignoreUnused (preferredActIndex);
+        stamp.addItem (juce::String::charToString ((juce::juce_wchar) ('A' + i)), true, cell.actIndex == i, act (i));
     menu.addSubMenu ("Stamp Act", stamp);
 
-    addTrigConditionSubmenu (menu, &cell->trig, lock, onChange);
+    // What happens next (BlockWalk.h).
+    {
+        const auto& f = cell.follow;
+        juce::PopupMenu next, times, then, instead;
+        for (int n : { 1, 2, 3, 4, 5, 6, 7, 8, 12, 16 })
+            times.addItem (n == 1 ? juce::String ("Once") : juce::String (n) + " times", true, f.plays == n,
+                           [apply, n] { apply ([n] (BlockCell& c) { c.follow.plays = (juce::int8) n; }); });
+        next.addSubMenu ("Play it" + (f.plays > 1 ? " (" + juce::String ((int) f.plays) + " times)" : juce::String()), times, true, nullptr, f.plays > 1);
+        addGoTo (then, b, cellIndex, f.then, true,
+                 [apply] (int to) { apply ([to] (BlockCell& c) { c.follow.then = (juce::int8) to; }); });
+        next.addSubMenu ("Then go to", then, true, nullptr, f.then != kFollowOn);
+        instead.addItem ("Never", true, f.oneIn == 0, [apply] { apply ([] (BlockCell& c) { c.follow.oneIn = 0; }); });
+        for (int n : { 2, 3, 4, 6, 8 })
+        {
+            juce::PopupMenu to;
+            addGoTo (to, b, cellIndex, f.orElse, f.oneIn == n, [apply, n] (int t)
+            { apply ([n, t] (BlockCell& c) { c.follow.oneIn = (juce::int8) n; c.follow.orElse = (juce::int8) t; }); });
+            instead.addSubMenu ("One time in " + juce::String (n), to, true, nullptr, f.oneIn == n);
+        }
+        next.addSubMenu ("But sometimes to", instead, true, nullptr, f.oneIn > 0);
+        next.addSeparator();
+        next.addItem ("Just go on", followActive (f), false, [apply] { apply ([] (BlockCell& c) { c.follow = {}; }); });
+        menu.addSubMenu ("What happens next", next, true, nullptr, followActive (f));
+    }
+
+    addTrigConditionSubmenu (menu, cell.trig, [apply] (TrigCondition tc) { apply ([tc] (BlockCell& c) { c.trig = tc; }); });
 
     juce::PopupMenu retrig;
-    retrig.addItem ("Default (on)", true, ! cell->retriggerOverride.has_value(),
-                    [cell, lock, onChange] {
-                        { ScopedStateLock sl (*lock); cell->retriggerOverride.reset(); }
-                        onChange();
-                    });
-    retrig.addItem ("Force retrigger", true,
-                    cell->retriggerOverride.has_value() && *cell->retriggerOverride,
-                    [cell, lock, onChange] {
-                        { ScopedStateLock sl (*lock); cell->retriggerOverride = true; }
-                        onChange();
-                    });
-    retrig.addItem ("Free-run (no retrigger)", true,
-                    cell->retriggerOverride.has_value() && ! *cell->retriggerOverride,
-                    [cell, lock, onChange] {
-                        { ScopedStateLock sl (*lock); cell->retriggerOverride = false; }
-                        onChange();
-                    });
+    auto re = [&] (const char* text, std::optional<bool> v)
+    { retrig.addItem (text, true, cell.retriggerOverride == v, [apply, v] { apply ([v] (BlockCell& c) { c.retriggerOverride = v; }); }); };
+    re ("Default (on)", {}); re ("Force retrigger", true); re ("Free-run (no retrigger)", false);
     menu.addSubMenu ("Retrigger", retrig);
 
-    addLockSubmenu (menu, "Change while this cell plays", cell->pLocks,
-                    [cell, lock, onChange] (std::vector<PLock> locks)
-                    {
-                        { ScopedStateLock sl (*lock); std::swap (cell->pLocks, locks); }
-                        onChange();
-                    });
+    addLockSubmenu (menu, "Change while this cell plays", cell.pLocks,
+                    [apply] (std::vector<PLock> locks) { apply ([locks] (BlockCell& c) { c.pLocks = locks; }); },
+                    false, drumNames (project, cell.actIndex));
 
     menu.addSeparator();
-
-    menu.addItem ("Clear cell", [cell, lock, onChange] {
-        { ScopedStateLock sl (*lock); *cell = BlockCell{}; }
-        onChange();
-    });
-
-    auto opts = juce::PopupMenu::Options().withTargetComponent (parent);
-    if (! anchorScreenArea.isEmpty())
-        opts = opts.withTargetScreenArea (anchorScreenArea);
-    menu.showMenuAsync (opts);
+    menu.addItem ("Clear cell", [apply] { apply ([] (BlockCell& c) { c = BlockCell{}; }); });
+    return menu;
 }
 
 } // namespace gridtheory

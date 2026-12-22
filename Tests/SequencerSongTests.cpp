@@ -6,6 +6,8 @@
 // Build with:  cmake --build build --target SequencerSongTests
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "SongTools.h"
+#include "InstrumentProfiles.h"
 #include "Sequencer.h"
 #include "PatternHelpers.h"
 #include "ChordTrack.h"
@@ -2989,6 +2991,332 @@ int main (int argc, char** argv)
         how.scope = AsHeard::Song;
         const std::string song = "65 69 72 76 65 69 72 76 65 68 72 75 36";
         CHECK (pitchesOf (played (renderAsHeard (*p, how))) == song, "key change in the Song: " + pitchesOf (played (renderAsHeard (*p, how))));
+    }
+
+    // --- 73. A Block cell says what comes next --------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& a = p->acts[(size_t) i];
+            a.mode = Mode::Mono; a.length = 16;
+            put (a, 0, 60 + i, 0.8f).gate = 0.5f;
+        }
+        p->blockSequencerEnabled = true;
+        auto& b = p->blocks[0];
+        b.length = 4;
+        for (int c = 0; c < 4; ++c) b.cells[(size_t) c].actIndex = c;
+        b.cells[0].follow.plays = 2; b.cells[0].follow.then = 2;       // A A C, then back to B, D
+        b.cells[2].follow.then  = 1;
+        b.cells[1].follow.then  = 3;
+        AsHeard how; how.scope = AsHeard::Block; how.passes = 1;
+        CHECK (blockPassArrivals (b, 0) == 5, "one time through a Block with jumps: " + std::to_string (blockPassArrivals (b, 0)));
+        const auto heard = played (renderAsHeard (*p, how));
+        CHECK (pitchesOf (heard).rfind ("60 60 62 61 63", 0) == 0, "what happens next: " + pitchesOf (heard));
+        Take file;
+        juce::TemporaryFile tmp (".mid");
+        midiexport::writeMidiFile (midiexport::exportBlock (*p, 0, 120.0), tmp.getFile());
+        CHECK (takeFromMidiFile (tmp.getFile(), {}, file), "follow file");
+        CHECK (noteDifference (heard, played (file), 0.002, 0.005).empty(), "what happens next, exported: " + noteDifference (heard, played (file), 0.002, 0.005));
+
+        // By chance: goes somewhere else now and then, the same way each time
+        // the section starts, and the file agrees.
+        b.cells[0].follow = {}; b.cells[1].follow = {}; b.cells[2].follow = {};
+        for (int c = 0; c < 4; ++c) { b.cells[(size_t) c].follow.oneIn = 3; b.cells[(size_t) c].follow.orElse = (juce::int8) (c == 3 ? 0 : kFollowAny); }
+        int elsewhere = 0, on = 0;
+        BlockWalk w;
+        int prev = w.at (b, 0, 7, 0);
+        for (int raw = 1; raw < 3000; ++raw) { const int c = w.at (b, 0, 7, raw); (c == (prev + 1) % 4 ? on : elsewhere)++; prev = c; }
+        CHECK (elsewhere > 550 && elsewhere < 1050, "one time in three goes elsewhere: " + std::to_string (elsewhere));
+        BlockWalk again;
+        CHECK (again.at (b, 0, 7, 2999) == prev, "the walk can be picked up anywhere");
+        const auto live = played (renderAsHeard (*p, how));
+        midiexport::writeMidiFile (midiexport::exportBlock (*p, 0, 120.0), tmp.getFile());
+        Take file2;
+        CHECK (takeFromMidiFile (tmp.getFile(), {}, file2), "follow file 2");
+        CHECK (noteDifference (live, played (file2), 0.002, 0.005).empty(), "by chance, exported: " + noteDifference (live, played (file2), 0.002, 0.005));
+        // Any direction ends up where it was sent.
+        for (int mode = 0; mode <= (int) TransportMode::RandomFree; ++mode)
+        {
+            b.transportMode = (TransportMode) mode;
+            for (auto& c : b.cells) c.follow = {};
+            for (int c = 0; c < 4; ++c) b.cells[(size_t) c].follow.then = 2;
+            BlockWalk d;
+            bool ok = true;
+            for (int raw = 1; raw < 40; ++raw) ok = ok && d.at (b, 0, 0, raw) == 2;
+            CHECK (ok, "go to a cell in direction " + std::to_string (mode));
+        }
+    }
+
+    // --- 74. Launching an Act on the beat, the bar or the pattern end ---------
+    {
+        auto onsets = [&] (Project::Launch when, bool carryOn, double askAt, int bs)
+        {
+            auto p = std::make_unique<Project>();
+            for (int i = 0; i < 2; ++i)
+            {
+                auto& a = p->acts[(size_t) i];
+                a.mode = Mode::Mono; a.length = i == 0 ? 6 : 16;
+                for (int s = 0; s < a.length; ++s) put (a, s, (i == 0 ? 40 : 60) + s, 0.8f).gate = 0.4f;
+            }
+            p->launch = when; p->launchCarryOn = carryOn;
+            auto seq = std::make_unique<Sequencer> (*p);
+            seq->prepareToPlay (44100.0);
+            FakePlayHead ph;
+            juce::MidiBuffer out, in;
+            std::string first;
+            double at = -1.0;
+            bool asked = false;
+            for (int n = 0; ph.ppq < 12.0; ++n)
+            {
+                if (! asked && ph.ppq >= askAt) { asked = true; seq->launchAct (1); }
+                out.clear();
+                seq->processBlock (out, bs, &ph, 0.0, false, in, nullptr);
+                for (const auto m : out)
+                    if (m.getMessage().isNoteOn() && m.getMessage().getNoteNumber() >= 60 && at < 0.0)
+                    { at = ph.ppq + m.samplePosition / 22050.0; first = std::to_string (m.getMessage().getNoteNumber()); }
+                ph.ppq += bs / 22050.0;
+            }
+            return std::make_pair (at, first);
+        };
+        for (int bs : { 64, 512, 4096 })
+        {
+            const std::string tag = " (buffer " + std::to_string (bs) + ")";
+            auto near = [] (double a, double b) { return std::abs (a - b) < 0.002; };
+            auto r = onsets (Project::Launch::Beat, false, 1.3, bs);
+            CHECK (near (r.first, 2.0) && r.second == "60", "launch on the beat: " + std::to_string (r.first) + " p" + r.second + tag);
+            r = onsets (Project::Launch::Bar, false, 1.3, bs);
+            CHECK (near (r.first, 4.0) && r.second == "60", "launch on the bar: " + std::to_string (r.first) + " p" + r.second + tag);
+            r = onsets (Project::Launch::PatternEnd, false, 1.6, bs);
+            CHECK (near (r.first, 3.0) && r.second == "60", "launch at the pattern's end: " + std::to_string (r.first) + " p" + r.second + tag);
+            r = onsets (Project::Launch::Beat, true, 1.3, bs);
+            CHECK (near (r.first, 2.0) && r.second == "68", "launch, carrying on: " + std::to_string (r.first) + " p" + r.second + tag);
+        }
+    }
+
+    // --- 75. Effects while held: letting go lands where it would have been ----
+    {
+        auto run = [&] (juce::uint32 fx, double from, double to, double end, int bs)
+        {
+            auto p = std::make_unique<Project>();
+            auto& a = soloAct (*p, Mode::Mono, 16);
+            for (int s = 0; s < 16; ++s) put (a, s, 48 + s, 0.8f).gate = 0.5f;
+            auto seq = std::make_unique<Sequencer> (*p);
+            seq->prepareToPlay (44100.0);
+            FakePlayHead ph;
+            juce::MidiBuffer out, in;
+            std::vector<std::pair<double, int>> got;
+            while (ph.ppq < end)
+            {
+                seq->setHoldFx (ph.ppq + bs / 22050.0 > from && ph.ppq + bs / 22050.0 <= to ? fx : 0);
+                out.clear();
+                seq->processBlock (out, bs, &ph, 0.0, false, in, nullptr);
+                for (const auto m : out) if (m.getMessage().isNoteOn()) got.push_back ({ ph.ppq + m.samplePosition / 22050.0, m.getMessage().getNoteNumber() });
+                ph.ppq += bs / 22050.0;
+            }
+            return got;
+        };
+        auto list = [] (const std::vector<std::pair<double, int>>& v, double from, double to)
+        {
+            std::string s;
+            for (const auto& [t, n] : v) if (t >= from - 0.004 && t < to - 0.004) s += (s.empty() ? "" : " ") + std::to_string (n - 48);
+            return s;
+        };
+        const auto plain = run (0, 0, 0, 12.0, 256);
+        struct Case { juce::uint32 fx; const char* name; const char* during; };
+        const Case cases[] = {
+            { kFxRepeatBeat,  "repeat a beat",  "0 1 2 3 0 1 2 3 0 1 2 3 0 1 2 3" },
+            { kFxRepeatHalf,  "repeat half",    "0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1" },
+            { kFxFreeze,      "freeze",         "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0" },
+            { kFxReverse,     "reverse",        "15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0" },
+            { kFxHalfSpeed,   "half speed",     "0 1 2 3 4 5 6 7" },
+            { kFxDoubleSpeed, "double speed",   "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15" },
+            { kFxOctaveUp,    "octave up",      "12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27" },
+        };
+        for (const auto& c : cases)
+            for (int bs : { 100, 441 })
+            {
+                // Pressed just before a bar, let go just before the next.
+                const auto v = run (c.fx, 4.0, 8.0, 12.0, bs);
+                CHECK (list (v, 4.0, 8.0) == c.during, std::string (c.name) + " while held: " + list (v, 4.0, 8.0));
+                CHECK (list (v, 0.0, 4.0) == list (plain, 0.0, 4.0), std::string (c.name) + " before");
+                CHECK (list (v, 8.0, 11.9) == list (plain, 8.0, 11.9), std::string (c.name) + " after letting go: " + list (v, 8.0, 11.9));
+            }
+        // Any time, any mixture: afterwards as if nothing had happened.
+        juce::Random r (75);
+        for (int k = 0; k < 24; ++k)
+        {
+            const auto fx = (juce::uint32) (1 + r.nextInt (255));
+            const double from = 1.0 + 3.0 * r.nextDouble();
+            const double to = from + 3.0 * r.nextDouble();
+            const auto v = run (fx, from, to, 10.0, 333);
+            CHECK (list (v, 8.0, 9.9) == list (plain, 8.0, 9.9), "held effects " + std::to_string (fx) + " leave nothing behind: " + list (v, 8.0, 9.9));
+        }
+    }
+
+    // --- 76. Scenes, cell locks and the energy line, heard and in the file ----
+    {
+        auto p = std::make_unique<Project>();
+        auto& d = p->acts[0];
+        d.mode = Mode::Drum; d.length = 16;
+        const int kit[] { 36, 38, 42 };
+        for (int n : kit) { DrumLane l; l.midiNote = n; d.drum.lanes.push_back (l); }
+        for (int s = 0; s < 16; ++s)
+        {
+            if (s % 4 == 0) put (d, s, 36, 0.9f);
+            if (s % 8 == 4) put (d, s, 38, 0.8f);
+            if (s % 2 == 0) put (d, s, 42, s % 4 ? 0.4f : 0.7f);
+        }
+        p->blockSequencerEnabled = p->songModeEnabled = true;
+        p->blocks[0].length = 1; p->blocks[0].cells[0].actIndex = 0;
+        auto& song = p->song;
+        song.length = 6; song.loopStart = 0; song.loopEnd = 5;
+        for (int c = 0; c < 6; ++c) { song.cells[(size_t) c].blockIndex = 0; song.cells[(size_t) c].explicitBars = 2; }
+        song.cells[1].pLocks = { { plock_id::lanesOff, 1.0f } };                                     // no kick
+        song.cells[2].pLocks = { { plock_id::density, -0.6f }, { plock_id::level, 0.5f } };
+        p->scenes[1].velocity = 0.5f; p->scenes[1].lanesOff = 4; p->scenes[1].swing = 0.4f;
+        song.cells[3].pLocks = { { plock_id::scene, 1.0f } };                                        // no hats
+        AsHeard how; how.scope = AsHeard::Song; how.passes = 1;
+        auto both = [&] (const char* what)
+        {
+            const auto heard = played (renderAsHeard (*p, how));
+            Take file;
+            juce::TemporaryFile tmp (".mid");
+            midiexport::writeMidiFile (midiexport::exportSong (*p, 120.0), tmp.getFile());
+            CHECK (takeFromMidiFile (tmp.getFile(), {}, file), std::string (what) + ": file");
+            const auto diff = noteDifference (heard, played (file), 0.002, 0.01);
+            CHECK (diff.empty(), std::string (what) + ", heard and exported: " + diff);
+            return heard;
+        };
+        auto count = [] (const std::vector<PlayedNote>& v, int cell, int pitch)
+        { int n = 0; for (const auto& x : v) n += x.on >= cell * 8 - 0.01 && x.on < cell * 8 + 7.99 && (pitch < 0 || x.pitch == pitch); return n; };
+        const auto a = both ("arrangement");
+        CHECK (count (a, 0, 36) == 8 && count (a, 1, 36) == 0 && count (a, 1, 42) == 16, "a cell without its kick");
+        CHECK (count (a, 2, -1) < count (a, 0, -1) * 8 / 10 && count (a, 2, -1) > 0, "a thinner cell: " + std::to_string (count (a, 2, -1)));
+        CHECK (count (a, 3, 42) == 0 && count (a, 3, 36) == 8, "scene B leaves the hats out");
+
+        song.energyOn = true;
+        const int line[] { 0, 25, 50, 75, 100, 50 };
+        for (int c = 0; c < 6; ++c) { song.energy[(size_t) c] = (juce::int8) line[c]; song.cells[(size_t) c].pLocks.clear(); }
+        for (bool steps : { true, false })
+        {
+            song.energySteps = steps;
+            const auto e = both (steps ? "energy in steps" : "energy as a line");
+            int before = 0;
+            if (steps)
+                for (int c = 0; c < 5; ++c) { const int n = count (e, c, -1); CHECK (c % 2 == 0 ? n > before : n >= before, "more energy, more notes, cell " + std::to_string (c) + ": " + std::to_string (n)); if (c % 2 == 0) before = n; }
+        }
+        song.energySteps = true;
+        song.energy.fill (50);
+        const auto level = both ("energy in the middle");
+        song.energyOn = false;
+        CHECK (noteDifference (level, both ("no energy line"), 0.001, 0.001).empty(), "the middle of the line changes nothing");
+    }
+
+    // --- 77. Mutes that wait and land together; and what was played, kept ------
+    {
+        auto p = std::make_unique<Project>();
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& a = p->acts[(size_t) i];
+            a.mode = Mode::Drum; a.length = 16;
+            for (int n : { 36, 38 }) { DrumLane l; l.midiNote = n + i * 10; a.drum.lanes.push_back (l); }
+            for (int s = 0; s < 16; s += 4) { put (a, s, 36 + i * 10, 0.8f); put (a, s, 38 + i * 10, 0.8f); }
+        }
+        p->launch = Project::Launch::Bar;
+        auto seq = std::make_unique<Sequencer> (*p);
+        seq->prepareToPlay (44100.0);
+        seq->startBarLog();
+        FakePlayHead ph;
+        juce::MidiBuffer out, in;
+        std::map<int, std::map<int, int>> bars;                 // bar -> pitch -> hits
+        int stage = 0;
+        while (ph.ppq < 32.0 - 0.01)
+        {
+            if (stage == 0 && ph.ppq > 5.0)  { ++stage; seq->setMutesWait (true); p->acts[0].drum.lanes[0].muteQueued = true; }
+            if (stage == 1 && ph.ppq > 9.0)  { ++stage; p->acts[0].drum.lanes[1].muteQueued = true; }
+            if (stage == 2 && ph.ppq > 13.0) { ++stage; seq->setMutesWait (false); }
+            if (stage == 3 && ph.ppq > 17.0) { ++stage; p->acts[0].drum.lanes[1].muteQueued = true; }
+            if (stage == 4 && ph.ppq > 21.0) { ++stage; seq->launchAct (1); }
+            out.clear();
+            seq->processBlock (out, 512, &ph, 0.0, false, in, nullptr);
+            for (const auto m : out) if (m.getMessage().isNoteOn()) ++bars[(int) ((ph.ppq + m.samplePosition / 22050.0 + 0.001) / 4.0)][m.getMessage().getNoteNumber()];
+            ph.ppq += 512 / 22050.0;
+        }
+        CHECK (bars[3][36] == 4 && bars[3][38] == 4, "queued mutes wait while they are held");
+        CHECK (bars[4][36] == 0 && bars[4][38] == 0, "then land together on the bar");
+        CHECK (bars[5][36] == 0 && bars[5][38] == 4, "and one comes back on the next");
+        CHECK (bars[6][46] == 4 && bars[6][38] == 0, "the launched Act takes over");
+        const int n = seq->stopBarLog();
+        CHECK (n == 8, "eight bars kept: " + std::to_string (n));
+
+        std::vector<Sequencer::PlayedBar> log;
+        for (int i = 0; i < n; ++i) log.push_back (seq->getPlayedBar (i));
+        p->blocks[0].cells[0].actIndex = 5;                     // in use: left alone
+        CHECK (songFromBars (*p, log.data(), n) == 8, "all bars in the Song");
+        CHECK (p->song.length == 4 && *p->song.cells[0].explicitBars == 4 && p->blocks[0].cells[0].actIndex == 5, "equal bars are one cell: " + std::to_string (p->song.length));
+        AsHeard how; how.scope = AsHeard::Song; how.passes = 1;
+        std::map<int, std::map<int, int>> again;
+        for (const auto& x : played (renderAsHeard (*p, how))) ++again[(int) ((x.on + 0.001) / 4.0)][x.pitch];
+        bool same = true;
+        for (int b = 0; b < 8; ++b) for (int pitch : { 36, 38, 46, 48 }) same = same && again[b][pitch] == bars[b][pitch];
+        CHECK (same, "the Song plays what was performed");
+    }
+
+    // --- 78. A Song grown from one Block ---------------------------------------
+    for (int shape = 0; shape < kNumSongShapes; ++shape)
+        for (juce::uint32 seed : { 0u, 1u, 2u, 3u })
+        {
+            auto p = std::make_unique<Project>();
+            auto& d = p->acts[0];
+            d.mode = Mode::Drum; d.length = 16;
+            for (int n : { 36, 38, 42, 45 }) { DrumLane l; l.midiNote = n; d.drum.lanes.push_back (l); put (d, 0, n, 0.8f); put (d, 8, n, 0.6f); }
+            auto& b = p->blocks[2];
+            b.length = 1 + (int) seed; b.seqRateDivision = 1;
+            for (int c = 0; c < b.length; ++c) b.cells[(size_t) c].actIndex = 0;
+            const int bars = growSong (*p, 2, 0, shape, 32, seed, 4.0);
+            const std::string tag = std::string (kSongShapeNames[shape]) + " " + std::to_string (seed);
+            int sum = 0;
+            bool whole = true;
+            for (int c = 0; c < p->song.length; ++c)
+            {
+                const auto& cell = p->song.cells[(size_t) c];
+                sum += cell.explicitBars.value_or (0);
+                whole = whole && cell.blockIndex == 2 && *cell.explicitBars % b.length == 0;
+            }
+            CHECK (sum == bars && whole && bars >= 16 && bars <= 64 && p->songModeEnabled, "grown song " + tag + ": " + std::to_string (bars) + " bars");
+            const auto mf = midiexport::exportSong (*p, 120.0);
+            CHECK (mf.getNumTracks() > 0, "grown song exports");
+            Take file;
+            juce::TemporaryFile tmp (".mid");
+            midiexport::writeMidiFile (mf, tmp.getFile());
+            AsHeard how; how.scope = AsHeard::Song; how.passes = 1;
+            CHECK (takeFromMidiFile (tmp.getFile(), {}, file), "grown song file");
+            const auto diff = noteDifference (played (renderAsHeard (*p, how)), played (file), 0.002, 0.01);
+            CHECK (diff.empty(), "grown song " + tag + " heard and exported: " + diff);
+        }
+
+    // --- 79. Instrument profiles ------------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& d = p->acts[0];
+        d.mode = Mode::Drum;
+        for (int n : { 36, 38, 41, 45, 48 }) { DrumLane l; l.midiNote = n; d.drum.lanes.push_back (l); put (d, n - 36, n, 0.8f); }
+        const auto* tr = findProfile ("Roland TR-8S");
+        CHECK (tr != nullptr, "built-in profile found");
+        applyProfile (*p, *tr);
+        CHECK (d.midiChannel == 10 && d.drum.lanes[2].midiNote == 43 && d.drum.lanes[3].midiNote == 47 && d.drum.lanes[4].midiNote == 50
+               && d.steps[5].notes[0].pitch == 43 && d.steps[12].notes[0].pitch == 50 && d.drum.lanes[0].name == "BD", "drums and their hits move to the TR-8S notes");
+        applyProfile (*p, *findProfile ("Korg volca sample2 (one channel)"));
+        CHECK (d.drum.lanes[0].midiNote == 48 && d.drum.lanes[4].midiNote == 52 && d.steps[0].notes[0].pitch == 48 && d.steps[2].notes[0].pitch == 49
+               && d.steps[12].notes[0].pitch == 52 && d.midiChannel == 10, "notes that change places do not collide");
+        const auto own = parseProfile ("# mine\nname = Box\nchannel = 3\nslides = legato\ndrum 40 = Thud\ncc 20 = Grit = more\n", "file");
+        CHECK (own.name == "Box" && own.channel == 3 && own.slide == kSlideLegato && own.drums.size() == 1 && own.drums[0].first == 40
+               && own.ccs.size() == 1 && own.ccs[0].second == "Grit = more", "a profile of your own");
+        for (const auto& prof : builtInProfiles())
+            for (const auto* names : { &prof.drums, &prof.ccs })
+                for (size_t i = 0; i < names->size(); ++i)
+                    for (size_t k = 0; k < i; ++k) CHECK ((*names)[i].first != (*names)[k].first, prof.name.toStdString() + " names one number twice");
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

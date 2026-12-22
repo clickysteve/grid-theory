@@ -28,7 +28,7 @@ inline PassPlace placeAt (const Act& act, int raw, double actStepsPerStep)
 
 inline bool developsNotes (const Act& act)
 {
-    if (driftOf (act) > 0.0f || act.motion.density != 0.0f) return true;
+    if (driftOf (act) > 0.0f || act.motion.density != 0.0f || act.fillLive > 0.0f) return true;
     for (const auto& r : act.motion.rules) if (r.every > 0 && ! ruleMovesSteps (r.action)) return true;
     return false;
 }
@@ -77,9 +77,13 @@ inline bool coveredByNote (const Act& act, int step)
     return false;
 }
 
+// How much is added: the Act's own setting and what plays on top.
+inline float fillAmount (const Act& act)
+{ return juce::jmin (1.0f, juce::jmax (0.0f, act.motion.density) + act.fillLive); }
+
 inline bool fillNote (const Act& act, int step, const GridStep& here, Note& out)
 {
-    if (act.mode == Mode::Chord || here.muted || ! fillsStep (act, step, act.motion.density)) return false;
+    if (act.mode == Mode::Chord || here.muted || ! fillsStep (act, step, fillAmount (act))) return false;
     if (act.mode == Mode::Drum)
     {
         const int pitch = busiestDrum (act);
@@ -145,12 +149,12 @@ inline const GridStep& developStep (const Act& act, const GridStep& src, int ste
     if (act.mode == Mode::Drum) semis = 0;
 
     const float d = driftOf (act);
-    if (d <= 0.0f && act.motion.density == 0.0f && ! silent && hits == 1) return src;
+    if (d <= 0.0f && act.motion.density == 0.0f && act.fillLive <= 0.0f && ! silent && hits == 1) return src;
 
     scratch = src;
     if (silent) { scratch.notes.clear(); return scratch; }
 
-    if (Note extra; act.motion.density > 0.0f && fillNote (act, stepIdx, src, extra)) scratch.notes.push_back (extra);
+    if (Note extra; fillAmount (act) > 0.0f && fillNote (act, stepIdx, src, extra)) scratch.notes.push_back (extra);
     if (act.motion.density < 0.0f)
         scratch.notes.erase (std::remove_if (scratch.notes.begin(), scratch.notes.end(), [&] (const Note& n)
                              { return ! densityKeeps (act, stepIdx, n.velocity, 1.0f + act.motion.density); }),
@@ -270,13 +274,16 @@ inline int passesBegun (const Act& act, double anchorPpq, double atPpq)
 // Runtime fields live in the Act but are not part of it.
 inline void clearRuntime (Project& p)
 {
-    for (auto& a : p.acts) { a.passBase = a.holdFrom = a.holdLen = 0; a.driftLive = 0.0f; }
+    for (auto& a : p.acts) { a.passBase = a.holdFrom = a.holdLen = 0; a.driftLive = a.fillLive = 0.0f; a.reverseLive = false; for (auto& l : a.drum.lanes) l.muteQueued = false; }
 }
 
 inline void keepRuntime (Act& to, const Act& from)
 {
     to.passBase = from.passBase; to.driftLive = from.driftLive;
     to.holdFrom = from.holdFrom; to.holdLen = from.holdLen;
+    to.reverseLive = from.reverseLive; to.fillLive = from.fillLive;
+    for (size_t i = 0; i < to.drum.lanes.size(); ++i)
+        to.drum.lanes[i].muteQueued = i < from.drum.lanes.size() && from.drum.lanes[i].muteQueued;
 }
 
 } // namespace gridtheory

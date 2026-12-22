@@ -10,6 +10,7 @@
 #include "../GridTheoryTypes.h"
 
 class BlockComponent : public juce::Component,
+                       public juce::TooltipClient,
                        public juce::Timer
 {
 public:
@@ -19,6 +20,8 @@ public:
     void paint   (juce::Graphics&) override;
     void resized () override;
     void mouseDown (const juce::MouseEvent&) override;
+    juce::String getTooltip() override { return tooltipAt (getMouseXYRelative()); }
+    juce::String tooltipAt (juce::Point<int> p) const;
 
     void timerCallback() override;
 
@@ -40,6 +43,8 @@ public:
     bool getPageFollowsPlayhead() const  { return pageFollowsPlayhead; }
 
     std::function<void()> onBlockChanged;
+    juce::PopupMenu buildCellMenu (int cell);      // of the Block on show
+
 private:
     bool frozen = false;
 public:

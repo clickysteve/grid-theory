@@ -9,6 +9,7 @@
 
 #include "PluginProcessor.h"
 #include "Progression.h"
+#include "SongTools.h"
 #include "PluginEditor.h"
 #include "Controllers/ControllerHub.h"
 #include "Develop.h"
@@ -746,6 +747,7 @@ namespace
             if (c.actIndex == kBlockCellEmpty
                 && c.trig.type == TrigConditionType::None
                 && ! c.retriggerOverride.has_value()
+                && ! followActive (c.follow)
                 && c.pLocks.empty())
                 continue;
             auto* ce = new juce::XmlElement ("Cell");
@@ -753,6 +755,13 @@ namespace
             ce->setAttribute ("act", c.actIndex);
             if (c.retriggerOverride.has_value())
                 ce->setAttribute ("retrigger", *c.retriggerOverride);
+            if (followActive (c.follow))
+            {
+                ce->setAttribute ("plays", c.follow.plays);
+                ce->setAttribute ("then",  c.follow.then);
+                ce->setAttribute ("else",  c.follow.orElse);
+                ce->setAttribute ("oneIn", c.follow.oneIn);
+            }
             writeTrig (*ce, c.trig);
             writePLocks (*ce, c.pLocks);
             xml->addChildElement (ce);
@@ -786,6 +795,10 @@ namespace
                                        cellXml->getIntAttribute ("act", -1));
             if (cellXml->hasAttribute ("retrigger"))
                 c.retriggerOverride = cellXml->getBoolAttribute ("retrigger");
+            c.follow.plays  = (juce::int8) juce::jlimit (1, 16, cellXml->getIntAttribute ("plays", 1));
+            c.follow.then   = (juce::int8) juce::jlimit (kFollowAny, 63, cellXml->getIntAttribute ("then", kFollowOn));
+            c.follow.orElse = (juce::int8) juce::jlimit (kFollowAny, 63, cellXml->getIntAttribute ("else", kFollowAny));
+            c.follow.oneIn  = (juce::int8) juce::jlimit (0, 16, cellXml->getIntAttribute ("oneIn", 0));
             readTrig (*cellXml, c.trig);
             readPLocks (*cellXml, c.pLocks);
         }
@@ -811,6 +824,23 @@ namespace
         xml->setAttribute ("internalBPM",   p.internalBPM);
         xml->setAttribute ("arpInputChannel",       p.arpInputChannel);
         xml->setAttribute ("noteInput",             (int) p.noteInput);
+        xml->setAttribute ("launch",                (int) p.launch);
+        xml->setAttribute ("launchCarryOn",         p.launchCarryOn);
+        if (p.instrument.isNotEmpty()) xml->setAttribute ("instrument", p.instrument);
+        for (const auto& s : p.scenes)
+        {
+            auto* sx = new juce::XmlElement ("Scene");
+            sx->setAttribute ("density",  s.density);
+            sx->setAttribute ("chance",   s.chance);
+            sx->setAttribute ("velocity", s.velocity);
+            sx->setAttribute ("length",   s.length);
+            sx->setAttribute ("swing",    s.swing);
+            sx->setAttribute ("drift",    s.drift);
+            sx->setAttribute ("degrees",  s.degrees);
+            sx->setAttribute ("octave",   s.octave);
+            sx->setAttribute ("lanesOff", s.lanesOff);
+            xml->addChildElement (sx);
+        }
         xml->setAttribute ("ccForActSelect",        p.ccForActSelect);
         xml->setAttribute ("ccChannelForActSelect", p.ccChannelForActSelect);
         xml->setAttribute ("hasInteracted",         p.hasInteracted);
@@ -844,6 +874,13 @@ namespace
         songXml->setAttribute ("loopStart",     p.song.loopStart);
         songXml->setAttribute ("loopEnd",       p.song.loopEnd);
         songXml->setAttribute ("transportMode", (int) p.song.transportMode);
+        if (p.song.energyOn)
+        {
+            juce::StringArray values;
+            for (auto e : p.song.energy) values.add (juce::String ((int) e));
+            songXml->setAttribute ("energy", values.joinIntoString (" "));
+            songXml->setAttribute ("energySteps", p.song.energySteps);
+        }
         for (int i = 0; i < (int) p.song.cells.size(); ++i)
         {
             const auto& c = p.song.cells[i];
@@ -886,6 +923,27 @@ namespace
         p.arpInputChannel        = xml.getIntAttribute ("arpInputChannel", 0);
         p.noteInput              = (Project::NoteInput) juce::jlimit (0, (int) Project::NoteInput::Step,
                                        xml.getIntAttribute ("noteInput", 0));
+        p.launch                 = (Project::Launch) juce::jlimit (0, (int) Project::Launch::PatternEnd, xml.getIntAttribute ("launch", 0));
+        p.launchCarryOn          = xml.getBoolAttribute ("launchCarryOn", false);
+        p.instrument             = xml.getStringAttribute ("instrument");
+        p.scenes                 = {};
+        int sceneIndex = 0;
+        for (auto* sx : xml.getChildWithTagNameIterator ("Scene"))
+        {
+            if (sceneIndex >= 2) break;
+            auto& s = p.scenes[(size_t) sceneIndex++];
+            auto f = [sx] (const char* id, float lo, float hi, float def)
+            { return juce::jlimit (lo, hi, (float) sx->getDoubleAttribute (id, def)); };
+            s.density  = f ("density", -1.0f, 1.0f, 0.0f);
+            s.chance   = f ("chance", 0.0f, 1.0f, 1.0f);
+            s.velocity = f ("velocity", 0.0f, 2.0f, 1.0f);
+            s.length   = f ("length", 0.1f, 2.0f, 1.0f);
+            s.swing    = f ("swing", -1.0f, 1.0f, 0.0f);
+            s.drift    = f ("drift", 0.0f, 1.0f, 0.0f);
+            s.degrees  = juce::jlimit (-14, 14, sx->getIntAttribute ("degrees", 0));
+            s.octave   = juce::jlimit (-2, 2, sx->getIntAttribute ("octave", 0));
+            s.lanesOff = sx->getIntAttribute ("lanesOff", 0) & 0xFFFF;
+        }
         p.ccForActSelect         = xml.getIntAttribute ("ccForActSelect", -1);
         p.ccChannelForActSelect  = xml.getIntAttribute ("ccChannelForActSelect", 0);
         p.hasInteracted          = xml.getBoolAttribute ("hasInteracted", false);
@@ -922,6 +980,15 @@ namespace
             p.song.loopStart     = songXml->getIntAttribute ("loopStart", 0);
             p.song.loopEnd       = songXml->getIntAttribute ("loopEnd", 15);
             p.song.transportMode = (TransportMode) juce::jlimit (0, (int) TransportMode::RandomFree, songXml->getIntAttribute ("transportMode", 0));
+            p.song.energyOn    = songXml->hasAttribute ("energy");
+            p.song.energySteps = songXml->getBoolAttribute ("energySteps", false);
+            p.song.energy.fill (50);
+            if (p.song.energyOn)
+            {
+                const auto values = juce::StringArray::fromTokens (songXml->getStringAttribute ("energy"), false);
+                for (int i = 0; i < juce::jmin (64, values.size()); ++i)
+                    p.song.energy[(size_t) i] = (juce::int8) juce::jlimit (0, 100, values[i].getIntValue());
+            }
             for (auto& c : p.song.cells) c = SongCell{};
             for (auto* ce : songXml->getChildWithTagNameIterator ("Cell"))
             {
@@ -945,7 +1012,7 @@ namespace
 
 // Host automation, in the order readLiveMods takes them.
 static const char* const kLiveModIDs[] = { "transpose", "transposeInKey", "density", "chance",
-                                           "velocity", "noteLength", "swing", "playAct", "drift" };
+                                           "velocity", "noteLength", "swing", "playAct", "drift", "scene" };
 
 GridTheoryProcessor::GridTheoryProcessor()
     : AudioProcessor (
@@ -1023,6 +1090,7 @@ gridtheory::LiveMods GridTheoryProcessor::readLiveMods() const
     m.swing    = v (6) * 0.01f;
     m.act      = juce::roundToInt (v (7)) - 1;
     m.drift    = v (8) * 0.01f;
+    m.scene    = v (9) * 0.01f;
     return m;
 }
 
@@ -1268,7 +1336,7 @@ void GridTheoryProcessor::setCurrentActIndex (int i)
         if ((! project.blockSequencerEnabled
              || project.noteInput == gridtheory::Project::NoteInput::ChooseAct)
             && sequencer.getActiveActIndex() != i)
-            sequencer.forceSwitchToAct (i);
+            sequencer.launchAct (i);
     }
 }
 
@@ -1565,6 +1633,8 @@ void GridTheoryProcessor::swapInKeepingView (gridtheory::Project& incoming)
         // A setting, like the view prefs: undoing a note must not change what
         // the keyboard does.
         const auto  noteInput  = project.noteInput;
+        const auto  launch     = project.launch;
+        const bool  carryOn    = project.launchCarryOn;
 
         // A swap rather than a move-assign. A move-ASSIGN would free the
         // destination's several thousand note vectors right here, inside the
@@ -1583,6 +1653,8 @@ void GridTheoryProcessor::swapInKeepingView (gridtheory::Project& incoming)
         project.chordAssistInversion = caInv;
         project.blockRegionVisible   = blockVis;
         project.noteInput            = noteInput;
+        project.launch               = launch;
+        project.launchCarryOn        = carryOn;
     }
 }
 
@@ -1613,6 +1685,48 @@ bool GridTheoryProcessor::returnToCheckpoint()
     bumpStateVersion();
     markStateDirty();
     return true;
+}
+
+bool GridTheoryProcessor::editProject (const std::function<bool (gridtheory::Project&)>& edit)
+{
+    pushUndoSnapshot();
+    auto copy = std::make_unique<gridtheory::Project>();
+    {
+        const juce::ScopedLock ul (undoLock);       // the snapshot is the live state, and free to read
+        if (undoStack.empty()) return false;
+        *copy = undoStack.back();
+    }
+    if (! edit (*copy))
+    {
+        const juce::ScopedLock ul (undoLock);
+        if (! undoStack.empty()) undoStack.pop_back();
+        return false;
+    }
+    swapInKeepingView (*copy);
+    bumpStateVersion();
+    markStateDirty();
+    return true;
+}
+
+juce::String GridTheoryProcessor::toggleSongRecording()
+{
+    if (! sequencer.isBarLogOn())
+    {
+        { ScopedStateLock sl (getStateLock()); sequencer.startBarLog(); }
+        return sequencer.isPlaying() ? "Pick Acts, mute drums, move the scene fader: it goes into the Song"
+                                     : "Press play in Logic: what you do then goes into the Song";
+    }
+    int n = 0;
+    { ScopedStateLock sl (getStateLock()); n = sequencer.stopBarLog(); }
+    if (n == 0) return "Nothing was played, so the Song is as it was";
+    std::vector<gridtheory::Sequencer::PlayedBar> played;
+    for (int i = 0; i < n; ++i) played.push_back (sequencer.getPlayedBar (i));
+    int used = 0;
+    editProject ([&] (gridtheory::Project& p) { used = gridtheory::songFromBars (p, played.data(), n); return used > 0; });
+    juce::String text = juce::String (used) + (used == 1 ? " bar is" : " bars are") + " in the Song now";
+    if (used < n) text << " (the Song is full, " << (n - used) << " did not fit)";
+    if (! project.songModeEnabled || ! project.blockSequencerEnabled) text << ". Turn on Song and SEQ to hear it";
+    return text;
 }
 
 // Undo and redo are mirror images, so they share one implementation. `from`
@@ -1905,6 +2019,7 @@ GridTheoryProcessor::createParameterLayout()
             juce::ParameterID { "playAct", 2 }, "Play Act", names, 0));
     }
     percent ("drift",      "Drift",          0.0f, 100.0f,   0.0f, 3);
+    percent ("scene",      "Scene Fader",    0.0f, 100.0f,   0.0f, 4);
 
     return { params.begin(), params.end() };
 }

@@ -1253,6 +1253,42 @@ NOT tried in Logic or on hardware, and pluginval was not run locally.
 **Next:** in Logic: type "Am F C G" over a Mono riff, try the ways of following,
 put a key change on a Song cell. Then arranging and performing (items 58-66).
 
+Arranging and performing batch (2026-12-22, v0.28.0; items 58-66 of the report).
+No new permanent buttons: cell menus, a menu on the Song's title row, and one
+docked panel, **Perform** (rail Play menu: Pads / Perform, `UI/PerformPanel.h`,
+`Source/PluginEditorPerform.cpp`).
+**`Source/BlockWalk.h`** = which Block cell sounds after n arrivals. A cell's
+`CellFollow` (plays, then, orElse one time in oneIn) and the Block direction both
+go through it. RULE: never `raw % block.length`; ask BlockWalk. A Song cell lasts
+until the walk is back at its first cell (`blockPassArrivals`).
+**`Source/Perform.h`** `playMods` = scenes, fader, cell locks, energy, held effects
+and automation in ONE `LiveMods` at fire time; nothing is written to a pattern.
+Export has the cell locks and energy, but neither the fader nor held effects.
+**SCENES**: `Project::scenes[2]` + host param `scene` (0..100). Whole steps and
+mutes change over in the middle.
+**HELD EFFECTS** (`HoldFx`): `setHoldFx (mask, from)`, from 0 = screen, 1 = pads,
+both count; they take hold on a step line. Same for `setMutesWait`. Whoever holds
+one must let go: `PerformPanel::letGo`, `ControllerHub::letGoOfPads`.
+**LAUNCHING**: `Project::launch` / `launchCarryOn`; `setCurrentActIndex` ->
+`Sequencer::launchAct`; the queued Act blinks. Works with SEQ off.
+**MUTES**: Shift-click a drum's name queues (`DrumLane::muteQueued`, runtime only);
+they land on the bar after Shift comes up.
+**TO SONG**: the Sequencer logs bars, `processor.toggleSongRecording()` (screen and
+pads) turns them into Blocks and Song cells (`SongTools.h` `songFromBars`).
+`growSong` = the draft from one Block. `processor.editProject` = one undoable edit
+of the whole Project on a copy: use it for anything this size.
+**ENERGY**: `Song::energy` 0..100, 50 = as written; its strip has room only while on.
+**INSTRUMENTS** (`InstrumentProfiles.h`): channel, drum notes, CC names, slide style,
+from the vendors' manuals only; own profiles are files in a folder. Changing a lane's
+note goes through `setLaneNote`, which moves its hits.
+**LAUNCHPAD** 10th view PERFORM (third tap on ACTS). The LinnStrument has none.
+**TESTS**: SequencerSongTests 73-79, LaunchpadTests PERFORM, UISnapshot `arrange`
+(picks every cell menu item, draws, records, uses the pads), scenes `performdrum`,
+`energy`, `padsperform`.
+NOT tried in Logic or on hardware, and pluginval was not run locally.
+**Next:** in Logic: grow a song from a Block, draw its energy, launch Acts on the
+next bar and send that to the Song, hold Reverse, set the TR or Digitakt profile.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC
@@ -1380,7 +1416,7 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Sequencer layers:** Song > Block > Act
 - **Modes:** Mono / Poly / Drum / Arp / Chord
 - **Settings modal tabs:** Presets / MIDI / Clock / Display / Controllers
-- **Controllers:** Launchpad (8 views + on-screen Pads), LinnStrument (scale lights or 16x8 UFM grid)
+- **Controllers:** Launchpad (10 views + on-screen Pads), LinnStrument (scale lights or 16x8 UFM grid)
 - **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Make, Move, Play)
 - **LFOs:** rail Move menu, not a Settings tab
 - **LFOs:** 4 per Act

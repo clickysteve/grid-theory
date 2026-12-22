@@ -191,7 +191,7 @@ inline bool holdActive (const Act& act) { return act.holdLen > 0; }
 inline bool movesSteps (const Act& act)
 {
     const auto& m = act.motion;
-    if (m.pathOn || m.turn != 0 || isPassMode (act.transportMode) || holdActive (act) || driftOf (act) > 0.0f) return true;
+    if (m.pathOn || m.turn != 0 || isPassMode (act.transportMode) || holdActive (act) || act.reverseLive || driftOf (act) > 0.0f) return true;
     for (const auto& r : m.rules) if (r.every > 0 && ruleMovesSteps (r.action)) return true;
     return false;
 }
@@ -234,6 +234,7 @@ inline void movePass (const Act& act, int pass, int slots, int steps, bool rever
         int s = plain[slot];
         if (mirror || mirrorPath) s = steps - 1 - s;
         s = turnedStep (act, juce::jlimit (0, steps - 1, s), steps, heard);
+        if (act.reverseLive) s = steps - 1 - s;
         if (holdActive (act))
         {
             const int from = juce::jlimit (0, steps - 1, (int) act.holdFrom);
