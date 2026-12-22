@@ -98,7 +98,7 @@ int main (int argc, char* argv[])
 {
     if (argc < 3)
     {
-        std::fprintf (stderr, "usage: UISnapshot <out.png> <poly|drum|mod|arp> [theme] [scale]\n");
+        std::fprintf (stderr, "usage: UISnapshot <out.png> <poly|drum|mod|arp|settings> [theme] [scale]\n");
         return 1;
     }
     const juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
@@ -124,6 +124,7 @@ int main (int argc, char* argv[])
     {
         gte->setSnapshotMode (proc->getProject().acts[0].mode);
         if (scene == "mod") gte->setModPageVisible (true);
+        if (scene == "settings") gte->showSettingsForSnapshot (3);
         gte->setSnapshotPlayhead (scene == "drum" ? 6 : 9);
     }
     ed->setSize (1020, 700);

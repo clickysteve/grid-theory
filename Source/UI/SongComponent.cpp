@@ -147,7 +147,7 @@ void SongComponent::paint (juce::Graphics& g)
         // GEM window: title bar (stripes stop short of the page tabs) + frame.
         ui::drawTitleBar (g, { 0, 0, getWidth(), 19 }, "Song", pageTabBounds (0).getX() - 6);
         g.setColour (ui::theme().text);
-        g.drawRect (getLocalBounds(), 1);
+        g.drawRect (getLocalBounds(), 2);
     }
     else
     {

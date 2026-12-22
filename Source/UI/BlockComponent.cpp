@@ -210,7 +210,7 @@ void BlockComponent::paint (juce::Graphics& g)
         {
             ui::drawTitleBar (g, { 0, 0, getWidth(), 19 }, hdr, pageTabBounds (0).getX() - 6);
             g.setColour (ui::theme().text);
-            g.drawRect (getLocalBounds(), 1);
+            g.drawRect (getLocalBounds(), 2);
         }
         else
             g.drawText (hdr, 8, 2, kLabelWidth + 120, 16, juce::Justification::centredLeft);

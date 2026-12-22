@@ -348,13 +348,171 @@ namespace
     // -----------------------------------------------------------------------
     // DisplayTab — toggles for follow-page / follow-act / audition
     // -----------------------------------------------------------------------
+    // Custom palette: six role swatches (desktop, paper, ink, dim, activity,
+    // selection). Click a swatch to edit it live in a colour picker; "from"
+    // copies one of the Slop Factory palettes in as a starting point. Editing
+    // switches to the Custom theme. A contrast note follows slopfactory-core's
+    // rule of thumb (ink at least 4.5:1 on paper).
+    // -----------------------------------------------------------------------
+    class RoleColourEditor : public juce::Component, private juce::ChangeListener
+    {
+    public:
+        RoleColourEditor (juce::Colour start, std::function<void (juce::Colour)> cb)
+            : onChange (std::move (cb))
+        {
+            selector.setCurrentColour (start, juce::dontSendNotification);
+            selector.addChangeListener (this);
+            addAndMakeVisible (selector);
+            setSize (260, 280);
+        }
+        ~RoleColourEditor() override { selector.removeChangeListener (this); }
+        void resized() override { selector.setBounds (getLocalBounds()); }
+
+    private:
+        void changeListenerCallback (juce::ChangeBroadcaster*) override
+        {
+            if (onChange) onChange (selector.getCurrentColour());
+        }
+        juce::ColourSelector selector { juce::ColourSelector::showColourAtTop
+                                      | juce::ColourSelector::showSliders
+                                      | juce::ColourSelector::showColourspace };
+        std::function<void (juce::Colour)> onChange;
+    };
+
+    class PaletteRow : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        explicit PaletteRow (GridTheoryEditor& e) : editor (e) {}
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto& t = ui::theme();
+            auto r = getLocalBounds().reduced (10, 0);
+            g.setColour (textPrimary);
+            g.setFont (juce::FontOptions (15.0f));
+            g.drawText ("Custom palette", r.withHeight (36), juce::Justification::centredLeft);
+
+            for (int i = 0; i < ui::kNumPaletteRoles; ++i)
+            {
+                const auto sw = swatch (i);
+                g.setColour (ui::paletteColour (ui::customThemeIndex(), (ui::PaletteRole) i));
+                g.fillRect (sw);
+                g.setColour (t.text);
+                g.drawRect (sw, hover == i ? 2 : 1);
+            }
+            const auto fr = fromBox();
+            g.setColour (t.text);
+            g.drawRect (fr, hover == 99 ? 2 : 1);
+            g.setFont (ui::font (ui::Role::Mono, 12.0f));
+            g.drawText ("from", fr, juce::Justification::centred);
+
+            const auto ink   = ui::paletteColour (ui::customThemeIndex(), ui::PaletteRole::Ink);
+            const auto paper = ui::paletteColour (ui::customThemeIndex(), ui::PaletteRole::Paper);
+            const float cr = ui::contrastRatio (ink, paper);
+            juce::String note = "Ink on paper " + juce::String (cr, 1) + ":1";
+            if (cr < 4.5f) note << "  (low: aim for 4.5:1 or more)";
+            g.setColour (sectionLabel);
+            g.setFont (ui::font (ui::Role::Caption, 11.0f));
+            g.drawText (note, r.withTrimmedTop (34).withHeight (16), juce::Justification::centredLeft);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            int h = -1;
+            for (int i = 0; i < ui::kNumPaletteRoles; ++i)
+                if (swatch (i).contains (e.getPosition())) h = i;
+            if (fromBox().contains (e.getPosition())) h = 99;
+            if (h != hover)
+            {
+                hover = h;
+                setTooltip (h >= 0 && h < ui::kNumPaletteRoles
+                                ? juce::String (ui::paletteRoleName ((ui::PaletteRole) h))
+                                : h == 99 ? juce::String ("Start from a palette") : juce::String());
+                repaint();
+            }
+        }
+        void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            for (int i = 0; i < ui::kNumPaletteRoles; ++i)
+                if (swatch (i).contains (e.getPosition())) { editRole (i); return; }
+            if (fromBox().contains (e.getPosition()))
+                showFromMenu();
+        }
+
+        std::function<void()> onChanged;
+
+    private:
+        juce::Rectangle<int> swatch (int i) const
+        {
+            const int size = 22, gap = 6;
+            const int x0 = getWidth() - 10 - 52 - 10 - ui::kNumPaletteRoles * (size + gap) + gap;
+            return { x0 + i * (size + gap), 7, size, size };
+        }
+        juce::Rectangle<int> fromBox() const { return { getWidth() - 10 - 52, 7, 52, 22 }; }
+
+        // Editing the palette selects the Custom theme.
+        static void applyCustom (GridTheoryEditor& ed)
+        {
+            if (ui::themeIndex() != ui::customThemeIndex())
+                ed.setThemeIndex (ui::customThemeIndex());
+            else
+                ed.applyTheme();
+        }
+
+        void editRole (int i)
+        {
+            const auto role = (ui::PaletteRole) i;
+            juce::Component::SafePointer<GridTheoryEditor> ed (&editor);
+            juce::Component::SafePointer<PaletteRow> self (this);
+            auto content = std::make_unique<RoleColourEditor> (
+                ui::paletteColour (ui::customThemeIndex(), role),
+                [ed, self, role] (juce::Colour c)
+                {
+                    if (ed == nullptr) return;
+                    ui::setCustomColour (role, c);
+                    applyCustom (*ed);
+                    if (self != nullptr && self->onChanged) self->onChanged();
+                });
+            // Parent the call-out to the editor's window, so it closes with
+            // the plugin UI instead of outliving it on the desktop.
+            auto* top = getTopLevelComponent();
+            juce::CallOutBox::launchAsynchronously (std::move (content),
+                                                    top->getLocalArea (this, swatch (i)), top);
+        }
+
+        void showFromMenu()
+        {
+            juce::PopupMenu menu;
+            juce::Component::SafePointer<GridTheoryEditor> ed (&editor);
+            juce::Component::SafePointer<PaletteRow> self (this);
+            for (int i = 1; i < ui::customThemeIndex(); ++i)
+                menu.addItem (ui::themeName (i), [ed, self, i]
+                {
+                    if (ed == nullptr) return;
+                    ui::copyPaletteToCustom (i);
+                    applyCustom (*ed);
+                    if (self != nullptr && self->onChanged) self->onChanged();
+                });
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+        }
+
+        GridTheoryEditor& editor;
+        int hover = -1;
+    };
+
+    // -----------------------------------------------------------------------
     class DisplayTab : public juce::Component
     {
     public:
         explicit DisplayTab (GridTheoryEditor& e) : editor (e)
         {
-            for (auto* r : { &auditionRow, &pageRow, &actRow, &scaleRow, &themeRow })
+            for (juce::Component* r : { (juce::Component*) &auditionRow, (juce::Component*) &pageRow,
+                                        (juce::Component*) &actRow, (juce::Component*) &scaleRow,
+                                        (juce::Component*) &themeRow, (juce::Component*) &paletteRow })
                 addAndMakeVisible (r);
+            paletteRow.onChanged = [this] { refresh(); };
             themeRow.onClick = [this]
             {
                 // Per machine, not per project. Classic first, then the Slop
@@ -373,8 +531,10 @@ namespace
                 };
                 add (0);
                 menu.addSectionHeader ("Slop Factory");
-                for (int i = 1; i < ui::numThemes(); ++i)
+                for (int i = 1; i < ui::customThemeIndex(); ++i)
                     add (i);
+                menu.addSeparator();
+                add (ui::customThemeIndex());
                 menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&themeRow));
             };
             auditionRow.onClick = [this] { editor.toggleAudition(); refresh(); };
@@ -407,6 +567,8 @@ namespace
             scaleRow   .setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
             themeRow   .setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
+            paletteRow .setBounds (r.removeFromTop (54));
         }
         void refresh()
         {
@@ -415,6 +577,7 @@ namespace
             actRow     .setValue (editor.isFollowActiveActEnabled()  ? "On" : "Off");
             scaleRow   .setValue (juce::String (juce::roundToInt (editor.getUiScale() * 100.0f)) + "%");
             themeRow   .setValue (ui::themeName (ui::themeIndex()));
+            paletteRow .repaint();
         }
 
     private:
@@ -424,6 +587,7 @@ namespace
         ClickRow actRow      { "Grid follows active Act",    "Off" };
         ClickRow scaleRow    { "UI scale (click to cycle)",  "100%" };
         ClickRow themeRow    { "Theme",                      "Classic" };
+        PaletteRow paletteRow { editor };
     };
 
 }
@@ -477,6 +641,19 @@ SettingsPanel::~SettingsPanel() = default;
 
 void SettingsPanel::paint (juce::Graphics& g)
 {
+    if (ui::theme().oneBit)
+    {
+        // 1-bit: no dimmed backdrop (that is a grey). A GEM dialog instead:
+        // paper box, 2px ink frame, solid 4px ink drop shadow.
+        g.setColour (panelBorder);
+        g.fillRect (panelBounds.translated (4, 4));
+        g.setColour (panelColour);
+        g.fillRect (panelBounds);
+        g.setColour (panelBorder);
+        g.drawRect (panelBounds, 2);
+    }
+    else
+    {
     // Backdrop — dim the entire editor behind us.
     g.fillAll (overlayColour);
 
@@ -486,6 +663,7 @@ void SettingsPanel::paint (juce::Graphics& g)
     g.fillRoundedRectangle (panelBounds.toFloat(), corner);
     g.setColour (panelBorder);
     g.drawRoundedRectangle (panelBounds.toFloat().reduced (0.5f), corner, 1.5f);
+    }
 
     // Title — important: don't mutate panelBounds here (resized() owns it).
     auto titleStrip = panelBounds.withHeight (44);

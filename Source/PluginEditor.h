@@ -45,6 +45,8 @@ public:
     // MOD page (LFOs) — swaps in over the Act grid from the left rail. Public
     // so menus elsewhere can jump straight to it.
     void setModPageVisible (bool shouldShow);
+    // Snapshot tool: open Settings on a tab (3 = Display).
+    void showSettingsForSnapshot (int tab) { toolsButton.onClick(); settingsPanel.showTab (tab); }
     bool isModPageVisible() const      { return lfoPanel.isVisible(); }
 
     // UI scale (100%..150%) — persisted on the Project, applied as a

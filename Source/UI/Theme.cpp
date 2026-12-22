@@ -3,6 +3,7 @@
 #include "Theme.h"
 #include <BinaryData.h>
 #include <map>
+#include <cmath>
 
 namespace gridtheory::ui
 {
@@ -94,7 +95,7 @@ namespace
         t.variationLine = ink; t.variationText = ink;
 
         t.controlRadius = 0.0f; t.cellRadius = 0.0f; t.noteRadius = 0.0f; t.panelRadius = 0.0f;
-        t.noteStyle = NoteStyle::Dither; t.buttonStyle = ButtonStyle::Outline;
+        t.noteStyle = NoteStyle::Block; t.buttonStyle = ButtonStyle::Outline;
         t.dashedEmptyCells = false;
 
         t.uiFace = Face::Tiny5; t.uiBoldFace = Face::Tiny5Bold;
@@ -116,19 +117,83 @@ namespace
         { "Rave",         0xFF05010A, 0xFF0D0716, 0xFF3FF3FF, 0xFF7A3F9E, 0xFFFF2BD6, 0xFFFF2BD6 },
         { "Paper",        0xFF8C8170, 0xFFF4ECD8, 0xFF2B2622, 0xFF8F846F, 0xFFB8431F, 0xFF2B2622 },
     };
-    constexpr size_t kNumThemes = 1 + std::size (kSlopPalettes);
+    constexpr size_t kNumSlop   = std::size (kSlopPalettes);
+    constexpr size_t kNumThemes = 1 + kNumSlop + 1;   // Classic, palettes, Custom
+    constexpr size_t kCustom    = kNumThemes - 1;
 
-    const std::array<Theme, kNumThemes>& allThemes()
+    juce::File customPaletteFile()
     {
-        static const std::array<Theme, kNumThemes> themes = []
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("AMFAS").getChildFile ("Grid Theory").getChildFile ("ui-custom-palette.txt");
+    }
+
+    // Six "role #rrggbb" lines; missing or bad lines keep the Atari default.
+    SlopPalette& customPalette()
+    {
+        static SlopPalette p = []
+        {
+            SlopPalette c = kSlopPalettes[0];
+            c.name = "Custom";
+            const auto f = customPaletteFile();
+            if (f.existsAsFile())
+            {
+                juce::StringArray lines;
+                lines.addLines (f.loadFileAsString());
+                juce::uint32* slots[] = { &c.desktop, &c.paper, &c.ink, &c.dim, &c.activity, &c.selection };
+                for (int i = 0; i < juce::jmin (kNumPaletteRoles, lines.size()); ++i)
+                {
+                    const auto hex = lines[i].fromLastOccurrenceOf ("#", false, false).trim();
+                    if (hex.length() == 6 && hex.containsOnly ("0123456789abcdefABCDEF"))
+                        *slots[i] = 0xFF000000u | (juce::uint32) hex.getHexValue32();
+                }
+            }
+            return c;
+        }();
+        return p;
+    }
+
+    std::array<Theme, kNumThemes>& allThemes()
+    {
+        static std::array<Theme, kNumThemes> themes = []
         {
             std::array<Theme, kNumThemes> a;
             a[0] = makeClassic();
-            for (size_t i = 0; i < std::size (kSlopPalettes); ++i)
+            for (size_t i = 0; i < kNumSlop; ++i)
                 a[i + 1] = makeSlop (kSlopPalettes[i]);
+            a[kCustom] = makeSlop (customPalette());
             return a;
         }();
         return themes;
+    }
+
+    juce::uint32& roleSlot (SlopPalette& p, PaletteRole r)
+    {
+        switch (r)
+        {
+            case PaletteRole::Desktop:   return p.desktop;
+            case PaletteRole::Paper:     return p.paper;
+            case PaletteRole::Ink:       return p.ink;
+            case PaletteRole::Dim:       return p.dim;
+            case PaletteRole::Activity:  return p.activity;
+            case PaletteRole::Selection: break;
+        }
+        return p.selection;
+    }
+
+    void saveCustomPalette()
+    {
+        auto& p = customPalette();
+        juce::String text;
+        for (int i = 0; i < kNumPaletteRoles; ++i)
+        {
+            const auto r = (PaletteRole) i;
+            text << paletteRoleName (r) << " #"
+                 << juce::String::toHexString ((int) (roleSlot (p, r) & 0xFFFFFFu)).paddedLeft ('0', 6)
+                 << "\n";
+        }
+        const auto f = customPaletteFile();
+        f.getParentDirectory().createDirectory();
+        f.replaceWithText (text);
     }
 
     int  currentIndex = 0;
@@ -180,6 +245,61 @@ int         numThemes()            { return (int) allThemes().size(); }
 const char* themeName (int index)  { return allThemes()[(size_t) juce::jlimit (0, numThemes() - 1, index)].name; }
 const Theme& theme()               { return allThemes()[(size_t) currentIndex]; }
 int         themeIndex()           { return currentIndex; }
+
+const char* paletteRoleName (PaletteRole r)
+{
+    switch (r)
+    {
+        case PaletteRole::Desktop:   return "desktop";
+        case PaletteRole::Paper:     return "paper";
+        case PaletteRole::Ink:       return "ink";
+        case PaletteRole::Dim:       return "dim";
+        case PaletteRole::Activity:  return "activity";
+        case PaletteRole::Selection: break;
+    }
+    return "selection";
+}
+
+int customThemeIndex() { return (int) kCustom; }
+
+juce::Colour paletteColour (int themeIndex, PaletteRole r)
+{
+    if (themeIndex == (int) kCustom)
+        return juce::Colour (roleSlot (customPalette(), r));
+    const int i = juce::jlimit (1, (int) kNumSlop, themeIndex) - 1;   // Classic -> Atari
+    auto p = kSlopPalettes[(size_t) i];
+    return juce::Colour (roleSlot (p, r));
+}
+
+void setCustomColour (PaletteRole r, juce::Colour c)
+{
+    roleSlot (customPalette(), r) = c.withAlpha (1.0f).getARGB();
+    allThemes()[kCustom] = makeSlop (customPalette());
+    saveCustomPalette();
+}
+
+void copyPaletteToCustom (int fromThemeIndex)
+{
+    for (int i = 0; i < kNumPaletteRoles; ++i)
+        roleSlot (customPalette(), (PaletteRole) i) = paletteColour (fromThemeIndex, (PaletteRole) i).getARGB();
+    allThemes()[kCustom] = makeSlop (customPalette());
+    saveCustomPalette();
+}
+
+float contrastRatio (juce::Colour a, juce::Colour b)
+{
+    auto lum = [] (juce::Colour c)
+    {
+        auto ch = [] (juce::uint8 v)
+        {
+            const float x = (float) v / 255.0f;
+            return x <= 0.03928f ? x / 12.92f : std::pow ((x + 0.055f) / 1.055f, 2.4f);
+        };
+        return 0.2126f * ch (c.getRed()) + 0.7152f * ch (c.getGreen()) + 0.0722f * ch (c.getBlue());
+    };
+    const float la = lum (a), lb = lum (b);
+    return (juce::jmax (la, lb) + 0.05f) / (juce::jmin (la, lb) + 0.05f);
+}
 
 void loadSavedThemeOnce()
 {
@@ -280,47 +400,6 @@ juce::Colour laneColour (juce::uint32 storedArgb, int laneIndex)
 
 namespace gridtheory::ui
 {
-
-namespace
-{
-    // 4x4 tiles; '#' = ink.
-    const char* ditherRows (Dither d)
-    {
-        switch (d)
-        {
-            case Dither::Grey:      return "#.#..#.##.#..#.#";
-            case Dither::LightGrey: return "#.....#.#.....#.";
-            case Dither::Dots:      return ".....#..........";
-            case Dither::Hatch:     return "...#..#..#..#...";
-        }
-        return "................";
-    }
-
-    const juce::Image& ditherTile (Dither d, juce::Colour ink)
-    {
-        static std::map<std::pair<int, juce::uint32>, juce::Image> tiles;
-        const auto key = std::make_pair ((int) d, ink.getARGB());
-        if (auto it = tiles.find (key); it != tiles.end())
-            return it->second;
-
-        juce::Image img (juce::Image::ARGB, 4, 4, true);
-        const char* rows = ditherRows (d);
-        for (int y = 0; y < 4; ++y)
-            for (int x = 0; x < 4; ++x)
-                if (rows[y * 4 + x] == '#')
-                    img.setPixelAt (x, y, ink);
-        return tiles.emplace (key, img).first->second;
-    }
-}
-
-void fillDither (juce::Graphics& g, juce::Rectangle<float> r, Dither d, juce::Colour ink)
-{
-    if (r.isEmpty()) return;
-    juce::Graphics::ScopedSaveState save (g);
-    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
-    g.setFillType (juce::FillType (ditherTile (d, ink), juce::AffineTransform()));
-    g.fillRect (r);
-}
 
 int drawTitleBar (juce::Graphics& g, juce::Rectangle<int> bar, const juce::String& title,
                   int fillRight)

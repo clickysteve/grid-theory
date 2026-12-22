@@ -25,14 +25,14 @@ namespace gridtheory::ui
 enum class NoteStyle
 {
     Gloss,    // Classic: velocity as alpha, top highlight, darker gate tail
-    Dither    // 1-bit: ink frame, fill solid / 50% / 25% dither by velocity
+    Block     // 1-bit: solid pad; soft notes a hollow 2px frame; inverts under the playhead
 };
 
 // How buttons / chips are drawn by the LookAndFeel.
 enum class ButtonStyle
 {
     Chip,     // Classic: filled rounded rect + 1px border
-    Outline   // 1-bit: square 1px frame on paper; on / pressed = inverted
+    Outline   // 1-bit: square 1px frame on paper; on / pressed = inverted; disabled = no frame
 };
 
 // Embedded typefaces (Resources/Fonts, all SIL OFL). System = JUCE default.
@@ -187,9 +187,9 @@ struct Theme
     ButtonStyle buttonStyle = ButtonStyle::Chip;
     bool  dashedEmptyCells = true;
 
-    // 1-bit mode (Atari ST / GEM): greys become dither patterns (playhead,
-    // muted steps, Acts in use), panels get 1px ink frames on a desktop
-    // colour, and Song / Block / Acts / LFO headers become GEM title bars.
+    // 1-bit mode (Atari ST / GEM): no greys or in-between shades. Solid
+    // ruled grid, solid pads, a lit playhead column that inverts the notes,
+    // 2px ink frames on a desktop colour, GEM title bars on Song / Block.
     bool  oneBit        = false;
     juce::Colour desktop { 0xFF000000 };  // behind the panels (oneBit only)
 
@@ -232,27 +232,29 @@ juce::Typeface::Ptr typefaceForDefaultSans (bool bold);
 // theme's slot; a user-picked colour is returned as stored.
 juce::Colour laneColour (juce::uint32 storedArgb, int laneIndex);
 
+// ---- Slop Factory palettes ------------------------------------------------
+// The six shared roles of slopfactory-core's palette model. The last theme,
+// "Custom", is built from a user palette that is edited live and saved per
+// machine beside the theme choice (ui-custom-palette.txt).
+enum class PaletteRole { Desktop, Paper, Ink, Dim, Activity, Selection };
+constexpr int kNumPaletteRoles = 6;
+const char*  paletteRoleName (PaletteRole);
+int          customThemeIndex();
+// A Slop theme's role colour (any index but Classic's; Classic returns the
+// Atari palette, so "start from" always has something sensible).
+juce::Colour paletteColour (int themeIndex, PaletteRole);
+// Rebuilds the Custom theme in place and saves it. Callers re-apply the
+// theme (GridTheoryEditor::applyTheme) to repaint.
+void         setCustomColour (PaletteRole, juce::Colour);
+void         copyPaletteToCustom (int fromThemeIndex);
+// WCAG contrast ratio, 1..21 (slopfactory-core asks ink >= 4.5 on paper,
+// dim >= 1.6, activity and selection >= 2).
+float        contrastRatio (juce::Colour a, juce::Colour b);
+
 // ---- 1-bit helpers (used when theme().oneBit) ------------------------------
-enum class Dither
-{
-    Grey,       // 50% checkerboard
-    LightGrey,  // 25%: one pixel in four, staggered
-    Dots,       // 1 in 16
-    Hatch       // 1px diagonal lines
-};
-
-// Fills r with a dither pattern in `ink` (transparent elsewhere), aligned to
-// the component's own pixel grid. Cheap: a tiled 4x4 image, built once per
-// (pattern, colour).
-void fillDither (juce::Graphics& g, juce::Rectangle<float> r, Dither d, juce::Colour ink);
-inline void fillDither (juce::Graphics& g, juce::Rectangle<int> r, Dither d, juce::Colour ink)
-{
-    fillDither (g, r.toFloat(), d, ink);
-}
-
 // A GEM window title bar across `bar` (paper background, ink line below):
 // the title in a tab with a slanted right edge, the rest of the bar filled
-// with a dither up to fillRight (pass bar.getRight() for the whole bar).
+// with horizontal rules up to fillRight (pass bar.getRight() for the whole bar).
 // Returns the x where the title tab ends.
 int drawTitleBar (juce::Graphics& g, juce::Rectangle<int> bar, const juce::String& title,
                   int fillRight);

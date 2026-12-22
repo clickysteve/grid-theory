@@ -221,18 +221,12 @@ namespace
                     {
                         g.setColour (t.control);
                         g.fillRect (box);
+                        // Disabled = no frame at all: it reads as a plain
+                        // label, which is the strongest "not now" in 1-bit.
                         if (b.isEnabled())
                         {
                             g.setColour (t.controlBorder);
-                            g.drawRect (box, shouldDrawButtonAsHighlighted ? 2 : 1);
-                        }
-                        else
-                        {
-                            const auto c = t.controlBorder;
-                            ui::fillDither (g, box.withHeight (1), ui::Dither::Grey, c);
-                            ui::fillDither (g, box.withTop (box.getBottom() - 1), ui::Dither::Grey, c);
-                            ui::fillDither (g, box.withWidth (1), ui::Dither::Grey, c);
-                            ui::fillDither (g, box.withLeft (box.getRight() - 1), ui::Dither::Grey, c);
+                            g.drawRect (box, shouldDrawButtonAsHighlighted ? 3 : 2);
                         }
                     }
                     break;
@@ -246,7 +240,7 @@ namespace
             if (ui::theme().buttonStyle != ui::ButtonStyle::Outline)
                 return LookAndFeel_V4::drawButtonText (g, b, highlighted, down);
 
-            // 1-bit: text is always full ink (disabled shows in the frame),
+            // 1-bit: text is always full ink (disabled shows by losing the frame),
             // inverted while held.
             const bool inverted = b.getToggleState() || down;
             g.setFont (getTextButtonFont (b, b.getHeight()));
@@ -256,7 +250,7 @@ namespace
         }
 
         // 1-bit: no greys. A disabled combo keeps full-strength text in the
-        // dim role and shows its state with a dotted frame instead.
+        // dim role and simply loses its frame.
         void drawComboBox (juce::Graphics& g, int width, int height, bool down,
                            int bx, int by, int bw, int bh, juce::ComboBox& box) override
         {
@@ -271,20 +265,31 @@ namespace
             if (box.isEnabled())
             {
                 g.setColour (ink);
-                g.drawRect (r, 1);
-            }
-            else
-            {
-                ui::fillDither (g, r.withHeight (1), ui::Dither::Grey, ink);
-                ui::fillDither (g, r.withTop (r.getBottom() - 1), ui::Dither::Grey, ink);
-                ui::fillDither (g, r.withWidth (1), ui::Dither::Grey, ink);
-                ui::fillDither (g, r.withLeft (r.getRight() - 1), ui::Dither::Grey, ink);
+                g.drawRect (r, 2);
             }
             // Down-pointing pixel triangle.
             const int ax = width - 13, ay = height / 2 - 2;
             g.setColour (ink);
             for (int i = 0; i < 4; ++i)
                 g.fillRect (ax + i, ay + i, 7 - 2 * i, 1);
+        }
+
+        // 1-bit tabs: flat, 2px frame, the front tab inverted. (V4 draws a
+        // gradient, i.e. greys.)
+        void drawTabButton (juce::TabBarButton& b, juce::Graphics& g, bool over, bool down) override
+        {
+            const auto& t = ui::theme();
+            if (! t.oneBit)
+                return LookAndFeel_V4::drawTabButton (b, g, over, down);
+            const auto r = b.getActiveArea();
+            const bool front = b.isFrontTab();
+            g.setColour (front ? t.controlOn : t.control);
+            g.fillRect (r);
+            g.setColour (t.controlBorder);
+            g.drawRect (r, over && ! front ? 3 : 2);
+            g.setColour (front ? t.controlOnText : t.controlText);
+            g.setFont (getTabButtonFont (b, (float) r.getHeight()));
+            g.drawText (b.getButtonText(), r, juce::Justification::centred, false);
         }
 
         void drawLabel (juce::Graphics& g, juce::Label& label) override
@@ -2671,14 +2676,14 @@ void GridTheoryEditor::paintOneBitDesktop (juce::Graphics& g)
     g.setColour (ink);
     g.fillRect (0, 47, w, 1);
 
-    // Windows: paper with a 1px ink frame and a 1px paper halo on the desktop.
+    // Windows: paper with a 2px ink frame and a 1px paper halo on the desktop.
     auto window = [&] (juce::Rectangle<int> r)
     {
         if (r.isEmpty()) return;
         g.setColour (paper);
         g.fillRect (r.expanded (1));
         g.setColour (ink);
-        g.drawRect (r, 1);
+        g.drawRect (r, 2);
     };
     if (! leftRailR.isEmpty())
         window (leftRailR.withTrimmedTop (3).withTrimmedBottom (3).reduced (3, 0));

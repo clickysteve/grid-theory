@@ -415,6 +415,30 @@ Block LEN/RATE chips shorten the label to its initial when a wide face
 would overprint the value. Classic renders identical to 0.7.x apart from
 the version string (checked with UISnapshot at 2x, all three scenes).
 **Next:** pick a default in Logic (Classic is still the default).
+Bold grid + Custom palette (2026-12-22, v0.9.0): Steve rejected the boxed
+steps and the dither ("shades of grey, the dotted things, lots of bits in
+between ... I want contrast", think Launchpad). The oneBit grid is a RULED
+SHEET again: solid 1px step/row rules (dim), 2px beat and octave rules and a
+2px frame (ink), no beat-group ground. Notes are `NoteStyle::Block`: solid
+pads, velocity < 0.5 a hollow 2px frame, 2px gate stem. Playhead = a solid
+lit column in the activity colour (no sweep line); notes under it are
+redrawn clipped to the column in paper-on-activity (`oneBitPlayheadCol`),
+i.e. they invert. Muted steps and past-lane-end cells use
+`drawOneBitHatch` (solid 45-degree rules). `fillDither`/`Dither` are DELETED;
+there is no dither left anywhere. Disabled controls lose their frame (no
+dotted frames). Buttons, combos, tabs, windows and Song/Block frames are 2px.
+Settings in oneBit: no grey backdrop, a GEM dialog (2px frame + 4px solid
+shadow); flat inverted tabs (`drawTabButton`). CUSTOM PALETTE: last theme
+"Custom", built by `makeSlop` from a user palette saved per machine in
+`ui-custom-palette.txt` (six "role #rrggbb" lines, Atari default). The
+theme table is now mutable (`allThemes()` non-const); `setCustomColour` /
+`copyPaletteToCustom` rebuild that slot in place, and `ThemeColour` proxies
+pick it up live. UI: Settings > Display > "Custom palette" row: six
+swatches open a `juce::ColourSelector` in a CallOutBox parented to the
+editor window (so it cannot outlive the plugin UI); "from" copies a preset;
+an ink-on-paper contrast note (WCAG ratio, aim 4.5:1). Editing switches to
+Custom. UISnapshot gained a `settings` scene (Display tab).
+**Next:** try it in Logic; pick a default.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
