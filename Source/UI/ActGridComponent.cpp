@@ -249,11 +249,11 @@ void ActGridComponent::setPlayheadRaw (int raw, double actStepPos)
                 if (actStepPos >= 0.0)
                 {
                     const int laneRaw = (int) std::floor (actStepPos * clk.num / clk.den + 1.0e-6);
-                    step = applyTransportMode (laneRaw, len, act.transportMode);
+                    step = actTransport (act, laneRaw, len);
                 }
             }
             else if (len != al)
-                step = applyTransportMode (raw, len, act.transportMode);
+                step = actTransport (act, raw, len);
         }
         const int old = lanePlayheadStep[(size_t) i];
         if (step == old) continue;
@@ -465,6 +465,33 @@ juce::Rectangle<int> ActGridComponent::cellBounds (int col, int row) const
     int y = full.getY() + (rc - 1 - row) * rh;
     int x = col * cw + labelColumnWidth();
     return { x + kGridPadX, y + kGridPadY, cw - 2 * kGridPadX, rh - 2 * kGridPadY };
+}
+
+int ActGridComponent::columnWidth() const
+{
+    return juce::jmax (1, (gridArea().getWidth() - labelColumnWidth()) / juce::jmax (1, colCount()));
+}
+
+bool ActGridComponent::endsWhereDrawn (const Act& act, const Note& n)
+{
+    return (act.mode == Mode::Mono && ! n.slide) || act.mode == Mode::Poly;
+}
+
+int ActGridComponent::endSnapParts (const Act& act, const Note& n)
+{
+    return endsWhereDrawn (act, n) ? ui::stepLines() : 1;
+}
+
+bool ActGridComponent::onNoteEnd (int x, const Act& act, const Note& n, int originCol, int row) const
+{
+    const int span = juce::jlimit (1, colCount() - originCol, juce::jmax (1, n.lengthSteps));
+    if (std::abs (x - cellBounds (originCol + span - 1, row).getRight()) <= 6) return true;
+    if (endSnapParts (act, n) < 2) return false;
+    // With lines inside steps a note can also be grabbed where it stops
+    // sounding. A narrower zone, so the rest of the step still clicks.
+    const float ends = (float) juce::jmax (1, n.lengthSteps) * juce::jlimit (0.05f, 1.0f, n.gate);
+    const float endX = (float) labelColumnWidth() + ((float) originCol + ends) * (float) columnWidth();
+    return std::abs ((float) x - endX) <= (float) juce::jlimit (2, 6, columnWidth() / 6);
 }
 
 int ActGridComponent::rowAtY (int y) const
@@ -1036,6 +1063,34 @@ void ActGridComponent::paint (juce::Graphics& g)
         }
     }
 
+    // Beat rules every four of the steps the pattern was written in, so
+    // splitting the steps does not move them.
+    const int beat = 4 * gridSplitOf (act);
+
+    // Lines inside steps (Settings > Display). Only where a note has an end
+    // to line up with them, and only while there is room.
+    const int  parts     = act.mode == Mode::Drum ? 1 : ui::stepLines();
+    const auto stepClip  = g.getClipBounds();
+    auto drawStepLines = [&] (bool ticks)
+    {
+        if (parts < 2 || cw / parts < 4) return;
+        const int tick = juce::jmax (2, rh / 4);
+        for (int c = 0; c < colCount(); ++c)
+        {
+            const int x0 = labelColumnWidth() + c * cw;
+            if (x0 + cw < stepClip.getX() || x0 > stepClip.getRight()) continue;
+            for (int i = 1; i < parts; ++i)
+            {
+                const int x = x0 + juce::roundToInt ((float) (cw * i) / (float) parts);
+                if (! ticks) { g.fillRect (x, gridTop, 1, rc * rh); continue; }
+                // Ruler ticks on the row rules: a full line would read as
+                // another step.
+                for (int r = 0; r < rc; ++r)
+                    g.fillRect (x, gridTop + (r + 1) * rh - tick, 1, tick);
+            }
+        }
+    };
+
     if (ui::theme().oneBit)
     {
         // Slop Factory: a bold ruled sheet. Solid lines only, no dither and
@@ -1050,13 +1105,14 @@ void ActGridComponent::paint (juce::Graphics& g)
 
         g.setColour (T.gridLine);
         for (int c = 1; c < colCount(); ++c)
-            if (c % 4 != 0)
+            if (c % beat != 0)
                 g.fillRect (gx0 + c * cw, gridTop, 1, gh);
         for (int r = 1; r < rc; ++r)
             g.fillRect (gx0, gridTop + r * rh, gw, 1);
+        drawStepLines (true);
 
         g.setColour (T.beatLine);
-        for (int c = 4; c < colCount(); c += 4)
+        for (int c = beat; c < colCount(); c += beat)
             g.fillRect (gx0 + c * cw - 1, gridTop, 2, gh);
 
         if (act.mode == Mode::Poly || act.mode == Mode::Mono || act.mode == Mode::Arp)
@@ -1080,15 +1136,18 @@ void ActGridComponent::paint (juce::Graphics& g)
         // Beat-group backgrounds
         for (int c = 0; c < colCount(); ++c)
         {
-            int beatGroup = c / 4;
+            int beatGroup = c / beat;
             auto x = labelColumnWidth() + c * cw;
             g.setColour ((beatGroup % 2 == 0) ? gridAltColour : gridBgColour);
             g.fillRect (x, gridTop, cw, rc * rh);
         }
 
+        g.setColour (ui::theme().gridLine.withMultipliedAlpha (0.35f));
+        drawStepLines (false);
+
         // Beat lines
         g.setColour (beatLine);
-        for (int c = 4; c < colCount(); c += 4)
+        for (int c = beat; c < colCount(); c += beat)
         {
             int x = labelColumnWidth() + c * cw;
             g.drawLine ((float) x, (float) gridTop, (float) x, (float) (gridTop + rc * rh), 1.0f);
@@ -1150,7 +1209,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 // colour, and the notes it passes over are drawn inverted
                 // (see oneBitPlayheadCol in the note pass). No sweep line.
                 // Stop short of a 2px beat rule on the right.
-                const int right = x + cw - (((localPlayhead + 1) % 4 == 0) ? 1 : 0);
+                const int right = x + cw - (((localPlayhead + 1) % beat == 0) ? 1 : 0);
                 oneBitPlayheadCol = juce::Rectangle<int>::leftTopRightBottom (x + 1, gridTop, right, gridTop + rc * rh);
                 g.setColour (ui::theme().playheadFill);
                 g.fillRect (oneBitPlayheadCol);
@@ -1303,18 +1362,25 @@ void ActGridComponent::paint (juce::Graphics& g)
             const float vel = juce::jlimit (0.35f, 1.0f, n.velocity);
             const float nr = T.noteRadius;
 
-            // Gate: the released part of the FINAL step the note covers (a
-            // short gate on a 3-step note shrinks the tail of step 3, not the
-            // middle).
+            // Gate: the note sounds for its gate's share of ALL the steps it
+            // covers (that is what the engine plays), and the pad ends there.
             // Drums are triggers: most drum sounds ignore the note length, so
-            // a Drum note is always one full pad.
+            // a Drum note is always one full pad. A Mono slide holds until the
+            // next note whatever its gate, so it is full too.
             int tailW = 0;
-            if (n.gate < 0.95f && act.mode != Mode::Drum)
+            if (act.mode != Mode::Drum && ! (n.slide && act.mode == Mode::Mono))
             {
-                const float tailCut = 1.0f - juce::jlimit (0.05f, 1.0f, n.gate);  // 0..0.95
-                tailW = juce::jmax (0, juce::jmin ((int) ((float) endRect.getWidth() * tailCut),
-                                                   rect.getWidth() - 4));
+                // The end can fall before the last visible column, or before
+                // this page altogether.
+                // (Each column of an Arp note is a trigger with its own gate.)
+                const float gate   = juce::jlimit (0.05f, 1.0f, n.gate);
+                const float sounds = act.mode == Mode::Arp ? (float) (noteSpan - 1) + gate : (float) noteSpan * gate;
+                if ((float) step + sounds <= (float) visFrom) continue;
+                const float silent = (float) (visTo + 1) - ((float) step + sounds);
+                if (silent > 0.055f)   // the default gate counts as full
+                    tailW = juce::jlimit (0, juce::jmax (0, rect.getWidth() - 4), (int) (silent * (float) cw));
             }
+            const bool showGap = tailW > 0 && ui::showNoteGaps();
 
             if (T.noteStyle == ui::NoteStyle::Gloss)
             {
@@ -1326,7 +1392,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 // the note, which read as random dark bits on most cells: the
                 // default gate is 0.5, so almost every note had one.)
                 const auto body = rect.withTrimmedRight (tailW);
-                if (tailW > 0)
+                if (showGap)
                 {
                     g.setColour (col.withMultipliedAlpha (0.38f));
                     g.fillRoundedRectangle (rect.toFloat(), nr);
@@ -1337,7 +1403,7 @@ void ActGridComponent::paint (juce::Graphics& g)
 
                 // Subtle top-edge highlight gives cells a touch of depth.
                 {
-                    auto hl = rect.toFloat();
+                    auto hl = (showGap ? rect : body).toFloat();
                     hl = hl.removeFromTop (juce::jmin (2.0f, hl.getHeight() * 0.25f));
                     g.setColour (juce::Colours::white.withAlpha (0.10f));
                     g.fillRoundedRectangle (hl, nr);
@@ -1367,7 +1433,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                         g.setColour (ink);
                         g.fillRect (body);
                     }
-                    if (tailW > 1)
+                    if (showGap && tailW > 1)
                     {
                         g.setColour (ink);
                         g.fillRect (body.getRight(), rect.getCentreY() - 1, tailW - 1, 2);
@@ -1383,8 +1449,9 @@ void ActGridComponent::paint (juce::Graphics& g)
             }
 
             // Visual cue for the right-edge resize handle — a thin brighter stripe
-            // in the same hue as the note.
-            if (spanSteps >= 1 && T.noteStyle == ui::NoteStyle::Gloss)
+            // in the same hue as the note. Not in the empty space after a short
+            // note; its edge still grabs (the cursor changes there).
+            if (spanSteps >= 1 && (tailW == 0 || showGap) && T.noteStyle == ui::NoteStyle::Gloss)
             {
                 g.setColour (base.brighter (0.25f).withAlpha (0.8f));
                 g.fillRect (rect.getRight() - 2, rect.getY() + 2, 2, rect.getHeight() - 4);
@@ -1416,7 +1483,9 @@ void ActGridComponent::paint (juce::Graphics& g)
             if (n.probability < 0.995f && visFrom == juce::jmax (0, step))
             {
                 const auto& probFont = ui::font (ui::Role::Mono, 9.0f, true);
-                const auto first = startRect.toFloat();
+                // With the gap left empty, the label has to fit on the pad.
+                const auto first = (showGap ? startRect
+                                            : startRect.getIntersection (rect.withTrimmedRight (tailW))).toFloat();
                 g.setColour (ui::theme().noteInk.withAlpha (0.85f));
                 if (first.getWidth() >= 22.0f && first.getHeight() >= 12.0f)
                 {
@@ -1938,11 +2007,7 @@ void ActGridComponent::mouseMove (const juce::MouseEvent& e)
         if (covering.noteIdx < (int) s.notes.size())
         {
             const auto& n = s.notes[(size_t) covering.noteIdx];
-            int span = juce::jlimit (1, colCount() - covering.originStep, juce::jmax (1, n.lengthSteps));
-            auto startR = cellBounds (covering.originStep, row);
-            auto endR   = cellBounds (covering.originStep + span - 1, row);
-            int rightEdge = startR.getUnion (endR).getRight();
-            if (std::abs (e.x - rightEdge) <= 6)
+            if (onNoteEnd (e.x, act, n, covering.originStep, row))
             {
                 setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
                 return;
@@ -2387,13 +2452,7 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
         const auto& s = act.steps[(size_t) (covering.originStep + pageStep0())];
         const auto& n = s.notes[(size_t) covering.noteIdx];
         int span = juce::jlimit (1, colCount() - covering.originStep, juce::jmax (1, n.lengthSteps));
-        auto startRect = cellBounds (covering.originStep, row);
-        auto endRect   = cellBounds (covering.originStep + span - 1, row);
-        auto fullRect  = startRect.getUnion (endRect);
-
-        int rightEdge = fullRect.getRight();
-        const int grabWidth = 6;
-        if (std::abs (e.x - rightEdge) <= grabWidth)
+        if (onNoteEnd (e.x, act, n, covering.originStep, row))
         {
             // Begin resize drag — grabbed the right edge of an existing note.
             dragStep              = covering.originStep;
@@ -2690,6 +2749,7 @@ void ActGridComponent::mouseDrag (const juce::MouseEvent& e)
             // and snap lengthSteps so the note ends at that column. While we're
             // extending, remove any pre-existing same-row notes inside the new
             // span so they don't double-trigger.
+            const float endedAt = (float) juce::jmax (1, note.lengthSteps) * juce::jlimit (0.05f, 1.0f, note.gate);
             int colNow = colAtX (e.x);
             if (colNow < dragStep) colNow = dragStep;    // never shrink past origin
             const int maxCol = colCount() - 1;
@@ -2701,9 +2761,34 @@ void ActGridComponent::mouseDrag (const juce::MouseEvent& e)
             int newLen = juce::jlimit (1,
                                        juce::jmin (colCount() - dragStep, kMaxCols - absDragStep),
                                        colNow - dragStep + 1);
-            if (newLen != note.lengthSteps)
+            const int oldLen = juce::jmax (1, note.lengthSteps);
+            float newGate = note.gate;
+            const int  parts = endSnapParts (act, note);
+            const bool free  = e.mods.isAltDown();
+            if (parts > 1 || (free && endsWhereDrawn (act, note)))
+            {
+                // Lines inside steps: the note ends on the nearest line, or
+                // exactly under the mouse with Alt held. A whole number of
+                // steps stops just short, like a freshly placed note.
+                const int   maxLen = juce::jmin (colCount() - dragStep, kMaxCols - absDragStep);
+                const float x      = (float) (e.x - labelColumnWidth()) / (float) columnWidth() - (float) dragStep;
+                float ends = juce::jlimit (free ? 0.05f : 1.0f / (float) parts, (float) maxLen,
+                                           free ? x : std::round (x * (float) parts) / (float) parts);
+                newLen = juce::jlimit (1, maxLen, (int) std::ceil (ends - 1.0e-3f));
+                if (ends > (float) newLen - 0.05f) ends = (float) newLen - 0.05f;
+                newGate = juce::jlimit (0.05f, 1.0f, ends / (float) newLen);
+            }
+            else if (newLen != oldLen && endsWhereDrawn (act, note))
+            {
+                // Whole steps: keep the note's end where it was inside its
+                // last step, so it ends in the step it was dragged to.
+                const float inLast = juce::jlimit (0.05f, 1.0f, endedAt - std::ceil (endedAt - 1.0e-3f) + 1.0f);
+                newGate = ((float) (newLen - 1) + inLast) / (float) newLen;
+            }
+            if (newLen != oldLen || std::abs (newGate - note.gate) > 1.0e-4f)
             {
                 note.lengthSteps = newLen;
+                note.gate        = newGate;
 
                 // Sweep notes in the resized region: any same-row note from
                 // dragStep+1..dragStep+newLen-1 gets removed so the resized
@@ -2760,8 +2845,17 @@ void ActGridComponent::mouseDrag (const juce::MouseEvent& e)
 
             note.velocity = juce::jlimit (0.01f, 1.0f,
                                           dragStartVelocity + (float) dy / 120.0f);
-            note.gate = juce::jlimit (0.05f, 1.0f,
-                                      dragStartGate + (float) dx / 200.0f);
+            float gate = juce::jlimit (0.05f, 1.0f, dragStartGate + (float) dx / 200.0f);
+            const int parts = endSnapParts (act, note);
+            if (parts > 1 && ! e.mods.isAltDown())
+            {
+                // Snap to the lines, but leave the gate alone in a drag that
+                // is only about velocity.
+                const float snapped = std::round (gate * (float) parts) / (float) parts;
+                gate = std::abs (dx) < 12 ? dragStartGate
+                                          : juce::jlimit (1.0f / (float) parts, 0.95f, snapped);
+            }
+            note.gate = gate;
             changed = true;
         }
     }

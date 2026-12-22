@@ -648,6 +648,8 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
     // Act step boundaries — swing + per-step timing nudge shift the audible
     // fire time by up to +/- half a step, so scan a widened base range and
     // keep only the boundaries whose EFFECTIVE time lands in this window.
+    // On a split grid those halves are of the original, longer step.
+    const double reach = gridSplitOf (currentAct);
     //
     // Per-lane rate: each distinct lane clock gets its own walk on its own
     // step grid (lane step = Act step * den / num), anchored at the same
@@ -667,9 +669,9 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             const LaneClock clk = clocks[ci];
             const double stepPpq = actStepPpq * clk.actStepsPerLaneStep();
             const int rawLo = juce::jmax (0, (int) std::ceil (
-                (windowStart - actAnchorPpq - stepPpq) / stepPpq - 1.0e-9));
+                (windowStart - actAnchorPpq - reach * stepPpq) / stepPpq - 1.0e-9));
             const int rawHi = (int) std::floor (
-                (windowEnd - actAnchorPpq + 0.5 * stepPpq) / stepPpq + 1.0e-9);
+                (windowEnd - actAnchorPpq + 0.5 * reach * stepPpq) / stepPpq + 1.0e-9);
             for (int raw = rawLo; raw <= rawHi; ++raw)
             {
                 const double base = actAnchorPpq + (double) raw * stepPpq;
@@ -678,12 +680,10 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
                 {
                     // Swing per group: lanes with their own swing are
                     // grouped apart (see laneStepGroups).
-                    const double swing = swingOffsetPpq (raw, stepPpq, groups[gi].swing);
+                    const double swing = actSwingPpq (currentAct, raw, stepPpq, groups[gi].swing);
                     const int stepIdx = groups[gi].stepIdx;
                     const double eff = base + swing
-                               + (double) juce::jlimit (-0.5f, 0.5f,
-                                     currentAct.steps[(size_t) juce::jlimit (0, 63, stepIdx)]
-                                         .timingNudge) * stepPpq;
+                               + stepNudge (currentAct, stepIdx) * stepPpq;
                     if (eff >= windowStart && eff < windowEnd)
                         boundaries.push_back ({ eff, base, 2, groups[gi].laneMask, clk });
                 }
@@ -703,16 +703,15 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             const LaneClock clk = canonRate (v);
             const double stepPpq = actStepPpq * clk.actStepsPerLaneStep();
             const double anchor  = actAnchorPpq + canonDelayPpq (v, actStepPpq);
-            const int rawLo = (int) std::ceil  ((windowStart - anchor - stepPpq) / stepPpq - 1.0e-9);
-            const int rawHi = (int) std::floor ((windowEnd - anchor + 0.5 * stepPpq) / stepPpq + 1.0e-9);
+            const int rawLo = (int) std::ceil  ((windowStart - anchor - reach * stepPpq) / stepPpq - 1.0e-9);
+            const int rawHi = (int) std::floor ((windowEnd - anchor + 0.5 * reach * stepPpq) / stepPpq + 1.0e-9);
             for (int raw = rawLo; raw <= rawHi; ++raw)
             {
                 const double base = anchor + (double) raw * stepPpq;
                 if (base < actAnchorPpq - 1.0e-6) continue;
                 const int idx = rhythmStepAt (currentAct, canonWrapRaw (currentAct, raw), v.reverse);
-                const double eff = base + swingOffsetPpq (raw, stepPpq, currentAct.microTiming)
-                                 + (double) juce::jlimit (-0.5f, 0.5f,
-                                       currentAct.steps[(size_t) idx].timingNudge) * stepPpq;
+                const double eff = base + actSwingPpq (currentAct, raw, stepPpq, currentAct.microTiming)
+                                 + stepNudge (currentAct, idx) * stepPpq;
                 if (eff >= windowStart && eff < windowEnd)
                     boundaries.push_back ({ eff, base, 3, kAllLanesMask, clk, vi });
             }
@@ -1044,8 +1043,7 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
     if (clock.isUnity())
     {
         // The playhead everyone sees is the rhythm's; CC lanes follow the Act.
-        const int actStep = juce::jlimit (0, 63, applyTransportMode (rawStep, actLength (act),
-                                                                     act.transportMode));
+        const int actStep = juce::jlimit (0, 63, actTransport (act, rawStep, actLength (act)));
         currentActStep = juce::jlimit (0, 63, rhythmStepAt (act, rawStep));
         currentActRaw  = juce::jmax (0, rawStep);
 
@@ -1158,7 +1156,7 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
     juce::Random* trigRng = &random;
     if (chanceLocked (act))
     {
-        lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(), sIdx, 0,
+        lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(), chanceStep (act, sIdx), 0,
                                                      chancePass (st.playCount, act.chanceLoop),
                                                      kSaltStepTrig));
         trigRng = &lockRandom;
@@ -1199,14 +1197,14 @@ void Sequencer::onCanonVoice (int voice, int rawStep, int sampleOffset, juce::Mi
     if (! stepIsOnset (step)) { prev = false; return; }
 
     TrigEvalState st;
-    st.playCount     = raw / juce::jmax (1, transportPeriod (rhythmLength (act), act.transportMode)) + 1;
+    st.playCount     = raw / juce::jmax (1, transportPeriod (act, rhythmLength (act))) + 1;
     st.prevFired     = prev;
     st.onceFiredEver = st.playCount > 1;
     st.fillActive    = fillActive;
     juce::Random* rng = &random;
     if (chanceLocked (act))
     {
-        lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, actIdx, sIdx, 0,
+        lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, actIdx, chanceStep (act, sIdx), 0,
                                                      chancePass (st.playCount, act.chanceLoop),
                                                      kSaltStepTrig));
         rng = &lockRandom;
@@ -1264,7 +1262,7 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
             int lowBit = 0;
             while (lowBit < kOrphanLaneBit && ((laneMask >> lowBit) & 1u) == 0) ++lowBit;
             const int pc = lanePlayCount[(size_t) lowBit][(size_t) sIdx] + 1;
-            const auto h = chanceKey (act.chanceSeed, actIdx, sIdx, 0,
+            const auto h = chanceKey (act.chanceSeed, actIdx, chanceStep (act, sIdx), 0,
                                       chancePass (pc, act.chanceLoop), kSaltStepTrig);
             groupRoll = chanceUnit (h) * 100.0f < tc.percent;
         }
@@ -1457,6 +1455,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     // pick an arp rate ≥ step rate which is what musically makes sense.
     int arpRateMul = (act.mode == Mode::Arp) ? arpRateMultiplier (act) : 1;
     int totalFires = ratchet * arpRateMul;
+    const int ratchetSpan = ratchetSpanOf (act, step, juce::jlimit (0, 63, stepIdx), pl.overrideRatchet);
     double stepPpq     = 4.0 / (double) juce::jmax (1, act.seqRateDivision)
                        * juce::jlimit (0.25, 4.0, stepScale);
     double stepSamples = stepPpq * samplesPerQuarter;
@@ -1615,7 +1614,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     {
         // Later repeats go through the event queue: they are spaced in
         // musical time and usually belong to a later buffer.
-        const RatchetHit hit = ratchetShapeAt (step, r, totalFires);
+        const RatchetHit hit = ratchetShapeAt (step, r, totalFires, ratchetSpan);
         const double delay = r == 0 ? 0.0 : hit.start * stepSamples;
 
         bool firedThisRatchet = false;
@@ -1649,7 +1648,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             if (effProb < 1.0f)
             {
                 const float roll = locked
-                    ? chanceUnit (chanceKey (act.chanceSeed, activeActIndex.load(), sIdx,
+                    ? chanceUnit (chanceKey (act.chanceSeed, activeActIndex.load(), chanceStep (act, sIdx),
                                              noteKey, lockPass, kSaltNoteProb))
                     : random.nextFloat();
                 if (roll > effProb)
@@ -1690,12 +1689,12 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                 if (locked && act.velocityJitter > 0.0f)
                 {
                     lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(),
-                                                                 sIdx, noteKey | (resIdx << 16),
+                                                                 chanceStep (act, sIdx), noteKey | (resIdx << 16),
                                                                  lockPass, kSaltVelJitter));
                     velRng = &lockRandom;
                 }
                 ++resIdx;
-                float v = applyVelocityCurve (n.velocity, sIdx,
+                float v = applyVelocityCurve (n.velocity, accentStep (act, sIdx),
                                               act.velocityCurve,
                                               act.velocityJitter,
                                               *velRng);
@@ -1731,7 +1730,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                 double hold = baseDur * (double) gate;
                 if (applySlide)
                     hold = (totalFires == 1 ? slideHoldSteps (act, ctx.raw, sIdx, effectiveSteps)
-                                            : slideHoldSteps (act, ctx.raw, sIdx, 1) - hit.start)
+                                            : slideHoldSteps (act, ctx.raw, sIdx, ratchetSpan) - hit.start)
                          * stepSamples;
                 emitNote (emitChan, emitPitch, v, hold, sampleOffset, delay, midi,
                           applySlide, applySlide && act.slideStyle == kSlideBend);

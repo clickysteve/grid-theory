@@ -924,7 +924,11 @@ v0.18.0 on main) and the generation batch below are one tree now. The Voices
 panel, voice / loop marks and the transpose tags are themed (new token
 `cellLock`; 1-bit: steps past the rhythm loop hatched UNDER the notes, canon
 voices outlined columns, marks on stamped Song / Block cells in paper). **Gates**:
-short notes in 1-bit keep the solid pad + thin 2px line for the silent part.
+a short note's pad stops where the sound does and the rest of the step is
+left EMPTY (Steve: silence is space, not a line). Settings > Display > "Mark
+the silence after short notes" (machine pref `ui-note-gaps.txt`, default off,
+`ui::showNoteGaps()`) brings back the 1-bit line / Classic faded tail. Mono
+slides draw full (they hold to the next note).
 DRUM notes are always one full pad in every theme (Steve: drums are triggers).
 UISnapshot scenes `mono` (every gate length + slides) and `voices`.
 Generation batch (2026-12-22, v0.19.0; built as v0.16.0 beside the themes, renumbered in the merge), picked by Steve from the review:
@@ -969,6 +973,29 @@ forums, not a manual. Untested on hardware.
 **Next:** in Logic: Acid on a TD-3 (accents, slides), a x4 ratchet with
 Speed up + Climb, Pitch loop 5 over 16 steps, Voice 2 three steps late a
 third up, one Act stamped four times with cell transposes.
+Finer steps batch (2026-12-22, v0.20.0): **LINES INSIDE STEPS** (Settings >
+Display, `ui::stepLines()`, machine pref `ui-step-lines.txt`, off / 2 / 3 / 4):
+ticks on the row rules in 1-bit themes, faint lines in Classic, not in Drum.
+Mono / Poly note ends snap to them (`endSnapParts`), Alt = free. **NOTE ENDS
+ARE DRAWN WHERE THEY SOUND**: the engine plays `lengthSteps * gate`, but the
+grid used to draw `lengthSteps - 1 + gate`, so long notes with a short gate
+looked longer than they were. Playback is unchanged; the drawing is fixed, and
+an edge drag now sets the gate too so the note ends in the step you drag to.
+**SPLIT STEPS** (rate menu, `Source/GridSplit.h`, `splitCurrentAct`): doubles
+steps, length and rate, same sound. What is measured in steps doubles there;
+what COUNTS steps (swing, transport modes, accents, locked chance, nudge
+range) reads `Act::gridSplit` through `actTransport` / `actSwingPpq` /
+`accentStep` / `chanceStep` / `stepNudge` in SeqHelpers.h. RULE: never call
+`applyTransportMode` or `swingOffsetPpq` directly for an Act. Split ratchets
+keep their timing through `GridStep::ratchetSpan` (still 80 bytes). Drum pads
+stay one step wide, so their note-off comes sooner. Not split: Arp (columns
+are triggers), over 32 steps, finer than 1/32T. The other modes' stashed
+patterns split too (a stashed Arp pattern only sounds the same if it fired an
+even number of times per step); steps past 32 that were not playing are lost
+(undo brings them back). SequencerSongTests 41 splits 240 random Acts (twice
+where possible) and compares every note.
+**Next:** in Logic: Lines at 4, drag note ends; split a swung bassline, add
+notes in between.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

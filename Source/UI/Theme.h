@@ -224,6 +224,18 @@ void              setTheme (int index);   // message thread only
 void              loadSavedThemeOnce();
 void              saveThemeChoice (int index);
 
+// Whether the grid marks the silent rest of the step after a short note (a
+// thin line in the 1-bit themes, a faded tail in Classic). Off by default:
+// the pad just stops where the sound does. Per machine, like the theme;
+// loaded by loadSavedThemeOnce().
+bool              showNoteGaps();
+void              setShowNoteGaps (bool on, bool save = true);
+
+// Lines inside each step of the Act grid: how many parts they cut a step
+// into (1 = no lines, 2..4). Note ends snap to them. Per machine, as above.
+int               stepLines();
+void              setStepLines (int parts, bool save = true);
+
 // Font for a role, cached per (role, size, bold). Safe to call from paint:
 // returns a reference into a cache that is rebuilt only on setTheme().
 const juce::Font& font (Role role, float size, bool bold = false);

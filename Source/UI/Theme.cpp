@@ -261,6 +261,17 @@ namespace
     int  currentIndex = (int) kStage;   // Stage is the default look
     bool themeChosen  = false;
 
+    bool noteGaps = false;
+    int  stepParts = 1;
+
+    juce::File noteGapsFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("AMFAS").getChildFile ("Grid Theory").getChildFile ("ui-note-gaps.txt");
+    }
+
+    juce::File stepLinesFile() { return noteGapsFile().getSiblingFile ("ui-step-lines.txt"); }
+
     juce::File themeSettingsFile()
     {
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
@@ -419,11 +430,35 @@ void loadSavedThemeOnce()
 {
     if (themeChosen) return;
     themeChosen = true;
+    noteGaps = noteGapsFile().loadFileAsString().trim() == "on";
+    stepParts = juce::jlimit (1, 4, stepLinesFile().loadFileAsString().getIntValue());
     const auto f = themeSettingsFile();
     if (! f.existsAsFile()) return;
     const auto name = f.loadFileAsString().trim();
     for (int i = 0; i < numThemes(); ++i)
         if (name == themeName (i)) { setTheme (i); return; }
+}
+
+bool showNoteGaps() { return noteGaps; }
+
+void setShowNoteGaps (bool on, bool save)
+{
+    noteGaps = on;
+    if (! save) return;
+    const auto f = noteGapsFile();
+    f.getParentDirectory().createDirectory();
+    f.replaceWithText (on ? "on" : "off");
+}
+
+int stepLines() { return stepParts; }
+
+void setStepLines (int parts, bool save)
+{
+    stepParts = juce::jlimit (1, 4, parts);
+    if (! save) return;
+    const auto f = stepLinesFile();
+    f.getParentDirectory().createDirectory();
+    f.replaceWithText (juce::String (stepParts));
 }
 
 void saveThemeChoice (int index)

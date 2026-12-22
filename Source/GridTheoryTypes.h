@@ -364,12 +364,16 @@ struct GridStep
     juce::int8         ratchetCurve = 0;          // -100 slows down .. 100 speeds up
     juce::int8         ratchetFade  = 0;          // -100 fades out .. 100 builds up
     juce::int8         ratchetPitch = 0;          // scale steps added per repeat, -7..7
+    // How many steps the repeats are spread over: 1, or more after the Act's
+    // steps were split (GridSplit.h), so a split ratchet keeps its timing.
+    juce::int8         ratchetSpan  = 1;
 
     std::vector<PLock> pLocks;
     bool               muted      = false;
     bool               chordStab  = false;        // Arp mode: play all held notes on this step
 
-    // Per-step timing nudge in fractions of a step (-0.5 .. 0.5). Applied on
+    // Per-step timing nudge in fractions of a step (-0.5 .. 0.5, times the
+    // Act's gridSplit). Applied on
     // top of the Act's swing at boundary time — the Humanize tool writes
     // small random nudges here so timing feel is baked, visible, and
     // undoable rather than re-rolled every pass.
@@ -544,6 +548,11 @@ struct Act
     // but skipped at playback (and visually dimmed). Max 64.
     int           length          = 16;
     int           pageCount       = 1;            // 1..4, derived from length
+
+    // Steps of this grid per step of the pattern as it was written: 1, or
+    // 2 / 4 / 8 after "Split steps" (GridSplit.h). Swing, transport modes, accents
+    // and locked chance keep counting the original steps.
+    int           gridSplit       = 1;
 
     // Routing
     int           midiChannel     = 1;            // 1..16

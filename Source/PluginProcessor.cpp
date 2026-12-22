@@ -157,6 +157,7 @@ namespace
             if (step.ratchetCurve != 0) s->setAttribute ("rCurve", (int) step.ratchetCurve);
             if (step.ratchetFade  != 0) s->setAttribute ("rFade",  (int) step.ratchetFade);
             if (step.ratchetPitch != 0) s->setAttribute ("rPitch", (int) step.ratchetPitch);
+            if (step.ratchetSpan  > 1)  s->setAttribute ("rSpan",  (int) step.ratchetSpan);
             writeTrig (*s, step.trig);
             for (const auto& n : step.notes)
             {
@@ -192,12 +193,13 @@ namespace
             step.ratchetCount = stepXml->getIntAttribute ("ratchet", 1);
             step.muted        = stepXml->getBoolAttribute ("muted", false);
             step.chordStab    = stepXml->getBoolAttribute ("chordStab", false);
-            step.timingNudge  = juce::jlimit (-0.5f, 0.5f,
+            step.timingNudge  = juce::jlimit (-4.0f, 4.0f,   // half a step, times gridSplit (stepNudge)
                                     (float) stepXml->getDoubleAttribute ("nudge", 0.0));
             readTrig (*stepXml, step.trig);
             step.ratchetCurve = (juce::int8) juce::jlimit (-100, 100, stepXml->getIntAttribute ("rCurve", 0));
             step.ratchetFade  = (juce::int8) juce::jlimit (-100, 100, stepXml->getIntAttribute ("rFade", 0));
             step.ratchetPitch = (juce::int8) juce::jlimit (-7, 7, stepXml->getIntAttribute ("rPitch", 0));
+            step.ratchetSpan  = (juce::int8) juce::jlimit (1, 8, stepXml->getIntAttribute ("rSpan", 1));
             step.notes.clear();
             for (auto* noteXml : stepXml->getChildWithTagNameIterator ("Note"))
             {
@@ -265,6 +267,7 @@ namespace
         xml->setAttribute ("midiChannel",     act.midiChannel);
         xml->setAttribute ("seqRateDivision", act.seqRateDivision);
         xml->setAttribute ("length",          act.length);
+        if (act.gridSplit > 1) xml->setAttribute ("gridSplit", act.gridSplit);
         xml->setAttribute ("transportMode",   (int) act.transportMode);
 
         // Arp + Chord per-Act settings — these were silently dropped before
@@ -460,6 +463,7 @@ namespace
         act.seqRateDivision = juce::jlimit (1, 128,
                                   xml.getIntAttribute ("seqRateDivision", 16));
         act.length          = juce::jlimit (1, 64, xml.getIntAttribute ("length", 16));
+        act.gridSplit       = juce::jlimit (1, 8, xml.getIntAttribute ("gridSplit", 1));
         act.transportMode   = (TransportMode) xml.getIntAttribute ("transportMode", 0);
 
         // Arp + Chord settings (absent in older saves -> struct defaults).

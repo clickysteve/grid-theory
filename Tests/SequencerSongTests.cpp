@@ -12,6 +12,7 @@
 #include "ActVoices.h"
 #include "MidiExport.h"
 #include "Generators.h"
+#include "GridSplit.h"
 #include <iostream>
 #include <map>
 #include <memory>
@@ -281,6 +282,26 @@ namespace
                         + " p" + std::to_string (b[i].pitch) + " v" + std::to_string (b[i].vel);
             CHECK (why.empty(), std::string (what) + " (buffer " + std::to_string (bs) + "): export matches playback: " + why);
         }
+    }
+
+    // Plays Act 0, splits its steps, plays it again: the same notes at the
+    // same times (note ends too, except drums, which are triggers).
+    std::string splitDifference (Project& project, double quarters, int bs)
+    {
+        auto a = playLive (project, quarters, bs);
+        if (! splitSteps (project.acts[0])) return "did not split";
+        auto b = playLive (project, quarters, bs);
+        sortNotes (a); sortNotes (b);
+        const bool drum = project.acts[0].mode == Mode::Drum;
+        if (a.empty() || a.size() != b.size()) return std::to_string (a.size()) + " notes before, " + std::to_string (b.size()) + " after";
+        for (size_t i = 0; i < a.size(); ++i)
+            if (std::abs (a[i].on - b[i].on) > 0.0005 || a[i].pitch != b[i].pitch || a[i].ch != b[i].ch || a[i].vel != b[i].vel
+                || (! drum && a[i].off > 0 && b[i].off > 0 && std::abs (a[i].off - b[i].off) > 0.0005))
+                return "note " + std::to_string (i) + ": before " + std::to_string (a[i].on) + "-" + std::to_string (a[i].off)
+                     + " p" + std::to_string (a[i].pitch) + " v" + std::to_string (a[i].vel)
+                     + ", after " + std::to_string (b[i].on) + "-" + std::to_string (b[i].off)
+                     + " p" + std::to_string (b[i].pitch) + " v" + std::to_string (b[i].vel);
+        return {};
     }
 
     Act& soloAct (Project& p, Mode mode, int length)
@@ -1398,6 +1419,128 @@ int main()
         adoptGenSettings (a, g);
         CHECK (a.slideStyle == kSlideLegato, "acid: slides become overlap-only");
         checkExportMatches (*p, 4.0, "acid line");
+    }
+
+    // --- 41. Split steps: twice the steps, the same sound --------------------
+    // Random Acts using everything at once, so features are also checked
+    // against each other.
+    int splitCount = 0;
+    for (int seed = 1; seed <= 240; ++seed)
+    {
+        juce::Random r (seed);
+        auto p = std::make_unique<Project>();
+        const Mode modes[] { Mode::Mono, Mode::Poly, Mode::Drum };
+        const Mode mode = modes[seed % 3];
+        const int lens[] { 16, 8, 12, 7, 32, 5 };
+        auto& a = soloAct (*p, mode, lens[r.nextInt (6)]);
+        const int rates[] { 16, 8, 12, 24, 4 };
+        a.seqRateDivision = rates[r.nextInt (5)];
+        a.transportMode   = (TransportMode) r.nextInt (4);
+        a.microTiming     = r.nextBool() ? r.nextFloat() : 0.0f;
+        a.velocityCurve   = (VelocityCurve) r.nextInt (6);
+        a.slideStyle      = r.nextInt (2);
+        const int kit[] { 36, 38, 42, 46 };
+        for (int s = 0; s < a.length; ++s)
+        {
+            if (r.nextInt (3) == 0) continue;
+            auto& st = a.steps[(size_t) s];
+            const int count = mode == Mode::Mono ? 1 : 1 + r.nextInt (2);
+            for (int k = 0; k < count; ++k)
+            {
+                Note n;
+                n.pitch       = mode == Mode::Drum ? kit[(r.nextInt (2) + 2 * k) % 4] : 48 + 12 * k + r.nextInt (12);
+                n.velocity    = 0.2f + 0.8f * r.nextFloat();
+                n.gate        = 0.1f + 0.85f * r.nextFloat();
+                n.lengthSteps = mode == Mode::Drum || r.nextInt (3) ? 1 : 1 + r.nextInt (4);
+                n.slide       = mode == Mode::Mono && r.nextInt (4) == 0;
+                n.probability = r.nextInt (5) == 0 ? 0.5f : 1.0f;
+                st.notes.push_back (n);
+            }
+            if (r.nextInt (4) == 0)
+            {
+                const int counts[] { 2, 3, 4, 6, 8 };
+                st.ratchetCount = counts[r.nextInt (5)];
+                st.ratchetCurve = (juce::int8) (r.nextInt (201) - 100);
+                st.ratchetFade  = (juce::int8) (r.nextInt (201) - 100);
+                st.ratchetPitch = (juce::int8) (r.nextInt (5) - 2);
+            }
+            if (r.nextInt (3) == 0) st.timingNudge = r.nextFloat() - 0.5f;
+            if (r.nextInt (6) == 0) st.pLocks.push_back ({ plock_id::gate, 0.3f });
+            if (r.nextInt (8) == 0) st.pLocks.push_back ({ plock_id::ratchet, 3.0f });
+            const int t = r.nextInt (8);
+            if (t == 0) { st.trig.type = TrigConditionType::Percent; st.trig.percent = 50.0f; }
+            if (t == 1) { st.trig.type = TrigConditionType::Ratio; st.trig.ratioN = 1; st.trig.ratioM = 2; }
+            if (t == 2) st.trig.type = TrigConditionType::NotFirst;
+        }
+        Note anchor; anchor.pitch = mode == Mode::Drum ? 36 : 48;
+        if (a.steps[0].notes.empty()) a.steps[0].notes.push_back (anchor);
+        a.chanceLoop = 4; a.chanceSeed = (juce::uint32) seed; a.velocityJitter = r.nextBool() ? 0.6f : 0.0f;
+        if (mode != Mode::Drum)
+        {
+            if (r.nextInt (3) == 0) a.loops.rhythmLen = 1 + r.nextInt (a.length);
+            if (r.nextInt (3) == 0) a.loops.pitchLen  = 1 + r.nextInt (a.length);
+            if (r.nextInt (3) == 0) a.loops.velLen    = 1 + r.nextInt (a.length);
+            a.loops.perStep = r.nextBool();
+            for (int v = 0; v < 2; ++v)
+                if (r.nextInt (3) == 0)
+                {
+                    auto& c = a.canon[(size_t) v];
+                    c.on = true; c.delaySteps = r.nextInt (12); c.rateNum = 1 + r.nextInt (4); c.rateDen = 1 + r.nextInt (4);
+                    c.reverse = r.nextBool(); c.invert = r.nextBool(); c.transpose = r.nextInt (9) - 4; c.channel = 2 + v;
+                }
+        }
+        else
+        {
+            for (auto& lane : a.drum.lanes)
+            {
+                if (r.nextInt (3) == 0) lane.length = 1 + r.nextInt (a.length);
+                if (r.nextInt (4) == 0) { lane.rateNum = 1 + r.nextInt (3); lane.rateDen = 1 + r.nextInt (3); }
+                if (r.nextInt (4) == 0) lane.swing = r.nextFloat();
+            }
+        }
+        if (seed % 5 == 0)
+        {
+            a.lfos[0].depth = 0.4f;
+            a.lfos[0].internalTargetParamID = seed % 2 ? lfo_target::gate : lfo_target::velocity;
+        }
+        const int bs = seed % 2 ? 512 : 96;
+        auto why = splitDifference (*p, 11.0, bs);
+        if (why.empty() && splitBlocker (a) == nullptr) { ++splitCount; why = splitDifference (*p, 11.0, bs); if (! why.empty()) why = "second split: " + why; }
+        CHECK (why.empty(), "split, seed " + std::to_string (seed) + ": " + why);
+    }
+    CHECK (splitCount > 50, "split: enough Acts were split twice");
+
+    // A split Act also exports what it plays, and can take notes in between.
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        a.microTiming = 0.6f;
+        for (int s = 0; s < 16; s += 2) put (a, s, 48 + s);
+        put (a, 3, 70).slide = true; put (a, 4, 72);
+        a.steps[6].ratchetCount = 3; a.steps[6].ratchetCurve = 50;
+        a.steps[8].timingNudge = -0.45f;
+        a.ccLanes[0].cc = 74; a.ccLanes[0].values[0] = 10; a.ccLanes[0].values[5] = 90;
+        a.canon[0].on = true; a.canon[0].channel = 2; a.canon[0].reverse = true; a.canon[0].delaySteps = 0;
+        CHECK (splitSteps (a), "splits");
+        CHECK (a.length == 32 && a.seqRateDivision == 32 && a.gridSplit == 2, "32 steps of 1/32");
+        CHECK (a.ccLanes[0].values[0] == 10 && a.ccLanes[0].values[10] == 90 && a.ccLanes[0].values[5] == -1, "CC values moved with their steps");
+        put (a, 21, 90);
+        checkExportMatches (*p, 4.0, "split Act");
+        a.canon[0].on = false; a.steps[8].timingNudge = 0.0f; a.microTiming = 0.0f;
+        double at = -1;
+        for (const auto& n : playLive (*p, 3.9, 512)) if (n.pitch == 90) at = n.on;
+        CHECK (std::abs (at - 21.0 / 8.0) < 0.001, "a note between the old steps plays between them");
+    }
+
+    // What cannot be split says why and is left alone.
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 33);
+        CHECK (splitBlocker (a) != nullptr && ! splitSteps (a) && a.length == 33, "33 steps do not split");
+        a.length = 16; a.seqRateDivision = 32;
+        CHECK (! splitSteps (a), "1/32 does not split");
+        a.seqRateDivision = 16; a.mode = Mode::Arp;
+        CHECK (! splitSteps (a), "Arp does not split");
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

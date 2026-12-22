@@ -16,6 +16,8 @@
 #include "UI/Theme.h"
 
 using namespace gridtheory;
+// GT_NOTE_GAPS=1 turns on "Mark the silence after short notes".
+// GT_STEP_LINES=2..4 draws lines inside steps; GT_SPLIT=1 splits the Act's steps.
 
 namespace
 {
@@ -127,6 +129,8 @@ int main (int argc, char* argv[])
 
     juce::ScopedJuceInitialiser_GUI juceInit;
     ui::setTheme (themeIdx);
+    ui::setShowNoteGaps (std::getenv ("GT_NOTE_GAPS") != nullptr, false);
+    if (const char* n = std::getenv ("GT_STEP_LINES")) ui::setStepLines (juce::String (n).getIntValue(), false);
 
     auto proc = std::make_unique<GridTheoryProcessor>();
     {
@@ -154,6 +158,7 @@ int main (int argc, char* argv[])
     if (auto* gte = dynamic_cast<GridTheoryEditor*> (ed.get()))
     {
         gte->setSnapshotMode (proc->getProject().acts[0].mode);
+        if (std::getenv ("GT_SPLIT") != nullptr) gte->splitCurrentAct();
         if (scene == "mod") gte->setModPageVisible (true);
         if (scene == "settings") gte->showSettingsForSnapshot (3);
         if (scene == "gen")      gte->showDocksForSnapshot (true, true, false);
@@ -161,7 +166,8 @@ int main (int argc, char* argv[])
         if (scene == "voices")   gte->showVoicesForSnapshot();
         gte->setSnapshotPlayhead (scene.contains ("drum") ? 6 : 9);
     }
-    ed->setSize (1020, 700);
+    const bool small = std::getenv ("GT_SMALL") != nullptr;   // the smallest window
+    ed->setSize (small ? 820 : 1020, small ? 560 : 700);
     if (scene.startsWith ("pads"))
         if (auto* gte = dynamic_cast<GridTheoryEditor*> (ed.get()))
             gte->renderPadsForSnapshot();

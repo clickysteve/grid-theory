@@ -97,7 +97,16 @@ Interaction patterns are consistent across Act, Block, and Song panels:
   change only those steps.
 - **Click-and-drag on a placed note**: vertical drag adjusts velocity,
   horizontal drag adjusts gate length. Grabbing the right edge of a note and
-  dragging extends its length across multiple steps.
+  dragging extends its length across multiple steps. A note shorter than its
+  step is drawn shorter and the silence after it is left empty; Settings >
+  Display > **Mark the silence after short notes** draws it instead. Drum
+  notes are always full blocks.
+- **Finer note lengths**: Settings > Display > **Lines inside steps** draws
+  lines that cut each step into 2, 3 or 4, and note ends snap to them. Hold
+  Alt while dragging to end a note anywhere. Mono and Poly only.
+- **Split steps** (in the step rate menu): turns 16 steps of 1/16 into 32
+  steps of 1/32 that sound the same, so you can put notes in between. Works
+  on patterns of up to 32 steps, down to 1/32, in every mode except Arp.
 
 ### Inspector
 

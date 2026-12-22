@@ -30,7 +30,7 @@ struct InspectorData
     bool  slide = false;
     int   ratchet = 1;
     int   ratchetCurve = 0, ratchetFade = 0, ratchetPitch = 0;   // GridStep's shape fields
-    float nudge = 0.0f;
+    float nudge = 0.0f, nudgeLimit = 0.5f;   // steps
     bool  muted = false;
     juce::String condition;      // label, empty = none
 
@@ -43,7 +43,7 @@ struct InspectorData
             && maxLength == o.maxLength && slide == o.slide && ratchet == o.ratchet
             && ratchetCurve == o.ratchetCurve && ratchetFade == o.ratchetFade
             && ratchetPitch == o.ratchetPitch
-            && nudge == o.nudge && muted == o.muted && condition == o.condition;
+            && nudge == o.nudge && nudgeLimit == o.nudgeLimit && muted == o.muted && condition == o.condition;
     }
     bool operator!= (const InspectorData& o) const { return ! (*this == o); }
 };
@@ -163,6 +163,7 @@ public:
         rFade .setValue (d.ratchetFade,  juce::dontSendNotification);
         rPitch.setValue (d.ratchetPitch, juce::dontSendNotification);
         for (auto* s : { &rCurve, &rFade, &rPitch }) s->updateText();
+        nudge   .setRange (-100.0 * d.nudgeLimit, 100.0 * d.nudgeLimit, 1);
         nudge   .setValue (std::round (d.nudge * 100.0f), juce::dontSendNotification);
         slideBtn.setToggleState (d.slide, juce::dontSendNotification);
         muteBtn .setToggleState (d.muted, juce::dontSendNotification);

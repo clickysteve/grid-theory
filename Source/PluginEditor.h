@@ -49,6 +49,8 @@ public:
     // so menus elsewhere can jump straight to it.
     void setModPageVisible (bool shouldShow);
     // Snapshot tool: open Settings on a tab (3 = Display).
+    // Twice the steps at half the length, same sound (GridSplit.h). Undoable.
+    void splitCurrentAct();
     void showSettingsForSnapshot (int tab) { toolsButton.onClick(); settingsPanel.showTab (tab); }
     void showDocksForSnapshot (bool gen, bool inspector, bool pads)
     {

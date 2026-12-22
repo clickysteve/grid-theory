@@ -109,6 +109,7 @@ public:
     Focus getFocus() const;
     void  setFocus (int absStep, int noteIdx);
     void  clearFocus();
+    void  clearSelection();
     void  setShowFocus (bool shouldShow) { if (showFocus != shouldShow) { showFocus = shouldShow; repaint(); } }
     std::function<void()> onFocusChanged;
 
@@ -213,7 +214,6 @@ private:
     std::vector<gridtheory::GridStep> stepClipboard;
 
     bool hasSelection() const { return selBegin >= 0 && selEnd >= selBegin; }
-    void clearSelection();
     void showSelectionMenu (juce::Point<int> screenPos, int clickAbsStep);
     void paintSelectionOverlay (juce::Graphics& g);
     ControllerWindow controllerWindow;
@@ -254,6 +254,15 @@ private:
     void showCcLaneMenu (juce::Point<int> screenPos);
     bool showFocus = false;
     void notifyFocus() { repaint(); if (onFocusChanged) onFocusChanged(); }
+    // Width of one column, padding included.
+    int   columnWidth() const;
+    // Does this note stop at its gate's share of the steps it covers? Not
+    // drums (triggers), Mono slides (held to the next note) or Arp columns.
+    static bool endsWhereDrawn (const gridtheory::Act& act, const gridtheory::Note& n);
+    // Parts per step a note's end snaps to, 1 = whole steps only.
+    static int  endSnapParts (const gridtheory::Act& act, const gridtheory::Note& n);
+    // Is x on this note's end, where a drag resizes it?
+    bool  onNoteEnd (int x, const gridtheory::Act& act, const gridtheory::Note& n, int originCol, int row) const;
     float dragStartVelocity = 0.0f;
     float dragStartGate     = 0.0f;
     int   dragStartLengthSteps = 1;

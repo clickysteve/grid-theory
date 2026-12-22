@@ -344,7 +344,7 @@ void showStepMenu (juce::Component* parent,
         ratchets.addItem (juce::String::fromUTF8 ("\xc3\x97") + juce::String (r), true,  // × = U+00D7
                           step->ratchetCount == r,
                           [step, r, lock, onChange] {
-                              { ScopedStateLock sl (*lock); step->ratchetCount = r; }
+                              { ScopedStateLock sl (*lock); step->ratchetCount = r; if (r == 1) step->ratchetSpan = 1; }
                               onChange();
                           });
     }

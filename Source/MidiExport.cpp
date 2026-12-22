@@ -40,7 +40,7 @@ namespace
     void renderCcLanes (const Act& act, int raw, double atPpq, RenderState& rs)
     {
         if (rs.ccAct != &act) { rs.ccLast.fill (-1); rs.ccAct = &act; }
-        const int stepIdx = juce::jlimit (0, 63, applyTransportMode (raw, actLength (act), act.transportMode));
+        const int stepIdx = juce::jlimit (0, 63, actTransport (act, raw, actLength (act)));
         const int ch = juce::jlimit (1, 16, act.midiChannel);
         for (int li = 0; li < kNumCcLanes; ++li)
         {
@@ -218,8 +218,8 @@ namespace
 
         // Swing + per-step humanise nudge shift the audible fire time.
         const double firePpq = atPpq
-                             + swingOffsetPpq (raw, stepPpq, swing)
-                             + (double) juce::jlimit (-0.5f, 0.5f, step.timingNudge) * stepPpq;
+                             + actSwingPpq (act, raw, stepPpq, swing)
+                             + stepNudge (act, stepIdx) * stepPpq;
 
         PLockResolved pl = mergeLocks (resolvePLocks (evalStep->pLocks), outerLocks);
 
@@ -227,6 +227,7 @@ namespace
                                                                       : evalStep->ratchetCount);
         const int arpRateMul = (act.mode == Mode::Arp) ? arpRateMultiplier (act) : 1;
         const int totalFires = ratchet * arpRateMul;
+        const int ratchetSpan = ratchetSpanOf (act, *evalStep, stepIdx, pl.overrideRatchet);
 
         const int leadChannel = juce::jlimit (1, 16, act.midiChannel);
         const int channel = voice != nullptr && voice->channel > 0
@@ -320,7 +321,7 @@ namespace
 
         for (int r = 0; r < totalFires; ++r)
         {
-            const RatchetHit hit = ratchetShapeAt (*evalStep, r, totalFires);
+            const RatchetHit hit = ratchetShapeAt (*evalStep, r, totalFires, ratchetSpan);
             const double fireAt = firePpq + hit.start * stepPpq;
             bool firedThisRatchet = false;
 
@@ -346,7 +347,7 @@ namespace
 
                 for (const auto& res : pitches)
                 {
-                    float v = applyVelocityCurve (n.velocity, stepIdx,
+                    float v = applyVelocityCurve (n.velocity, accentStep (act, stepIdx),
                                                   act.velocityCurve,
                                                   act.velocityJitter, rs.rng);
                     v *= res.velScale;
@@ -370,7 +371,7 @@ namespace
                              fireAt,
                              ! slide ? baseDur * (double) gate
                                      : (totalFires == 1 ? slideHoldSteps (act, raw, stepIdx, effectiveSteps)
-                                                        : slideHoldSteps (act, raw, stepIdx, 1) - hit.start) * stepPpq,
+                                                        : slideHoldSteps (act, raw, stepIdx, ratchetSpan) - hit.start) * stepPpq,
                              slide);
                     firedThisRatchet = true;
                 }
@@ -508,9 +509,11 @@ int polymeterCycleSteps (const Act& act)
     }
 
     // Swing alternates on the clock's raw parity, so a swung loop of odd
-    // length only repeats exactly after two passes.
-    auto swungPeriod = [] (juce::int64 len, float swing)
-    { return (swing > 0.0f && (len & 1) != 0) ? len * 2 : len; };
+    // length only repeats exactly after two passes. (On a split grid the
+    // swing itself repeats every two ORIGINAL steps.)
+    const juce::int64 swingPair = 2 * gridSplitOf (act);
+    auto swungPeriod = [swingPair, gcd64] (juce::int64 len, float swing)
+    { return swing > 0.0f ? len / gcd64 (len, swingPair) * swingPair : len; };
 
     const juce::int64 cap = (juce::int64) kMaxExportSteps * N;
     juce::int64 cycle = swungPeriod (al, juce::jlimit (0.0f, 1.0f, act.microTiming)) * N;

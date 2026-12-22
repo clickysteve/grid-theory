@@ -148,6 +148,46 @@ constexpr juce::uint32 kAllLanesMask  = 0xFFFFFFFFu;
 
 inline int actLength (const Act& act) { return juce::jlimit (1, 64, act.length); }
 
+// ---------------------------------------------------------------------------
+// Split grids (Act::gridSplit, see GridSplit.h)
+// ---------------------------------------------------------------------------
+//
+// After "Split steps" one original step is `g` grid steps. Anything that
+// counts steps rather than time goes through these, so the pattern keeps its
+// swing, direction, accents and chance. With g == 1 they are the plain rules.
+
+inline int gridSplitOf (const Act& act) { return juce::jlimit (1, 8, act.gridSplit); }
+
+inline int floorDiv (int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+// applyTransportMode for a playhead of an Act: moves whole original steps
+// around and plays the grid steps inside each one left to right.
+inline int actTransport (const Act& act, int raw, int length)
+{
+    const int g = gridSplitOf (act);
+    if (g == 1 || length % g != 0) return applyTransportMode (raw, length, act.transportMode);
+    const int whole = floorDiv (raw, g);
+    return g * applyTransportMode (whole, length / g, act.transportMode) + (raw - whole * g);
+}
+
+// The original step a grid step belongs to (velocity curves accent these).
+inline int accentStep (const Act& act, int step) { return step / gridSplitOf (act); }
+
+// Step number for a locked-chance roll: an original step keeps the number it
+// had before the split, the steps in between get numbers of their own.
+inline int chanceStep (const Act& act, int step)
+{
+    const int g = gridSplitOf (act);
+    return step % g == 0 ? step / g : 64 + step;
+}
+
+// A step's own timing offset, in grid steps.
+inline double stepNudge (const Act& act, int step)
+{
+    const float lim = 0.5f * (float) gridSplitOf (act);
+    return (double) juce::jlimit (-lim, lim, act.steps[(size_t) juce::jlimit (0, 63, step)].timingNudge);
+}
+
 // Effective loop length of one lane: its own length when set, otherwise the
 // Act's, and never longer than the Act.
 inline int laneLength (const Act& act, const DrumLane& lane)
@@ -291,7 +331,7 @@ inline int laneStepGroups (const Act& act, int raw,
                            LaneClock clock = {})
 {
     const int al       = actLength (act);
-    const int mainStep = applyTransportMode (raw, rhythmLength (act), act.transportMode);
+    const int mainStep = actTransport (act, raw, rhythmLength (act));
     if (! actIsPolymetric (act))
     {
         if (! clock.isUnity()) return 0;
@@ -321,7 +361,7 @@ inline int laneStepGroups (const Act& act, int raw,
         if (laneRate (lane) != clock) continue;
         const int len  = laneLength (act, lane);
         const int step = (len == al) ? mainStep
-                                     : applyTransportMode (raw, len, act.transportMode);
+                                     : actTransport (act, raw, len);
         addToGroup (step, i, laneSwing (act, lane));
     }
     return count;
@@ -340,6 +380,18 @@ inline double swingOffsetPpq (int stepIdx, double stepPpq, float amount)
     if (amount <= 0.0f) return 0.0;
     if ((stepIdx & 1) == 0) return 0.0;       // only odd steps swing
     return juce::jlimit (0.0f, 1.0f, amount) * 0.5 * stepPpq;
+}
+
+// Swing on a grid that may have been split: the original steps swing as they
+// did, and the steps in between slide along with them.
+inline double actSwingPpq (const Act& act, int raw, double stepPpq, float amount)
+{
+    const int g = gridSplitOf (act);
+    if (g == 1) return swingOffsetPpq (raw, stepPpq, amount);
+    const int    whole = floorDiv (raw, g);
+    const double from  = swingOffsetPpq (whole,     stepPpq * g, amount);
+    const double to    = swingOffsetPpq (whole + 1, stepPpq * g, amount);
+    return from + (to - from) * (double) (raw - whole * g) / g;
 }
 
 // ---------------------------------------------------------------------------

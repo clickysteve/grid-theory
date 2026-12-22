@@ -2,6 +2,7 @@
 
 #include "PluginEditor.h"
 #include "ActVoices.h"
+#include "GridSplit.h"
 #include "Palette.h"
 #include "MidiExport.h"
 #include "UI/ContextMenus.h"
@@ -871,6 +872,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
                     s.muted     = false;
                     s.chordStab = false;
                     s.ratchetCount = 1;
+                    s.ratchetSpan  = 1;
                     s.pLocks.clear();
                 }
             }
@@ -2021,7 +2023,70 @@ void GridTheoryEditor::showRateMenu()
                           processor.markStateDirty();
                       });
     }
+    menu.addSeparator();
+    const char* why = splitBlocker (act);
+    juce::String split ("Split steps");
+    if (why != nullptr) split << " (" << why << ")";
+    else                split << ": " << 2 * actLength (act) << " steps of " << actRateLabel (2 * act.seqRateDivision)
+                              << ", same sound";
+    const int actIdx = processor.getCurrentActIndex();
+    auto safe = juce::Component::SafePointer<GridTheoryEditor> (this);
+    menu.addItem (split, why == nullptr, false, [safe, actIdx]
+    {
+        if (safe != nullptr && safe->processor.getCurrentActIndex() == actIdx) safe->splitCurrentAct();
+    });
+    if (gridSplitOf (act) > 1)
+        menu.addItem ("Swing and accents follow the original steps", true, true, [safe, actIdx]
+        {
+            if (safe == nullptr) return;
+            safe->processor.pushUndoSnapshot();
+            {
+                ScopedStateLock sl (safe->processor.getStateLock());
+                safe->processor.getProject().acts[(size_t) actIdx].gridSplit = 1;
+            }
+            safe->actGrid.repaint();
+            safe->processor.markStateDirty();
+        });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&rateBtn));
+}
+
+void GridTheoryEditor::splitCurrentAct()
+{
+    using namespace gridtheory;
+    const auto idx = (size_t) processor.getCurrentActIndex();
+    auto& project = processor.getProject();
+    if (splitBlocker (project.acts[idx]) != nullptr) return;
+    processor.pushUndoSnapshot();
+
+    // Copied and split outside the state lock, then swapped in: the audio
+    // thread waits on that lock.
+    auto work = std::make_unique<gridtheory::Act>();
+    bool cellLocks = false;
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        *work = project.acts[idx];
+        cellLocks = cellsLockGate (project);
+    }
+    splitSteps (*work, cellLocks);
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        std::swap (project.acts[idx].steps,    work->steps);
+        std::swap (project.acts[idx].modeStash, work->modeStash);
+        std::swap (project.acts[idx].drum,     work->drum);
+        project.acts[idx].ccLanes         = work->ccLanes;
+        project.acts[idx].loops           = work->loops;
+        project.acts[idx].canon           = work->canon;
+        project.acts[idx].length          = work->length;
+        project.acts[idx].pageCount       = work->pageCount;
+        project.acts[idx].seqRateDivision = work->seqRateDivision;
+        project.acts[idx].gridSplit       = work->gridSplit;
+    }
+    actGrid.clearSelection();
+    actGrid.clearFocus();
+    refreshScaleAndKeyButtons();
+    refreshInspector();
+    actGrid.repaint();
+    processor.markStateDirty();
 }
 
 void GridTheoryEditor::setMode (gridtheory::Mode mode)
@@ -2712,6 +2777,7 @@ void GridTheoryEditor::refreshInspector()
         d.ratchetFade  = st.ratchetFade;
         d.ratchetPitch = st.ratchetPitch;
         d.nudge     = st.timingNudge;
+        d.nudgeLimit = 0.5f * (float) gridSplitOf (act);
         d.muted     = st.muted;
         d.condition = trigConditionLabel (st.trig, false);
         if (f.noteIdx >= 0 && f.noteIdx < (int) st.notes.size())
@@ -2791,12 +2857,13 @@ void GridTheoryEditor::applyInspectorEdit (gridtheory::InspectorPanel::Field fie
             {
                 static const int kR[] = { 1, 2, 3, 4, 6, 8 };
                 st.ratchetCount = kR[juce::jlimit (0, 5, (int) v)];
+                if (st.ratchetCount == 1) st.ratchetSpan = 1;
                 break;
             }
             case F::RatchetCurve: st.ratchetCurve = (juce::int8) juce::jlimit (-100.0, 100.0, v); break;
             case F::RatchetFade:  st.ratchetFade  = (juce::int8) juce::jlimit (-100.0, 100.0, v); break;
             case F::RatchetPitch: st.ratchetPitch = (juce::int8) juce::jlimit (-7.0, 7.0, v); break;
-            case F::Nudge: st.timingNudge = (float) juce::jlimit (-50.0, 50.0, v) / 100.0f; break;
+            case F::Nudge: { const double lim = 50.0 * gridSplitOf (act); st.timingNudge = (float) (juce::jlimit (-lim, lim, v) / 100.0); break; }
             case F::Mute:  st.muted = v > 0.5; break;
         }
     }

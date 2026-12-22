@@ -45,13 +45,22 @@ inline int shiftDegrees (int pitch, const Act& act, int degrees)
 
 struct RatchetHit
 {
-    double start = 0.0;     // 0..1 through the step
-    double length = 1.0;    // fraction of the step until the next hit
+    double start = 0.0;     // in steps from the note (0..1, more on a split step)
+    double length = 1.0;    // steps until the next hit
     float  velScale = 1.0f;
     int    degrees = 0;
 };
 
-inline RatchetHit ratchetShapeAt (const GridStep& step, int r, int total)
+// How many grid steps a step's repeats fill. `locked`: the count comes from a
+// p-lock (which can sit on a Block or Song cell), not from the step.
+inline int ratchetSpanOf (const Act& act, const GridStep& step, int stepIdx, bool locked)
+{
+    const int g = gridSplitOf (act);
+    if (locked) return stepIdx % g == 0 ? g : 1;
+    return juce::jlimit (1, 8, (int) step.ratchetSpan);
+}
+
+inline RatchetHit ratchetShapeAt (const GridStep& step, int r, int total, int span = 1)
 {
     RatchetHit h;
     total = juce::jmax (1, total);
@@ -60,8 +69,8 @@ inline RatchetHit ratchetShapeAt (const GridStep& step, int r, int total)
     // x^p with p < 1 crowds the later hits together (speeding up).
     const double p = std::pow (2.0, -1.2 * c);
     auto at = [&] (int i) { const double x = (double) i / total; return c == 0.0 ? x : std::pow (x, p); };
-    h.start  = at (r);
-    h.length = at (r + 1) - h.start;
+    h.start  = at (r) * span;
+    h.length = at (r + 1) * span - h.start;
 
     const float f = (float) juce::jlimit (-100, 100, (int) step.ratchetFade) / 100.0f;
     const float x = (float) r / (float) (total - 1);
@@ -80,18 +89,22 @@ inline bool loopsActive (const Act& act)
         && (act.loops.rhythmLen > 0 || act.loops.pitchLen > 0 || act.loops.velLen > 0);
 }
 
-// Raw counts after which a transport mode starts over.
-inline int transportPeriod (int length, TransportMode mode)
+// Raw counts after which the Act's transport mode starts over.
+inline int transportPeriod (const Act& act, int length)
 {
-    return mode == TransportMode::PingPong ? juce::jmax (1, 2 * (length - 1)) : juce::jmax (1, length);
+    if (act.transportMode != TransportMode::PingPong) return juce::jmax (1, length);
+    const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    return g * juce::jmax (1, 2 * (length / g - 1));
 }
 
 // The step a playhead is on. `reverse` runs the same transport backwards.
 inline int rhythmStepAt (const Act& act, int raw, bool reverse = false)
 {
     const int len = rhythmLength (act);
-    const int idx = juce::jlimit (0, len - 1, applyTransportMode (raw, len, act.transportMode));
-    return reverse ? len - 1 - idx : idx;
+    const int idx = juce::jlimit (0, len - 1, actTransport (act, raw, len));
+    if (! reverse) return idx;
+    const int g = len % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    return g * (len / g - 1 - idx / g) + idx % g;
 }
 
 inline bool stepIsOnset (const GridStep& s) { return ! s.muted && ! s.notes.empty(); }
@@ -108,7 +121,7 @@ inline int onsetCount (const Act& act, int length)
 inline int onsetsBefore (const Act& act, int raw, bool reverse = false)
 {
     if (raw <= 0) return 0;
-    const int period = transportPeriod (rhythmLength (act), act.transportMode);
+    const int period = transportPeriod (act, rhythmLength (act));
     int perPeriod = 0;
     for (int i = 0; i < period; ++i)
         if (stepIsOnset (act.steps[(size_t) rhythmStepAt (act, i, reverse)])) ++perPeriod;
@@ -200,7 +213,7 @@ inline int loopsCycleSteps (const Act& act, int cap)
     if (! loopsActive (act)) return al;
     auto lcm = [cap] (juce::int64 a, juce::int64 b)
     { return (int) juce::jmin ((juce::int64) cap + 1, a / std::gcd (a, b) * b); };
-    const int period = transportPeriod (rhythmLength (act), act.transportMode);
+    const int period = transportPeriod (act, rhythmLength (act));
     int cycle = period;
     const int total = onsetCount (act, al);
     const int perPeriod = onsetsBefore (act, period);
@@ -274,11 +287,11 @@ inline double slideHoldSteps (const Act& act, int raw, int stepIdx, int lengthSt
 {
     const int span = juce::jmax (1, lengthSteps);
     const int next = rhythmStepAt (act, raw + span);
-    const double late = swingOffsetPpq (raw + span, 1.0, act.microTiming)
-                      - swingOffsetPpq (raw,        1.0, act.microTiming)
-                      + (double) act.steps[(size_t) juce::jlimit (0, 63, next)].timingNudge
-                      - (double) act.steps[(size_t) juce::jlimit (0, 63, stepIdx)].timingNudge;
-    return juce::jmax (0.1, (double) span + late + 0.08);
+    const double late = actSwingPpq (act, raw + span, 1.0, act.microTiming)
+                      - actSwingPpq (act, raw,        1.0, act.microTiming)
+                      + stepNudge (act, next) - stepNudge (act, stepIdx);
+    const double g = gridSplitOf (act);
+    return juce::jmax (0.1 * g, (double) span + late + 0.08 * g);
 }
 
 } // namespace gridtheory

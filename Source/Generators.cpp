@@ -831,7 +831,7 @@ juce::uint64 stepsSignature (const std::array<GridStep, 64>& steps)
         }
         mix ((juce::uint64) (juce::int64) st.ratchetCount);
         mix ((juce::uint64) (((st.ratchetCurve & 0xFF) << 16) | ((st.ratchetFade & 0xFF) << 8)
-                             | (st.ratchetPitch & 0xFF)));
+                             | (st.ratchetPitch & 0xFF) | ((juce::uint32) (st.ratchetSpan & 0xFF) << 24)));
         mix ((juce::uint64) st.trig.type);
         mix ((juce::uint64) (juce::int64) st.trig.ratioN);
         mix ((juce::uint64) (juce::int64) st.trig.ratioM);

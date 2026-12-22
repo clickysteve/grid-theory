@@ -1329,7 +1329,7 @@ void generateBreakery (Act& act, const GenSettings& g)
                                         [&] (const Note& n) { return isOwned (n.pitch); }), st.notes.end());
         // A ratchet on a step that held only our lanes was ours (or is now
         // meaningless): reset it, so an old roll does not retrigger new hits.
-        if (hadAny && st.notes.empty()) st.ratchetCount = 1;
+        if (hadAny && st.notes.empty()) st.ratchetCount = st.ratchetSpan = 1;
     }
 
     const int bars = juce::jlimit (1, 4, (len + 15) / 16);
@@ -1374,6 +1374,7 @@ void generateBreakery (Act& act, const GenSettings& g)
         }
         if (rolling >= 0)
             st.ratchetCount = juce::jlimit (2, 4, 1 + v[0].subs);
+            st.ratchetSpan  = 1;
     }
 }
 

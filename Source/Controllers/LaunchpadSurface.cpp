@@ -224,10 +224,10 @@ int lanePlayStep (const Act& a, int lane, const Context& c)
     {
         if (c.playPos < 0.0) return -1;
         const int raw = (int) std::floor (c.playPos * clk.num / clk.den + 1.0e-6);
-        return applyTransportMode (raw, len, a.transportMode);
+        return actTransport (a, raw, len);
     }
     if (len != actLength (a) && c.playRaw >= 0)
-        return applyTransportMode (c.playRaw, len, a.transportMode);
+        return actTransport (a, c.playRaw, len);
     return c.playStep;
 }
 

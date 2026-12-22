@@ -1084,6 +1084,7 @@ void ControllerHub::apply (const Command& c)
                     s.muted = false;
                     s.chordStab = false;
                     s.ratchetCount = 1;
+                    s.ratchetSpan  = 1;
                     s.pLocks.clear();
                 }
             });
@@ -1242,7 +1243,9 @@ void ControllerHub::apply (const Command& c)
                     case launchpad::NoteParam::Gate:     forNotes ([&] (Note& n) { n.gate        = juce::jlimit (0.05f, 1.0f, c.f); }); break;
                     case launchpad::NoteParam::Chance:   forNotes ([&] (Note& n) { n.probability = juce::jlimit (0.0f, 1.0f, c.f); }); break;
                     case launchpad::NoteParam::Nudge:    st.timingNudge  = juce::jlimit (-0.5f, 0.5f, c.f); break;
-                    case launchpad::NoteParam::Ratchet:  st.ratchetCount = juce::jlimit (1, 8, (int) std::lround (c.f)); break;
+                    case launchpad::NoteParam::Ratchet:  st.ratchetCount = juce::jlimit (1, 8, (int) std::lround (c.f));
+                                                             if (st.ratchetCount == 1) st.ratchetSpan = 1;
+                                                             break;
                     case launchpad::NoteParam::Cond:     st.trig = launchpad::condForLevel ((int) std::lround (c.f)); break;
                     case launchpad::NoteParam::Slide:
                     {

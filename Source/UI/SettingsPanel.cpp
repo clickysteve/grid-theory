@@ -653,8 +653,8 @@ namespace
         explicit DisplayTab (GridTheoryEditor& e) : editor (e)
         {
             for (juce::Component* r : { (juce::Component*) &auditionRow, (juce::Component*) &pageRow,
-                                        (juce::Component*) &actRow, (juce::Component*) &scaleRow,
-                                        (juce::Component*) &themeRow, (juce::Component*) &paletteRow })
+                                        (juce::Component*) &actRow, (juce::Component*) &linesRow, (juce::Component*) &gapsRow,
+                                        (juce::Component*) &scaleRow, (juce::Component*) &themeRow, (juce::Component*) &paletteRow })
                 addAndMakeVisible (r);
             paletteRow.onChanged = [this] { refresh(); };
             themeRow.onClick = [this]
@@ -685,6 +685,18 @@ namespace
             auditionRow.onClick = [this] { editor.toggleAudition(); refresh(); };
             pageRow    .onClick = [this] { editor.toggleBlockPageFollow(); refresh(); };
             actRow     .onClick = [this] { editor.toggleFollowActiveAct(); refresh(); };
+            linesRow   .onClick = [this]
+            {
+                ui::setStepLines (ui::stepLines() % 4 + 1);   // off, 2, 3, 4
+                editor.repaint();
+                refresh();
+            };
+            gapsRow    .onClick = [this]
+            {
+                ui::setShowNoteGaps (! ui::showNoteGaps());
+                editor.repaint();
+                refresh();
+            };
             scaleRow   .onClick = [this]
             {
                 // Cycle 100 -> 115 -> 130 -> 150 -> 100. The editor scales
@@ -703,15 +715,22 @@ namespace
         {
             auto r = getLocalBounds().reduced (12);
             r.removeFromTop (8);
-            auditionRow.setBounds (r.removeFromTop (36));
+            // Six rows + the palette: rows tighten so all of it fits the
+            // smallest window.
+            const int rowH = juce::jlimit (22, 36, (r.getHeight() - PaletteRow::kHeight - 7 * 4) / 7);
+            auditionRow.setBounds (r.removeFromTop (rowH));
             r.removeFromTop (4);
-            pageRow    .setBounds (r.removeFromTop (36));
+            pageRow    .setBounds (r.removeFromTop (rowH));
             r.removeFromTop (4);
-            actRow     .setBounds (r.removeFromTop (36));
+            actRow     .setBounds (r.removeFromTop (rowH));
             r.removeFromTop (4);
-            scaleRow   .setBounds (r.removeFromTop (36));
+            linesRow   .setBounds (r.removeFromTop (rowH));
             r.removeFromTop (4);
-            themeRow   .setBounds (r.removeFromTop (36));
+            gapsRow    .setBounds (r.removeFromTop (rowH));
+            r.removeFromTop (4);
+            scaleRow   .setBounds (r.removeFromTop (rowH));
+            r.removeFromTop (4);
+            themeRow   .setBounds (r.removeFromTop (rowH));
             r.removeFromTop (4);
             paletteRow .setBounds (r.removeFromTop (PaletteRow::kHeight));
         }
@@ -720,6 +739,8 @@ namespace
             auditionRow.setValue (editor.isAuditionOn()              ? "On" : "Off");
             pageRow    .setValue (editor.isBlockPageFollowEnabled()  ? "On" : "Off");
             actRow     .setValue (editor.isFollowActiveActEnabled()  ? "On" : "Off");
+            linesRow   .setValue (ui::stepLines() < 2 ? juce::String ("Off") : juce::String (ui::stepLines()) + " parts");
+            gapsRow    .setValue (ui::showNoteGaps()                 ? "On" : "Off");
             scaleRow   .setValue (juce::String (juce::roundToInt (editor.getUiScale() * 100.0f)) + "%");
             themeRow   .setValue (ui::themeName (ui::themeIndex()));
             paletteRow .repaint();
@@ -730,6 +751,8 @@ namespace
         ClickRow auditionRow { "Audition on click",          "On"  };
         ClickRow pageRow     { "Block page follows playhead","Off" };
         ClickRow actRow      { "Grid follows active Act",    "Off" };
+        ClickRow linesRow    { "Lines inside steps (note ends snap)", "Off" };
+        ClickRow gapsRow     { "Mark the silence after short notes", "Off" };
         ClickRow scaleRow    { "UI scale (click to cycle)",  "100%" };
         ClickRow themeRow    { "Theme",                      "Stage" };
         PaletteRow paletteRow { editor };
