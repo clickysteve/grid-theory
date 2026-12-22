@@ -25,8 +25,6 @@ namespace gridtheory::ui
 enum class NoteStyle
 {
     Gloss,    // Classic: velocity as alpha, top highlight, darker gate tail
-    Flat,     // solid colour mixed toward the grid by velocity, crisp edges
-    Outline,  // 1px stroke in full colour, translucent fill by velocity
     Dither    // 1-bit: ink frame, fill solid / 50% / 25% dither by velocity
 };
 
@@ -34,21 +32,13 @@ enum class NoteStyle
 enum class ButtonStyle
 {
     Chip,     // Classic: filled rounded rect + 1px border
-    Key,      // hardware key: flat face, darker bottom lip, inverted when on
-    Outline,  // hairline outline only; on = solid fill
-    Tonal     // filled; on = tinted accent fill with accent border + text
+    Outline   // 1-bit: square 1px frame on paper; on / pressed = inverted
 };
 
 // Embedded typefaces (Resources/Fonts, all SIL OFL). System = JUCE default.
 enum class Face
 {
     System,
-    BarlowCondSemiBold, BarlowCondBold,
-    PlexMono, PlexMonoMedium, PlexMonoSemiBold,
-    PlexSansCondMedium, PlexSansCondSemiBold,
-    DMMono, DMMonoMedium,
-    VT323,
-    InstrumentSerif, InstrumentSerifItalic,
     Tiny5, Tiny5Bold,               // pixel faces (1-bit themes): sizes are
     Silkscreen, SilkscreenBold,     // snapped to whole font pixels
     Impact   // by name, system-installed (Classic logo)
@@ -196,7 +186,6 @@ struct Theme
     NoteStyle   noteStyle   = NoteStyle::Gloss;
     ButtonStyle buttonStyle = ButtonStyle::Chip;
     bool  dashedEmptyCells = true;
-    bool  upperButtons  = false;   // button labels drawn in caps (hardware keys)
 
     // 1-bit mode (Atari ST / GEM): greys become dither patterns (playhead,
     // muted steps, Acts in use), panels get 1px ink frames on a desktop

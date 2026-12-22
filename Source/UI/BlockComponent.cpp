@@ -238,11 +238,19 @@ void BlockComponent::paint (juce::Graphics& g)
         g.drawRoundedRectangle (r.toFloat().reduced (0.5f), ui::theme().cellRadius, 1.0f);
 
         auto inner = r.reduced (5, 0);
+        const auto& labelFont = ui::font (ui::Role::Caption, 9.0f);
+        const auto& valueFont = ui::font (ui::Role::Mono, 10.0f);
+        // Wide (pixel) faces can't fit "rate" beside "1 bar": fall back to
+        // the label's initial rather than letting the two overprint.
+        const float need = juce::GlyphArrangement::getStringWidth (labelFont, label)
+                         + juce::GlyphArrangement::getStringWidth (valueFont, value) + 4.0f;
+        if (need > (float) inner.getWidth())
+            label = label.substring (0, 1);
         g.setColour (labelMuted);
-        g.setFont (ui::font (ui::Role::Caption, 9.0f));
+        g.setFont (labelFont);
         g.drawText (label, inner, juce::Justification::centredLeft);
         g.setColour (chipLabel);
-        g.setFont (ui::font (ui::Role::Mono, 10.0f));
+        g.setFont (valueFont);
         g.drawText (value, inner, juce::Justification::centredRight);
     };
     drawChip (lengthChipBounds(), "len",  juce::String (blockForChips.length));

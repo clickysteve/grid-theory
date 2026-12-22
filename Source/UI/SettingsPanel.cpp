@@ -357,9 +357,25 @@ namespace
                 addAndMakeVisible (r);
             themeRow.onClick = [this]
             {
-                // Cycle through the themes. Per machine, not per project.
-                editor.setThemeIndex ((ui::themeIndex() + 1) % ui::numThemes());
-                refresh();
+                // Per machine, not per project. Classic first, then the Slop
+                // Factory palettes (all share the 1-bit look).
+                juce::PopupMenu menu;
+                juce::Component::SafePointer<DisplayTab> safe (this);
+                auto add = [&] (int i)
+                {
+                    menu.addItem (ui::themeName (i), true, ui::themeIndex() == i, [safe, i]
+                    {
+                        if (safe == nullptr) return;
+                        auto& ed = safe->editor;
+                        ed.setThemeIndex (i);         // may rebuild the panel
+                        if (safe != nullptr) safe->refresh();
+                    });
+                };
+                add (0);
+                menu.addSectionHeader ("Slop Factory");
+                for (int i = 1; i < ui::numThemes(); ++i)
+                    add (i);
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&themeRow));
             };
             auditionRow.onClick = [this] { editor.toggleAudition(); refresh(); };
             pageRow    .onClick = [this] { editor.toggleBlockPageFollow(); refresh(); };
@@ -407,7 +423,7 @@ namespace
         ClickRow pageRow     { "Block page follows playhead","Off" };
         ClickRow actRow      { "Grid follows active Act",    "Off" };
         ClickRow scaleRow    { "UI scale (click to cycle)",  "100%" };
-        ClickRow themeRow    { "Theme (click to cycle)",     "Classic" };
+        ClickRow themeRow    { "Theme",                      "Classic" };
     };
 
 }

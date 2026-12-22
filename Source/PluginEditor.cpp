@@ -194,11 +194,6 @@ namespace
             auto r = b.getLocalBounds().toFloat().reduced (0.5f);
             auto base = backgroundColour;
             const bool on = b.getToggleState();
-            const bool light = t.windowBg.getPerceivedBrightness() > 0.5f;
-            auto lift = [&] (juce::Colour c, float amt)
-            {
-                return light ? c.darker (amt * 0.5f) : c.brighter (amt);
-            };
 
             switch (t.buttonStyle)
             {
@@ -212,50 +207,34 @@ namespace
                     g.drawRoundedRectangle (r, rad, 1.0f);
                     break;
                 }
-                case ui::ButtonStyle::Key:
-                {
-                    // Flat key face sitting on a dark lip: pressed keys lose
-                    // the lip (they are "down"), lit keys invert to cream.
-                    if (shouldDrawButtonAsHighlighted && ! shouldDrawButtonAsDown) base = lift (base, 0.06f);
-                    const float lip = shouldDrawButtonAsDown ? 0.0f : 2.0f;
-                    g.setColour (t.controlBorder);
-                    g.fillRoundedRectangle (r, rad);
-                    g.setColour (base);
-                    g.fillRoundedRectangle (r.withTrimmedBottom (lip).withTrimmedTop (shouldDrawButtonAsDown ? 1.0f : 0.0f), rad);
-                    if (! on)
-                    {
-                        g.setColour (juce::Colours::white.withAlpha (0.035f));
-                        g.fillRect (r.reduced (rad, 0.0f).withHeight (1.0f));
-                    }
-                    break;
-                }
                 case ui::ButtonStyle::Outline:
                 {
-                    if (on)
+                    // GEM button: 1px ink frame on paper, inverted when on or
+                    // held. Disabled = dotted frame (no greys in 1-bit).
+                    const auto box = b.getLocalBounds();
+                    if (on || shouldDrawButtonAsDown)
                     {
-                        g.setColour (shouldDrawButtonAsDown ? lift (base, 0.15f) : base);
-                        g.fillRoundedRectangle (r, rad);
+                        g.setColour (t.controlOn);
+                        g.fillRect (box);
                     }
                     else
                     {
-                        if (shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown)
+                        g.setColour (t.control);
+                        g.fillRect (box);
+                        if (b.isEnabled())
                         {
-                            g.setColour (t.controlBorder.withAlpha (shouldDrawButtonAsDown ? 0.35f : 0.18f));
-                            g.fillRoundedRectangle (r, rad);
+                            g.setColour (t.controlBorder);
+                            g.drawRect (box, shouldDrawButtonAsHighlighted ? 2 : 1);
                         }
-                        g.setColour (t.controlBorder);
-                        g.drawRoundedRectangle (r, rad, 1.0f);
+                        else
+                        {
+                            const auto c = t.controlBorder;
+                            ui::fillDither (g, box.withHeight (1), ui::Dither::Grey, c);
+                            ui::fillDither (g, box.withTop (box.getBottom() - 1), ui::Dither::Grey, c);
+                            ui::fillDither (g, box.withWidth (1), ui::Dither::Grey, c);
+                            ui::fillDither (g, box.withLeft (box.getRight() - 1), ui::Dither::Grey, c);
+                        }
                     }
-                    break;
-                }
-                case ui::ButtonStyle::Tonal:
-                {
-                    if (shouldDrawButtonAsDown)             base = lift (base, 0.14f);
-                    else if (shouldDrawButtonAsHighlighted) base = lift (base, 0.06f);
-                    g.setColour (base);
-                    g.fillRoundedRectangle (r, rad);
-                    g.setColour (on ? t.accent.withAlpha (0.55f) : t.controlBorder);
-                    g.drawRoundedRectangle (r, rad, 1.0f);
                     break;
                 }
             }
@@ -264,22 +243,63 @@ namespace
         void drawButtonText (juce::Graphics& g, juce::TextButton& b,
                              bool highlighted, bool down) override
         {
-            if (! ui::theme().upperButtons)
+            if (ui::theme().buttonStyle != ui::ButtonStyle::Outline)
                 return LookAndFeel_V4::drawButtonText (g, b, highlighted, down);
 
-            // Caps with a little tracking, like printed key legends. The
-            // Key style's lip takes 2px off the bottom, so centre above it.
-            auto font = getTextButtonFont (b, b.getHeight())
-                            .withHeight (juce::jmin (13.0f, (float) b.getHeight() * 0.52f))
-                            .withExtraKerningFactor (0.06f);
-            g.setFont (font);
-            g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId
-                                                          : juce::TextButton::textColourOffId)
-                           .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
-            auto r = b.getLocalBounds().reduced (3, 0).withTrimmedBottom (down ? 0 : 2);
-            if (down) r = r.translated (0, 1);
-            g.drawFittedText (b.getButtonText().toUpperCase(), r,
+            // 1-bit: text is always full ink (disabled shows in the frame),
+            // inverted while held.
+            const bool inverted = b.getToggleState() || down;
+            g.setFont (getTextButtonFont (b, b.getHeight()));
+            g.setColour (inverted ? ui::theme().controlOnText : ui::theme().controlText);
+            g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (3, 0),
                               juce::Justification::centred, 1, 0.8f);
+        }
+
+        // 1-bit: no greys. A disabled combo keeps full-strength text in the
+        // dim role and shows its state with a dotted frame instead.
+        void drawComboBox (juce::Graphics& g, int width, int height, bool down,
+                           int bx, int by, int bw, int bh, juce::ComboBox& box) override
+        {
+            const auto& t = ui::theme();
+            if (! t.oneBit)
+                return LookAndFeel_V4::drawComboBox (g, width, height, down, bx, by, bw, bh, box);
+
+            const juce::Rectangle<int> r (0, 0, width, height);
+            g.setColour (t.control);
+            g.fillRect (r);
+            const auto ink = box.isEnabled() ? t.controlBorder : t.textDim;
+            if (box.isEnabled())
+            {
+                g.setColour (ink);
+                g.drawRect (r, 1);
+            }
+            else
+            {
+                ui::fillDither (g, r.withHeight (1), ui::Dither::Grey, ink);
+                ui::fillDither (g, r.withTop (r.getBottom() - 1), ui::Dither::Grey, ink);
+                ui::fillDither (g, r.withWidth (1), ui::Dither::Grey, ink);
+                ui::fillDither (g, r.withLeft (r.getRight() - 1), ui::Dither::Grey, ink);
+            }
+            // Down-pointing pixel triangle.
+            const int ax = width - 13, ay = height / 2 - 2;
+            g.setColour (ink);
+            for (int i = 0; i < 4; ++i)
+                g.fillRect (ax + i, ay + i, 7 - 2 * i, 1);
+        }
+
+        void drawLabel (juce::Graphics& g, juce::Label& label) override
+        {
+            const auto& t = ui::theme();
+            if (! t.oneBit || label.isEnabled() || label.isBeingEdited())
+                return LookAndFeel_V4::drawLabel (g, label);
+
+            g.fillAll (label.findColour (juce::Label::backgroundColourId));
+            g.setColour (t.textDim);
+            g.setFont (getLabelFont (label));
+            const auto area = getLabelBorderSize (label).subtractedFrom (label.getLocalBounds());
+            g.drawFittedText (label.getText(), area, label.getJustificationType(),
+                              juce::jmax (1, (int) ((float) area.getHeight() / g.getCurrentFont().getHeight())),
+                              label.getMinimumHorizontalScale());
         }
 
         void drawPopupMenuBackgroundWithOptions (juce::Graphics& g,

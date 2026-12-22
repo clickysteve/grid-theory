@@ -913,81 +913,113 @@ void ActGridComponent::paint (juce::Graphics& g)
         }
     }
 
-    // Beat-group backgrounds
-    for (int c = 0; c < colCount(); ++c)
-    {
-        int beatGroup = c / 4;
-        auto x = labelColumnWidth() + c * cw;
-        g.setColour ((beatGroup % 2 == 0) ? gridAltColour : gridBgColour);
-        g.fillRect (x, gridTop, cw, rc * rh);
-    }
-
-    // Beat lines
-    g.setColour (beatLine);
-    for (int c = 4; c < colCount(); c += 4)
-    {
-        int x = labelColumnWidth() + c * cw;
-        g.drawLine ((float) x, (float) gridTop, (float) x, (float) (gridTop + rc * rh), 1.0f);
-    }
-
-    // Octave dividers — drawn ABOVE every visible row whose effective scale
-    // degree is 0 (i.e. that row is a tonic / "C" in the active scale).
-    // Since the grid scrolls per-row via rowScrollOffset, the dividers must
-    // be computed on the EFFECTIVE row (visibleRow + rowScrollOffset), not
-    // on the local row index — otherwise the bright lines stay frozen at
-    // fixed local positions while the pitches under them shift, which is
-    // exactly the disorienting effect Steve flagged.
-    if (act.mode == Mode::Poly || act.mode == Mode::Mono || act.mode == Mode::Arp)
-    {
-        auto scaleDef = scaleDefinition (act.scale);
-        for (int visibleRow = 0; visibleRow < rc; ++visibleRow)
-        {
-            int effective = visibleRow + rowScrollOffset;
-            // Floor-style mod so negative offsets (scrolled below the base
-            // octave) still land on the correct degree-0 rows.
-            int degree = ((effective % scaleDef.count) + scaleDef.count) % scaleDef.count;
-            if (degree != 0) continue;
-
-            // Line goes at the top edge of the row, i.e. between this row
-            // and the one above it on screen.
-            int y = gridTop + (rc - 1 - visibleRow) * rh;
-            g.setColour (octaveDivider);
-            g.drawLine ((float) labelColumnWidth(), (float) y,
-                        (float) bounds.getRight(), (float) y, 1.0f);
-        }
-    }
-
-    // Grid lines
     if (ui::theme().oneBit)
     {
-        // 1-bit: step and row lines dotted (a 1px strip of 50% dither), beat
-        // lines and the outer edge solid.
-        const auto ink = ui::theme().gridLine;
+        // Slop Factory: every step is its own box (a 1px frame in the dim
+        // role, 2px of gap between neighbours), so steps read as discrete
+        // keys rather than a ruled sheet. Alternate beat groups sit on a 25%
+        // dither ground; tonic rows get an ink rule in the gap above them.
+        // Only the columns under the clip are drawn: the 60fps playhead
+        // repaint runs this whole function for a one-column region.
+        const auto& T = ui::theme();
         const int gx0 = labelColumnWidth(), gw = colCount() * cw, gh = rc * rh;
-        for (int c = 1; c < colCount(); ++c)
-            if (c % 4 != 0)
-                ui::fillDither (g, juce::Rectangle<int> (gx0 + c * cw, gridTop, 1, gh), ui::Dither::Grey, ink);
-        for (int r = 1; r < rc; ++r)
-            ui::fillDither (g, juce::Rectangle<int> (gx0, gridTop + r * rh, gw, 1), ui::Dither::Grey, ink);
-        g.setColour (ink);
-        for (int c = 4; c < colCount(); c += 4)
-            g.fillRect (gx0 + c * cw, gridTop, 1, gh);
-        g.drawRect (gx0, gridTop, gw + 1, gh + 1, 1);
+        const auto clip = g.getClipBounds();
+        const int c0 = juce::jlimit (0, colCount(), (clip.getX() - gx0) / juce::jmax (1, cw) - 1);
+        const int c1 = juce::jlimit (0, colCount(), (clip.getRight() - gx0) / juce::jmax (1, cw) + 1);
+
+        g.setColour (T.gridBg);
+        g.fillRect (gx0, gridTop, gw, gh);
+        for (int grp = c0 / 4; grp * 4 < c1; ++grp)
+            if (grp % 2 == 1)
+                ui::fillDither (g, juce::Rectangle<int> (gx0 + grp * 4 * cw, gridTop,
+                                                         juce::jmin (4, colCount() - grp * 4) * cw, gh),
+                                ui::Dither::LightGrey, T.gridLine);
+
+        for (int c = c0; c < c1; ++c)
+            for (int r = 0; r < rc; ++r)
+            {
+                const juce::Rectangle<int> box (gx0 + c * cw + 1, gridTop + r * rh + 1, cw - 2, rh - 2);
+                g.setColour (T.gridBg);
+                g.fillRect (box);
+                g.setColour (T.gridLine);
+                g.drawRect (box, 1);
+            }
+
+        if (act.mode == Mode::Poly || act.mode == Mode::Mono || act.mode == Mode::Arp)
+        {
+            auto scaleDef = scaleDefinition (act.scale);
+            g.setColour (T.octaveLine);
+            for (int visibleRow = 0; visibleRow < rc - 1; ++visibleRow)
+            {
+                const int effective = visibleRow + rowScrollOffset;
+                const int degree = ((effective % scaleDef.count) + scaleDef.count) % scaleDef.count;
+                if (degree == 0)
+                    g.fillRect (gx0, gridTop + (rc - 1 - visibleRow) * rh, gw, 1);
+            }
+        }
+
+        g.setColour (T.beatLine);
+        g.drawRect (gx0 - 1, gridTop - 1, gw + 2, gh + 2, 1);
     }
     else
     {
-    g.setColour (gridLine);
-    for (int c = 0; c <= colCount(); ++c)
-    {
-        int x = labelColumnWidth() + c * cw;
-        g.drawLine ((float) x, (float) gridTop, (float) x, (float) (gridTop + rc * rh), 0.5f);
-    }
-    for (int r = 0; r <= rc; ++r)
-    {
-        int y = gridTop + r * rh;
-        g.drawLine ((float) labelColumnWidth(), (float) y,
-                    (float) bounds.getRight(), (float) y, 0.5f);
-    }
+        // Beat-group backgrounds
+        for (int c = 0; c < colCount(); ++c)
+        {
+            int beatGroup = c / 4;
+            auto x = labelColumnWidth() + c * cw;
+            g.setColour ((beatGroup % 2 == 0) ? gridAltColour : gridBgColour);
+            g.fillRect (x, gridTop, cw, rc * rh);
+        }
+
+        // Beat lines
+        g.setColour (beatLine);
+        for (int c = 4; c < colCount(); c += 4)
+        {
+            int x = labelColumnWidth() + c * cw;
+            g.drawLine ((float) x, (float) gridTop, (float) x, (float) (gridTop + rc * rh), 1.0f);
+        }
+
+        // Octave dividers — drawn ABOVE every visible row whose effective scale
+        // degree is 0 (i.e. that row is a tonic / "C" in the active scale).
+        // Since the grid scrolls per-row via rowScrollOffset, the dividers must
+        // be computed on the EFFECTIVE row (visibleRow + rowScrollOffset), not
+        // on the local row index — otherwise the bright lines stay frozen at
+        // fixed local positions while the pitches under them shift, which is
+        // exactly the disorienting effect Steve flagged.
+        if (act.mode == Mode::Poly || act.mode == Mode::Mono || act.mode == Mode::Arp)
+        {
+            auto scaleDef = scaleDefinition (act.scale);
+            for (int visibleRow = 0; visibleRow < rc; ++visibleRow)
+            {
+                int effective = visibleRow + rowScrollOffset;
+                // Floor-style mod so negative offsets (scrolled below the base
+                // octave) still land on the correct degree-0 rows.
+                int degree = ((effective % scaleDef.count) + scaleDef.count) % scaleDef.count;
+                if (degree != 0) continue;
+
+                // Line goes at the top edge of the row, i.e. between this row
+                // and the one above it on screen.
+                int y = gridTop + (rc - 1 - visibleRow) * rh;
+                g.setColour (octaveDivider);
+                g.drawLine ((float) labelColumnWidth(), (float) y,
+                            (float) bounds.getRight(), (float) y, 1.0f);
+            }
+        }
+
+        // Grid lines
+        g.setColour (gridLine);
+        for (int c = 0; c <= colCount(); ++c)
+        {
+            int x = labelColumnWidth() + c * cw;
+            g.drawLine ((float) x, (float) gridTop, (float) x, (float) (gridTop + rc * rh), 0.5f);
+        }
+        for (int r = 0; r <= rc; ++r)
+        {
+            int y = gridTop + r * rh;
+            g.drawLine ((float) labelColumnWidth(), (float) y,
+                        (float) bounds.getRight(), (float) y, 0.5f);
+        }
     }
 
     // Playhead — translate the global act-step into local-page-step so it
@@ -998,8 +1030,12 @@ void ActGridComponent::paint (juce::Graphics& g)
         {
             int x = labelColumnWidth() + localPlayhead * cw;
             if (ui::theme().oneBit)
-                ui::fillDither (g, juce::Rectangle<int> (x + 1, gridTop + 1, cw - 1, rc * rh - 1),
-                                ui::Dither::LightGrey, ui::theme().playheadFill);
+            {
+                // Inside each step box only, so the boxes stay defined.
+                for (int r = 0; r < rc; ++r)
+                    ui::fillDither (g, juce::Rectangle<int> (x + 2, gridTop + r * rh + 2, cw - 4, rh - 4),
+                                    ui::Dither::Grey, ui::theme().playheadFill);
+            }
             else
             {
                 g.setColour (playheadColour);
@@ -1180,33 +1216,6 @@ void ActGridComponent::paint (juce::Graphics& g)
                     g.fillRect (body.getRight(), rect.getCentreY(), tailW - 1, 1);
                 }
             }
-            else
-            {
-                // Flat / Outline: only the held part is a body; the released
-                // part is a thin stem, so the grid shows through it. Flat is
-                // opaque, velocity mixing the colour toward the grid rather
-                // than letting lines show through the body.
-                auto body = rect.toFloat().withTrimmedRight ((float) tailW);
-                const auto bodyCol = T.gridBg.interpolatedWith (base, 0.25f + 0.75f * vel);
-                if (T.noteStyle == ui::NoteStyle::Flat)
-                {
-                    g.setColour (bodyCol);
-                    g.fillRoundedRectangle (body.reduced (0.5f, 1.0f), nr);
-                }
-                else
-                {
-                    g.setColour (base.withAlpha (0.12f + 0.55f * vel * vel));
-                    g.fillRect (body.reduced (1.0f));
-                    g.setColour (base);
-                    g.drawRect (body.reduced (1.0f), 1.0f);
-                }
-                if (tailW > 1)
-                {
-                    const float y = rect.toFloat().getCentreY();
-                    g.setColour (T.noteStyle == ui::NoteStyle::Flat ? bodyCol.withAlpha (0.75f) : base.withAlpha (0.8f));
-                    g.fillRect (body.getRight(), y - 1.0f, (float) tailW - 1.0f, 2.0f);
-                }
-            }
 
             // Visual cue for the right-edge resize handle — a thin brighter stripe
             // in the same hue as the note.
@@ -1235,8 +1244,7 @@ void ActGridComponent::paint (juce::Graphics& g)
             {
                 const auto& probFont = ui::font (ui::Role::Mono, 9.0f, true);
                 const auto first = startRect.toFloat();
-                g.setColour (ui::theme().noteStyle == ui::NoteStyle::Outline
-                                 ? ui::theme().text : ui::theme().noteInk.withAlpha (0.85f));
+                g.setColour (ui::theme().noteInk.withAlpha (0.85f));
                 if (first.getWidth() >= 22.0f && first.getHeight() >= 12.0f)
                 {
                     g.setFont (probFont);
@@ -1321,7 +1329,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 if (absStep >= len)
                 {
                     if (ui::theme().oneBit)
-                        ui::fillDither (g, cell.reduced (1), ui::Dither::Dots, ui::theme().shade);
+                        ui::fillDither (g, cell.reduced (2), ui::Dither::Dots, ui::theme().shade);
                     else
                     {
                         g.setColour (ui::theme().shade.withAlpha (0.55f));

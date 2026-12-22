@@ -392,8 +392,29 @@ playhead (25%), muted steps (hatch), past-lane-end cells (dots), dotted
 step/row lines, `NoteStyle::Dither` (velocity as solid/50%/25% fill). Pixel
 faces Tiny5 (static instances cut from the Google Fonts variable font,
 subset to Latin + symbols) and Silkscreen; `ui::font` snaps their size to
-whole font pixels at 2x (em in steps of 4). Known: disabled combos still
-draw grey text.
+whole font pixels at 2x (em in steps of 4). (Disabled combos fixed in 0.8.0.)
+Slop Factory themes (2026-12-22, v0.8.0): Instrument/Paper/Phosphor/Studio
+are RETIRED (and their 13 font files, ~1.1 MB; the VST3 is 7.0 MB now). The
+theme list is Classic + the nine slopfactory-core shared palettes (Atari,
+Dark, Amber, Green Screen, C64, Phosphor, Pink Noise, Rave, Paper), each one
+`SlopPalette` row of six roles (desktop/paper/ink/dim/activity/selection,
+copied from core's `presets.ts`) fed through `makeSlop`, which maps roles to
+tokens: dim = guide lines / tiny labels / empty cells / disabled, activity =
+playheads + LEDs, selection = current Act + menu highlight + accent. All are
+`oneBit`. A saved "Paper"/"Phosphor" pref now opens the Slop palette of that
+name; "Instrument"/"Studio" fall back to Classic. DEFINED STEPS: in oneBit
+the Act grid draws every step as its own box (1px dim frame, 2px gap),
+alternate beat groups on a 25% dither ground, tonic rows ruled in the gap,
+playhead dither inside the boxes only; the cell loop is clip-limited to the
+repainted columns (the 60fps playhead path). Notes sit inside the box with a
+1px paper ring. `ButtonStyle` is now Chip (Classic) / Outline (GEM button:
+square frame, inverted on/held, dotted frame when disabled); `NoteStyle` is
+Gloss / Dither. Disabled combos draw a dotted frame and dim-role text (no
+alpha greys). Settings > Display > Theme opens a menu (was click-to-cycle).
+Block LEN/RATE chips shorten the label to its initial when a wide face
+would overprint the value. Classic renders identical to 0.7.x apart from
+the version string (checked with UISnapshot at 2x, all three scenes).
+**Next:** pick a default in Logic (Classic is still the default).
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
