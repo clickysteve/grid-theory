@@ -1332,8 +1332,13 @@ next bar and send that to the Song, hold Reverse, set the TR or Digitakt profile
   non-empty program name (pluginval/Steinberg validator fails otherwise) —
   `getProgramName` returns "Default".
 - clap-juce-extensions pinned to SHA 16e9d4c; update deliberately.
-- CI = `.github/workflows/build.yml`: 3 platforms, tests on mac+linux,
-  pluginval strictness 5. JUCE_REF pinned 8.0.4 (matches local checkout).
+- **GitHub Actions is manual only (2026-12-22).** The repo is private and CI
+  on every push and PR used up the month's included minutes. Do not add `push`
+  or `pull_request` triggers, and do not start a workflow or push a `v*` tag
+  unless asked. Day to day: commit, then build and test locally on the Mac.
+  Before a release, `build.yml` can be run by hand to check Linux + Windows.
+- CI = `.github/workflows/build.yml`: manual run; Linux + Windows, macOS
+  optional (tick box). Tests on mac+linux, pluginval strictness 5. JUCE_REF pinned 8.0.4 (matches local checkout).
 - `JUCE` (local symlink) is gitignored — CI clones it fresh.
 - RELEASE = `.github/workflows/release.yml` (2026-12-21): tag `vX.Y.Z[-beta.N]`
   (numbers must match CMake VERSION) -> notarised universal

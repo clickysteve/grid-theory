@@ -1,6 +1,9 @@
 # Grid Theory — CI
 #
-# Three-platform build on every push and PR:
+# MANUAL ONLY. Do not add push or pull_request triggers: this repo is private,
+# so every run spends the account's included Actions minutes (macOS costs most).
+# Run it from Actions > build > Run workflow, or `gh workflow run build.yml`.
+# Linux and Windows always build; macOS only when its box is ticked.
 #   macOS   — both AU components (aumi + aumu) via Xcode, plus VST3 + CLAP
 #   Linux   — Instrument VST3 + CLAP
 #   Windows — Instrument VST3 + CLAP
@@ -11,17 +14,19 @@
 name: build
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "Also build on macOS (uses the most minutes)"
+        type: boolean
+        default: false
 
 env:
   JUCE_REF: "8.0.12"
 
 jobs:
   macos:
+    if: inputs.macos
     runs-on: macos-15
     steps:
       - name: Checkout
