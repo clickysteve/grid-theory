@@ -1,7 +1,6 @@
 # Grid Theory — CI
 #
-# MANUAL ONLY. Do not add push or pull_request triggers: this repo is private,
-# so every run spends the account's included Actions minutes (macOS costs most).
+# MANUAL ONLY, by choice. Do not add push or pull_request triggers unless asked.
 # Run it from Actions > build > Run workflow, or `gh workflow run build.yml`.
 # Linux and Windows always build; macOS only when its box is ticked.
 #   macOS   — both AU components (aumi + aumu) via Xcode, plus VST3 + CLAP

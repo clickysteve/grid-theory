@@ -1296,8 +1296,9 @@ put a key change on a Song cell. Then arranging and performing (items 58-66).
   non-empty program name (pluginval/Steinberg validator fails otherwise) —
   `getProgramName` returns "Default".
 - clap-juce-extensions pinned to SHA 16e9d4c; update deliberately.
-- **GitHub Actions is manual only (2026-12-22).** The repo is private and CI
-  on every push and PR used up the month's included minutes. Do not add `push`
+- **GitHub Actions is manual only (2026-12-22).** The repo is now
+  public, so standard runners cost no minutes; builds stay manual by choice
+  (they were turned off when it was private and used up the allowance). Do not add `push`
   or `pull_request` triggers, and do not start a workflow or push a `v*` tag
   unless asked. Day to day: commit, then build and test locally on the Mac.
   Before a release, `build.yml` can be run by hand to check Linux + Windows.

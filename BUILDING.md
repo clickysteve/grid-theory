@@ -57,8 +57,8 @@ component pkg per plugin, productbuild, notarytool, staple. The AU pkgs run
 
 ### GitHub Actions minutes
 
-Nothing builds on push or PR: the repo is private and runs spend the account's
-included minutes. Build and test on your Mac. To check Linux and Windows
+Nothing builds on push or PR, by choice (the repo is public, so standard
+runners cost no minutes). Build and test on your Mac. To check Linux and Windows
 before a release, use Actions > build > Run workflow (tick the box to include
 macOS). Pushing a `v*` tag, below, runs the full three-platform release.
 
