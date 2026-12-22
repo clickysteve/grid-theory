@@ -55,6 +55,13 @@ build, Developer ID signing (hardened runtime), one non-relocatable
 component pkg per plugin, productbuild, notarytool, staple. The AU pkgs run
 `Resources/pkg-scripts/postinstall` to restart AudioComponentRegistrar.
 
+### GitHub Actions minutes
+
+Nothing builds on push or PR: the repo is private and runs spend the account's
+included minutes. Build and test on your Mac. To check Linux and Windows
+before a release, use Actions > build > Run workflow (tick the box to include
+macOS). Pushing a `v*` tag, below, runs the full three-platform release.
+
 ### From GitHub (beta builds for other people)
 
 `.github/workflows/release.yml`. Push a tag whose numbers match
@@ -109,7 +116,7 @@ Grid-Theory/
 │   ├── preflight.py            # Static checks run before every build
 │   └── package-macos.sh        # Signed + notarized installer pipeline
 ├── .github/workflows/
-│   ├── build.yml               # CI: 3 platforms, tests, pluginval
+│   ├── build.yml               # Manual CI: tests, pluginval (macOS optional)
 │   └── release.yml             # Tag -> notarized pkg + GitHub release
 ├── Resources/
 │   ├── GridTheory.entitlements # Hardened-runtime entitlements
