@@ -20,6 +20,7 @@
 #include "../GridTheoryTypes.h"
 #include "../Generators.h"
 #include "../Breakery.h"
+#include "GenEditors.h"
 
 namespace gridtheory
 {
@@ -32,13 +33,15 @@ public:
     std::function<void (const GenSettings&)> onChange;
     std::function<void (const GenSettings&)> onLocksChanged;    // stored, nothing re-rendered
     std::function<void (int lane, bool locked)> onLaneLock;
+    std::function<void()> onUnpinAll;
     std::function<void()> onDice, onNext, onThin, onFill, onMore, onClose;
 
     GeneratorPanel()
     {
-        for (auto* b : { &diceBtn, &nextBtn, &thinBtn, &fillBtn, &layersBtn, &keepBtn, &moreBtn, &closeBtn })
+        for (auto* b : { &diceBtn, &nextBtn, &thinBtn, &fillBtn, &layersBtn, &keepBtn, &moreBtn, &closeBtn, &extraBtn })
             addAndMakeVisible (b);
         layersBtn.setVisible (false);   // BREAKERY only
+        extraBtn .setVisible (false);   // MUSE, SHAPES, COUNTERS, MAP
         addAndMakeVisible (roleBox);
         addAndMakeVisible (followBox);
         addChildComponent (styleBox);
@@ -50,7 +53,8 @@ public:
         colourBox.addItem ("Sus4", 4);
         styleBox.setTooltip ("Classic: well-worn progressions. Wander: chords in the key, each leading to the "
                              "next. Borrowed: with chords from the parallel major or minor. Jazz: ii-V-I and "
-                             "friends, with substitutions. Tonnetz: moves one note at a time, anywhere.");
+                             "friends, with substitutions. Tonnetz: major and minor chords that share two notes. "
+                             "Walk: one note moves at a time.");
         colourBox.setTooltip ("What is stacked on each chord");
         styleBox .onChange = [this] { if (updating) return; current.chordStyle  = styleBox.getSelectedId() - 1;  changed(); };
         colourBox.onChange = [this] { if (updating) return; current.chordColour = colourBox.getSelectedId() - 1; changed(); };
@@ -75,7 +79,8 @@ public:
                               "let BREAKERY play round it.");
         roleBox .setTooltip ("MELODY writes a lead line; BASS writes roots, fifths and "
                              "octaves low down; ACID (Mono) writes a 303 line with slides and "
-                             "accents; CHORDS (Poly) writes a progression.");
+                             "accents; CHORDS (Poly) writes a progression; MUSE is the 1972 machine, eight "
+                              "sliders and a shift register; SHAPES keeps your pitches and draws a new rhythm.");
         followBox.setTooltip ("Follow the chords in another Poly Act: chord tones land on "
                               "the beats, the bass follows the roots.");
 
@@ -86,6 +91,7 @@ public:
         moreBtn .onClick = [this] { if (onMore)  onMore();  };
         closeBtn.onClick = [this] { if (onClose) onClose(); };
         layersBtn.onClick = [this] { showLayersMenu(); };
+        extraBtn .onClick = [this] { extraClicked(); };
         keepBtn  .onClick = [this] { showKeepMenu(); };
 
         roleBox.onChange = [this]
@@ -117,6 +123,7 @@ public:
                         applyBreakeryRecipeDefaults (current, recipe);
                     current.drumEngine = 1;
                 }
+                else if (id > kEngineIdBase) current.drumEngine = id - kEngineIdBase;
                 else if (id > 0)
                 {
                     current.drumEngine = 0;
@@ -171,7 +178,9 @@ public:
             roleBox.addItem ("Bass", 2);
             if (chordsAllowed) roleBox.addItem ("Chords", kRoleChords + 1);
             else               roleBox.addItem ("Acid", kRoleAcid + 1);
-            roleBox.setSelectedId (juce::jlimit (0, 3, current.melRole) + 1,
+            roleBox.addItem ("Muse", kRoleMuse + 1);
+            roleBox.addItem ("Shapes", kRoleShapes + 1);
+            roleBox.setSelectedId (juce::jlimit (0, 5, current.melRole) + 1,
                                    juce::dontSendNotification);
 
             followBox.clear (juce::dontSendNotification);
@@ -193,7 +202,13 @@ public:
             roleBox.addSectionHeading ("Breakery");
             for (int i = 0; i < numBreakeryRecipes(); ++i)
                 roleBox.addItem (breakeryRecipeName (i), kBreakeryIdBase + i + 1);
-            roleBox.setSelectedId (current.drumEngine == 1
+            roleBox.addSeparator();
+            roleBox.addSectionHeading ("Other ways");
+            roleBox.addItem ("Style map", kEngineIdBase + kEngineMap);
+            roleBox.addItem ("Shapes",    kEngineIdBase + kEngineShapes);
+            roleBox.addItem ("Counters",  kEngineIdBase + kEngineCounters);
+            roleBox.setSelectedId (current.drumEngine >= kEngineMap ? kEngineIdBase + current.drumEngine
+                                 : current.drumEngine == 1
                                        ? kBreakeryIdBase + juce::jlimit (0, numBreakeryRecipes() - 1, current.brkRecipe) + 1
                                        : juce::jlimit (0, numDrumStyles() - 1, current.drumStyle) + 1,
                                    juce::dontSendNotification);
@@ -206,7 +221,6 @@ public:
         refreshPitchedChrome();
         keepBtn  .setVisible (active);
         refreshKeepText();
-        nextBtn  .setVisible (kind == Kind::Melody);
         thinBtn  .setVisible (kind == Kind::Beat);
         fillBtn  .setVisible (kind == Kind::Beat);
         refreshDrumChrome (kindChanged);
@@ -214,6 +228,14 @@ public:
     }
 
     const GenSettings& settings() const { return current; }
+
+    // How many notes Dice leaves alone because they are pinned.
+    void setPinned (int n)
+    {
+        if (n == pinned) return;
+        pinned = n;
+        refreshKeepText();
+    }
 
     // Steps Dice is limited to ("5-8"), empty = the whole Act.
     void setStepRange (const juce::String& range)
@@ -246,7 +268,9 @@ public:
 
         g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 14.0f, true));
         g.setColour (oneBit ? T.text : juce::Colour (0xFFFFB27A));
-        const char* title = kind == Kind::Beat ? (current.drumEngine == 1 ? "BREAKERY" : "BEAT")
+        static const char* const engines[] = { "BEAT", "BREAKERY", "MAP", "SHAPES", "COUNTERS" };
+        const char* title = kind == Kind::Beat ? engines[juce::jlimit (0, 4, current.drumEngine)]
+                          : kind == Kind::Melody && current.melRole >= kRoleMuse ? (current.melRole == kRoleMuse ? "MUSE" : "SHAPES")
                           : kind == Kind::Melody ? (current.melRole == 1 ? "BASS"
                                                   : current.melRole == 2 ? "CHORDS"
                                                   : current.melRole == 3 ? "ACID" : "MELODY")
@@ -293,11 +317,14 @@ public:
             }
             diceBtn.setBounds (top.removeFromLeft (diceW));
             top.removeFromLeft (4);
-            nextBtn.setBounds (top.removeFromLeft (52));
+            if (nextBtn.isVisible()) nextBtn.setBounds (top.removeFromLeft (52));
+            placeExtra (top);
         }
         else
         {
             diceBtn.setBounds (top.removeFromLeft (diceW));
+            if (nextBtn.isVisible()) { top.removeFromLeft (4); nextBtn.setBounds (top.removeFromLeft (52)); }
+            placeExtra (top);
             top.removeFromLeft (10);
             thinBtn.setBounds (top.removeFromLeft (48));
             top.removeFromLeft (4);
@@ -326,14 +353,98 @@ public:
     }
 
 private:
-    static constexpr int kNumSliders = 7;
+    static constexpr int kNumSliders = 9;
+    static constexpr int kEngineIdBase = 50;      // roleBox ids 51..99: the other drum engines
     static constexpr int kBreakeryIdBase = 100;   // roleBox ids above this are Breakery recipes
 
     bool breakery() const { return kind == Kind::Beat && current.drumEngine == 1; }
 
+    // The engines with more to set than sliders can hold.
+    enum class Extra { None, Rests, Shapes, Counters, Map };
+    Extra extra() const
+    {
+        if (kind == Kind::Melody) return current.melRole == kRoleMuse ? Extra::Rests : current.melRole == kRoleShapes ? Extra::Shapes : Extra::None;
+        if (kind != Kind::Beat) return Extra::None;
+        return current.drumEngine == kEngineMap ? Extra::Map : current.drumEngine == kEngineShapes ? Extra::Shapes
+             : current.drumEngine == kEngineCounters ? Extra::Counters : Extra::None;
+    }
+
+    void refreshExtra()
+    {
+        const auto x = extra();
+        extraBtn.setVisible (x != Extra::None);
+        extraBtn.setButtonText (x == Extra::Rests ? "Rests" : x == Extra::Shapes ? "Draw..." : x == Extra::Counters ? "Rules..." : "Map...");
+        extraBtn.setToggleState (x == Extra::Rests && current.museRest, juce::dontSendNotification);
+        extraBtn.setTooltip (x == Extra::Rests    ? "The machine's lowest note is a silence"
+                           : x == Extra::Shapes   ? "The shapes in their circle, to turn by hand"
+                           : x == Extra::Counters ? "Every drum's counter, and what it does to the others when it plays"
+                                                  : "Drag between the drum styles");
+        nextBtn.setVisible ((kind == Kind::Melody && x != Extra::Shapes) || x == Extra::Counters);
+    }
+
+    void placeExtra (juce::Rectangle<int>& top)
+    {
+        if (! extraBtn.isVisible()) return;
+        top.removeFromLeft (4);
+        extraBtn.setBounds (top.removeFromLeft (64));
+    }
+
+    void extraClicked()
+    {
+        if (extra() == Extra::Rests)
+        {
+            current.museRest = ! current.museRest;
+            refreshExtra();
+            changed();
+            return;
+        }
+        openExtra();
+    }
+
+public:
+    // The picture behind Draw..., Rules... or Map... (also for snapshots).
+    void openExtra()
+    {
+        juce::StringArray names;
+        if (kind == Kind::Beat) for (const auto& l : lanes) names.add (l.first);
+        auto listen = [safe = juce::Component::SafePointer<GeneratorPanel> (this)] (const GenSettings& g)
+        {
+            if (safe == nullptr) return;
+            // Only what these windows edit: the rest may have moved on.
+            safe->current.shapes = g.shapes;  safe->current.counters = g.counters;
+            safe->current.mapX = g.mapX;      safe->current.mapY = g.mapY;
+            {
+                const juce::ScopedValueSetter<bool> svs (safe->updating, true);
+                safe->configureSliders();
+            }
+            safe->changed();
+        };
+        std::unique_ptr<juce::Component> c;
+        auto make = [&] (auto ed) { ed->onChange = listen; c = std::move (ed); };
+        switch (extra())
+        {
+            case Extra::Shapes:   make (std::make_unique<ShapesEditor> (current, names, loopLength)); break;
+            case Extra::Counters: make (std::make_unique<CountersEditor> (current, names)); break;
+            case Extra::Map:      make (std::make_unique<StyleMapEditor> (current)); break;
+            case Extra::Rests: case Extra::None: return;
+        }
+        auto* top = getTopLevelComponent();
+        juce::CallOutBox::launchAsynchronously (std::move (c), top->getLocalArea (this, extraBtn.getBounds()), top);
+    }
+    void setLoopLength (int steps)
+    {
+        if (steps == loopLength) return;
+        loopLength = steps;
+        if (extra() != Extra::Shapes) return;
+        const juce::ScopedValueSetter<bool> svs (updating, true);
+        configureSliders();
+    }
+
+private:
     // The Breakery-only chrome: the DRUMS menu and the style box's tooltip.
     void refreshDrumChrome (bool forceLayout = true)
     {
+        refreshExtra();
         const bool brk = breakery();
         const bool was = layersBtn.isVisible();
         layersBtn.setVisible (brk);
@@ -377,17 +488,85 @@ private:
     // One knob: either a 0..1 amount or a whole number in the settings.
     struct Spec
     {
-        const char* label = nullptr;
+        juce::String label;
         float GenSettings::* amount = nullptr;
         int   GenSettings::* count  = nullptr;
         int lo = 0, hi = 1;
         const char* suffix = "";
         const char* tip = "";
+        // For settings that sit in a list: used instead of the two pointers.
+        std::function<double (const GenSettings&)>   get;
+        std::function<void (GenSettings&, double)>   set;
+        std::function<juce::String (double)>         text;
     };
+
+    // The lists: Muse sliders, shapes, counters, map fills.
+    std::vector<Spec> listSpecs() const
+    {
+        std::vector<Spec> out;
+        auto add = [&out] (int lo, int hi, const char* tip, auto get, auto set, auto text)
+        {
+            Spec k; k.lo = lo; k.hi = hi; k.tip = tip; k.get = get; k.set = set; k.text = text;
+            out.push_back (std::move (k));
+        };
+        auto percent = [&add] (juce::String name, const char* tip, auto get, auto set)
+        {
+            add (0, 100, tip, [get] (const GenSettings& g) { return (double) get (g) * 100.0; },
+                 [set] (GenSettings& g, double v) { set (g, (float) v / 100.0f); },
+                 [name] (double v) { return name + " " + juce::String ((int) v) + "%"; });
+        };
+        if (kind == Kind::Melody && current.melRole == kRoleMuse)
+        {
+            static const char* const tips[] = {
+                "Up one step of the scale while this position is on", "Up two steps while this position is on",
+                "Up four steps while this position is on", "Up an octave while this position is on",
+                "What feeds the register. C positions are counters, B1 to B31 the register itself, a beat later each",
+                "What feeds the register", "What feeds the register", "What feeds the register" };
+            for (int i = 0; i < 8; ++i)
+                add (0, kNumMusePositions - 1, tips[i], [i] (const GenSettings& g) { return (double) g.muse[(size_t) i]; },
+                     [i] (GenSettings& g, double v) { g.muse[(size_t) i] = (juce::int8) v; },
+                     [i] (double v) { return juce::String::charToString ((juce::juce_wchar) ("ABCDWXYZ"[i])) + " " + musePositionName ((int) v); });
+            add (2, 7, "", [] (const GenSettings& g) { return (double) g.melOctave; },
+                 [] (GenSettings& g, double v) { g.melOctave = (int) v; }, [] (double v) { return "Oct " + juce::String ((int) v); });
+        }
+        else if (kind == Kind::Melody || current.drumEngine == kEngineShapes)
+        {
+            for (int i = 0; i < kNumGenShapes; ++i)
+            {
+                const auto num = juce::String (i + 1);
+                add (0, kMaxShapeSides, "Corners of this shape: each one is a hit", [i] (const GenSettings& g) { return (double) g.shapes[(size_t) i].sides; },
+                     [i] (GenSettings& g, double v) { g.shapes[(size_t) i].sides = (juce::int8) v; },
+                     [num] (double v) { const int n = (int) v;
+                         return num + ": " + (n == 0 ? juce::String ("off") : n == 3 ? juce::String ("Triangle") : n == 4 ? juce::String ("Square")
+                                                     : juce::String (n) + (n == 1 ? " hit" : " hits")); });
+                add (0, juce::jmax (1, loopLength - 1), "How many steps the shape is turned by", [i] (const GenSettings& g) { return (double) g.shapes[(size_t) i].turn; },
+                     [i] (GenSettings& g, double v) { g.shapes[(size_t) i].turn = (juce::int8) v; },
+                     [] (double v) { return "Turn " + juce::String ((int) v); });
+            }
+        }
+        else if (current.drumEngine == kEngineCounters)
+        {
+            for (int i = 0; i < juce::jmin (7, (int) lanes.size()); ++i)
+                add (0, kMaxCounter, "Steps between this drum's hits. Rules... has the other drums and what they do to each other",
+                     [i] (const GenSettings& g) { return (double) g.counters[(size_t) i].count; },
+                     [i] (GenSettings& g, double v) { g.counters[(size_t) i].count = (juce::int8) v; },
+                     [n = lanes[(size_t) i].first] (double v) { return n + (v < 0.5 ? juce::String (": off") : " " + juce::String ((int) v)); });
+        }
+        else
+        {
+            static const char* const names[] = { "Kick", "Snare", "Hats", "Open", "Perc" };
+            for (int i = 0; i < kNumMapDrums; ++i)
+                percent (names[i], "How much of this drum: at 0 none, then the hits that matter most, then the rest",
+                         [i] (const GenSettings& g) { return g.mapFill[(size_t) i]; }, [i] (GenSettings& g, float v) { g.mapFill[(size_t) i] = v; });
+            percent ("Vary", "How much each bar differs from the next", [] (const GenSettings& g) { return g.mapVary; }, [] (GenSettings& g, float v) { g.mapVary = v; });
+        }
+        return out;
+    }
 
     const std::vector<Spec>& specs() const
     {
         using G = GenSettings;
+        if (extra() != Extra::None) { listed = listSpecs(); return listed; }
         static const Spec length  { "Length",  nullptr, &G::melLength, 2, 16, "", "Steps before the line repeats itself" };
         static const Spec change  { "Change",  &G::melChange, nullptr, 0, 1, "", "How much the loop drifts each time round" };
         static const Spec density { "Density", &G::melDensity };
@@ -438,11 +617,19 @@ private:
             if (! show) continue;
             const Spec k = sp[(size_t) i];
             s.setTooltip (k.tip);
+            if (k.get != nullptr)
+            {
+                s.textFromValueFunction = k.text;
+                s.setRange (k.lo, k.hi, 1.0);
+                s.setValue (k.get (current), juce::dontSendNotification);
+                s.updateText();
+                continue;
+            }
             if (k.amount != nullptr) s.setRange (0.0, 1.0, 0.01);
             else                     s.setRange (k.lo, k.hi, 1.0);
             s.textFromValueFunction = [k] (double v)
             {
-                return juce::String (k.label) + " "
+                return k.label + " "
                      + (k.amount != nullptr ? juce::String ((int) std::lround (v * 100.0)) + "%"
                                             : juce::String ((int) v) + k.suffix);
             };
@@ -459,15 +646,17 @@ private:
         if (updating || i >= (int) sp.size()) return;
         const double v = sliders[(size_t) i].getValue();
         const auto& k = sp[(size_t) i];
-        if (k.amount != nullptr) current.*k.amount = (float) v;
+        if (k.set != nullptr) k.set (current, v);
+        else if (k.amount != nullptr) current.*k.amount = (float) v;
         else                     current.*k.count  = (int) v;
         changed();
     }
 
     void refreshPitchedChrome()
     {
+        refreshExtra();
         const bool chordsRole = kind == Kind::Melody && current.melRole == kRoleChords;
-        followBox.setVisible (kind == Kind::Melody && ! chordsRole);
+        followBox.setVisible (kind == Kind::Melody && ! chordsRole && current.melRole < kRoleMuse);
         styleBox .setVisible (chordsRole);
         colourBox.setVisible (chordsRole);
         styleBox .setSelectedId (juce::jlimit (0, numChordStyles() - 1, current.chordStyle) + 1, juce::dontSendNotification);
@@ -485,6 +674,7 @@ private:
         }
         else if (current.lockRhythm) t = "Keep: rhythm";
         else if (current.lockPitch)  t = "Keep: pitch";
+        if (pinned > 0 && t == "Keep...") t = "Keep: " + juce::String (pinned) + (pinned == 1 ? " note" : " notes");
         keepBtn.setButtonText (t);
         keepBtn.setToggleState (t != "Keep...", juce::dontSendNotification);
     }
@@ -505,10 +695,14 @@ private:
             m.addItem (2, "The rhythm (new pitches)", true, current.lockRhythm);
             m.addItem (3, "The pitches (new rhythm)", true, current.lockPitch);
         }
+        m.addSeparator();
+        if (pinned > 0) m.addItem (1000, "Unpin " + juce::String (pinned) + (pinned == 1 ? " note" : " notes"));
+        else            m.addItem (1000, "To keep single notes: right-click one, or press P", false);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&keepBtn),
                          [safe = juce::Component::SafePointer<GeneratorPanel> (this), k = kind] (int r)
         {
             if (safe == nullptr || r <= 0 || safe->kind != k) return;
+            if (r == 1000) { if (safe->onUnpinAll) safe->onUnpinAll(); return; }
             if (k == Kind::Beat)
             {
                 if (r > (int) safe->lanes.size()) return;
@@ -525,6 +719,9 @@ private:
         });
     }
 
+    mutable std::vector<Spec> listed;      // what specs() made last
+    int pinned = 0, loopLength = 16;
+
     void changed()
     {
         repaint (titleArea);
@@ -539,7 +736,7 @@ private:
     bool updating = false;
 
     juce::TextButton diceBtn { "Dice" }, nextBtn { "Next" }, thinBtn { "Thin" },
-                     fillBtn { "Thicken" }, layersBtn { "Drums" }, keepBtn { "Keep..." }, moreBtn { "Tools" }, closeBtn { "x" };
+                     fillBtn { "Thicken" }, layersBtn { "Drums" }, keepBtn { "Keep..." }, moreBtn { "Tools" }, closeBtn { "x" }, extraBtn;
     juce::ComboBox roleBox, followBox, styleBox, colourBox;
     std::array<juce::Slider, kNumSliders> sliders;
     juce::Rectangle<int> titleArea, noteArea;

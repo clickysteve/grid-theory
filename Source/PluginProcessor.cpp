@@ -8,6 +8,7 @@
 // round-trips and presets.
 
 #include "PluginProcessor.h"
+#include "Progression.h"
 #include "PluginEditor.h"
 #include "Controllers/ControllerHub.h"
 #include "Develop.h"
@@ -62,6 +63,7 @@ namespace
 
     juce::String scaleToString (Scale s)
     {
+        if (isCustomScale (s)) return "notes:" + juce::String (scaleMask (s));
         switch (s)
         {
             case Scale::Chromatic:       return "Chromatic";
@@ -83,6 +85,7 @@ namespace
 
     Scale scaleFromString (const juce::String& s)
     {
+        if (s.startsWith ("notes:")) return scaleFromInt (kCustomScaleBit | (s.fromFirstOccurrenceOf (":", false, false).getIntValue() & 0xFFF));
         if (s == "Chromatic")       return Scale::Chromatic;
         if (s == "NaturalMinor")    return Scale::NaturalMinor;
         if (s == "HarmonicMinor")   return Scale::HarmonicMinor;
@@ -167,6 +170,7 @@ namespace
                 ne->setAttribute ("velocity",    n.velocity);
                 ne->setAttribute ("gate",        n.gate);
                 ne->setAttribute ("slide",       n.slide);
+                if (n.pinned) ne->setAttribute ("pin", 1);
                 ne->setAttribute ("lengthSteps", n.lengthSteps);
                 ne->setAttribute ("probability", n.probability);
                 // Chord-mode per-note overrides — written only when set so
@@ -209,6 +213,7 @@ namespace
                 n.velocity    = (float) noteXml->getDoubleAttribute ("velocity", 0.8);
                 n.gate        = (float) noteXml->getDoubleAttribute ("gate", 0.5);
                 n.slide       = noteXml->getBoolAttribute ("slide", false);
+                n.pinned      = noteXml->getBoolAttribute ("pin", false);
                 n.lengthSteps = noteXml->getIntAttribute ("lengthSteps", 1);
                 n.probability = (float) noteXml->getDoubleAttribute ("probability", 1.0);
                 n.chordVoicingOverride = noteXml->getIntAttribute ("chordVoicing", -1);
@@ -410,6 +415,21 @@ namespace
             genXml->setAttribute ("brkFills",   g.brkFills);
             genXml->setAttribute ("brkToms",    g.brkToms);
             genXml->setAttribute ("brkLayers",  g.brkLayers);
+            {
+                juce::StringArray muse, shapes, counters, fills;
+                for (int v : g.muse) muse.add (juce::String (v));
+                for (const auto& s : g.shapes)   shapes.add   (juce::String ((int) s.sides) + ":" + juce::String ((int) s.turn) + ":" + juce::String ((int) s.lane));
+                for (const auto& c : g.counters) counters.add (juce::String ((int) c.count) + ":" + juce::String ((int) c.rule) + ":" + juce::String ((int) c.target));
+                for (float v : g.mapFill) fills.add (juce::String (v, 3));
+                genXml->setAttribute ("muse",     muse.joinIntoString (","));
+                genXml->setAttribute ("museRest", g.museRest);
+                genXml->setAttribute ("shapes",   shapes.joinIntoString (","));
+                genXml->setAttribute ("counters", counters.joinIntoString (","));
+                genXml->setAttribute ("mapX", g.mapX);
+                genXml->setAttribute ("mapY", g.mapY);
+                genXml->setAttribute ("mapFill", fills.joinIntoString (","));
+                genXml->setAttribute ("mapVary", g.mapVary);
+            }
             xml->addChildElement (genXml);
         }
 
@@ -458,7 +478,7 @@ namespace
         act.velocityJitter  = (float) xml.getDoubleAttribute ("velocityJitter", 0.0);
         act.defaultGate     = (float) xml.getDoubleAttribute ("defaultGate", 0.5);
         act.microTiming     = (float) xml.getDoubleAttribute ("microTiming", 0.0);
-        act.chordFollow     = juce::jlimit (0, 2, xml.getIntAttribute ("chordFollow", 0));
+        act.chordFollow     = juce::jlimit (0, kNumFollowModes - 1, xml.getIntAttribute ("chordFollow", 0));
         act.chanceLoop      = juce::jlimit (0, kChanceLoopMax, xml.getIntAttribute ("chanceLoop", 0));
         act.chanceSeed      = (juce::uint32) xml.getStringAttribute ("chanceSeed", "0").getLargeIntValue();
         act.slideStyle      = juce::jlimit (0, 1, xml.getIntAttribute ("slideStyle", kSlideBend));
@@ -602,7 +622,7 @@ namespace
             { return (float) juce::jlimit (0.0, 1.0, genXml->getDoubleAttribute (n, d)); };
             g.seed         = (juce::uint32) genXml->getIntAttribute ("seed", 1);
             g.generation   = juce::jlimit (0, 100000, genXml->getIntAttribute ("generation", 0));
-            g.melRole      = juce::jlimit (0, 3,  genXml->getIntAttribute ("melRole", 0));
+            g.melRole      = juce::jlimit (0, 5,  genXml->getIntAttribute ("melRole", 0));
             g.melLength    = juce::jlimit (2, 16, genXml->getIntAttribute ("melLength", 8));
             g.melChange    = f01 ("melChange", 0.2);
             g.melDensity   = f01 ("melDensity", 0.65);
@@ -626,7 +646,7 @@ namespace
             g.drumGhosts   = f01 ("drumGhosts", 0.4);
             g.drumHats     = f01 ("drumHats", 0.5);
             g.drumFills    = f01 ("drumFills", 0.4);
-            g.drumEngine    = juce::jlimit (0, 1, genXml->getIntAttribute ("drumEngine", 0));
+            g.drumEngine    = juce::jlimit (0, 4, genXml->getIntAttribute ("drumEngine", 0));
             g.brkRecipe     = juce::jmax (0, genXml->getIntAttribute ("brkRecipe", 0));
             g.brkDensity    = f01 ("brkDensity", 0.6);
             g.brkComplexity = f01 ("brkComplexity", 0.45);
@@ -636,6 +656,26 @@ namespace
             g.brkFills      = f01 ("brkFills", 0.35);
             g.brkToms       = f01 ("brkToms", 0.35);
             g.brkLayers     = juce::jlimit (0, 0x1F, genXml->getIntAttribute ("brkLayers", 0x1F));
+
+            // Lists: a missing one (an older session) keeps the defaults.
+            auto list = [genXml] (const char* n) { return juce::StringArray::fromTokens (genXml->getStringAttribute (n), ",", ""); };
+            auto part = [] (const juce::String& s, int i, int hi)
+            {
+                const auto t = juce::StringArray::fromTokens (s, ":", "");
+                return (juce::int8) juce::jlimit (0, hi, t[i].getIntValue());
+            };
+            const auto muse = list ("muse"), shapes = list ("shapes"), counters = list ("counters"), fills = list ("mapFill");
+            for (int i = 0; i < juce::jmin (8, muse.size()); ++i) g.muse[(size_t) i] = part (muse[i], 0, kNumMusePositions - 1);
+            for (int i = 0; i < juce::jmin (kNumGenShapes, shapes.size()); ++i)
+                g.shapes[(size_t) i] = { part (shapes[i], 0, kMaxShapeSides), part (shapes[i], 1, 63), part (shapes[i], 2, 63) };
+            for (int i = 0; i < juce::jmin (kNumGenCounters, counters.size()); ++i)
+                g.counters[(size_t) i] = { part (counters[i], 0, kMaxCounter), part (counters[i], 1, 4), part (counters[i], 2, kNumGenCounters - 1) };
+            for (int i = 0; i < juce::jmin ((int) kNumMapDrums, fills.size()); ++i)
+                g.mapFill[(size_t) i] = juce::jlimit (0.0f, 1.0f, fills[i].getFloatValue());
+            g.museRest = genXml->getBoolAttribute ("museRest", true);
+            g.mapX    = f01 ("mapX", 0.5f);
+            g.mapY    = f01 ("mapY", 0.5f);
+            g.mapVary = f01 ("mapVary", 0.15f);
         }
 
         for (auto& L : act.ccLanes) L = CcLane{};
@@ -1307,6 +1347,45 @@ void GridTheoryProcessor::setActMode (int actIndex, gridtheory::Mode mode)
 void GridTheoryProcessor::auditionNote (int channel, int pitch, float velocity)
 {
     sequencer.queueAuditionNote (channel, pitch, velocity);
+}
+
+bool GridTheoryProcessor::editChordTrack (int openAct, const std::function<bool (Act&)>& edit)
+{
+    const int home = chordHome (project, openAct);
+    if (home < 0) return false;
+    const bool fresh = project.chordTrackAct < 0;
+    auto work = std::make_unique<Act>();
+    {
+        ScopedStateLock sl (stateLock);
+        *work = project.acts[(size_t) home];
+        if (fresh) { work->key = project.acts[(size_t) openAct].key; work->scale = project.acts[(size_t) openAct].scale; }
+    }
+    if (work->mode != Mode::Poly)
+    {
+        work->modeStash[(size_t) work->mode] = work->steps;
+        work->steps = work->modeStash[(size_t) Mode::Poly];
+        work->mode = Mode::Poly;
+    }
+    if (! edit (*work)) return false;
+    work->modeStash[(size_t) Mode::Poly] = work->steps;
+    const int  newKey   = work->key;
+    const auto newScale = work->scale;
+
+    pushUndoSnapshot();
+    ScopedStateLock sl (stateLock);
+    auto& to = project.acts[(size_t) home];
+    work->playCount = to.playCount;
+    std::swap (to, *work);
+    project.chordTrackAct = home;
+    if (fresh && home != openAct)
+    {
+        auto& here = project.acts[(size_t) openAct];
+        if (isEmptyAct (here)) { here.key = newKey; here.scale = newScale; }
+        // A Poly Act that has notes may well be chords already: left as it is.
+        if (here.chordFollow == kFollowOff && (here.mode == Mode::Mono || here.mode == Mode::Arp || (here.mode == Mode::Poly && isEmptyAct (here))))
+            here.chordFollow = kFollowSmooth;
+    }
+    return true;
 }
 
 void GridTheoryProcessor::injectLiveNote (int channel, int pitch, float velocity, bool noteOn)

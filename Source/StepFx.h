@@ -20,7 +20,7 @@ namespace gridtheory
 {
 
 enum class AccMode  { Wrap = 0, Bounce = 1, Stop = 2 };
-enum class Ornament { None = 0, Flam, Drag, RunUp, Trill, Turn, Echo };
+enum class Ornament { None = 0, Flam, Drag, RunUp, Trill, Turn, Echo, Bounce };
 enum class NoteShape { None = 0, Swell, Rise, Fall, Scoop, Vibrato };
 enum class PitchMove { Next = 0, Repeat, Back, SkipTwo, Restart };
 
@@ -66,7 +66,7 @@ inline StepFx readStepFx (const GridStep& s)
         else if (id == plock_id::elseVel)   { f.hasElse = true; f.elseVel = juce::jlimit (0.0f, 2.0f, pl.value); }
         else if (id == plock_id::elseDeg)   { f.hasElse = true; f.elseDeg = juce::jlimit (-21, 21, n); }
         else if (id == plock_id::elsePitch) { f.hasElse = true; f.elsePitch = juce::jlimit (0, 127, n); }
-        else if (id == plock_id::orn)       f.orn       = (Ornament) juce::jlimit (0, (int) Ornament::Echo, n);
+        else if (id == plock_id::orn)       f.orn       = (Ornament) juce::jlimit (0, (int) Ornament::Bounce, n);
         else if (id == plock_id::ornSize)   f.ornSize   = juce::jlimit (0.0f, 1.0f, pl.value);
         else if (id == plock_id::ornPitch)  f.ornPitch  = juce::jlimit (-1, 127, n);
         else if (id == plock_id::shape)     f.shape     = (NoteShape) juce::jlimit (0, (int) NoteShape::Vibrato, n);
@@ -120,9 +120,16 @@ inline double ornamentLead (const Act& act, int stepIdx)
         case Ornament::Flam:  return (0.08 + 0.22 * f.ornSize) * g;
         case Ornament::Drag:  return (0.15 + 0.30 * f.ornSize) * g;
         case Ornament::RunUp: return (0.30 + 0.20 * f.ornSize) * g;
-        case Ornament::None: case Ornament::Trill: case Ornament::Turn: case Ornament::Echo: break;
+        case Ornament::None: case Ornament::Trill: case Ornament::Turn: case Ornament::Echo: case Ornament::Bounce: break;
     }
     return 0.0;
+}
+
+// How far a bounce runs before it settles, in original steps.
+inline int bounceSteps (float ornSize)
+{
+    constexpr int spans[] { 2, 4, 6, 8, 16 };
+    return spans[juce::jlimit (0, 4, juce::roundToInt (4.0f * ornSize))];
 }
 
 struct NoteHit
@@ -194,6 +201,20 @@ inline int ornamentHits (const Act& act, const StepFx& f, int pitch, double hold
             float v = 1.0f;
             for (int i = 1; i <= 3; ++i)
                 out[n++] = { gap * i, juce::jmin (hold, 0.9 * gap), v *= 0.6f, 0, false };
+            break;
+        }
+        case Ornament::Bounce:
+        {
+            // A dropped ball: every gap and every hit is three quarters of the
+            // one before, so it runs out at the end of the span.
+            const double span = bounceSteps (f.ornSize) * g;
+            double at = 0.0, gap = 0.25 * span;
+            float v = 1.0f;
+            for (int i = 0; i < 16 && gap >= 0.12 * g; ++i)
+            {
+                out[n++] = { at, juce::jmin (hold, 0.8 * gap), v, 0, false };
+                at += gap; gap *= 0.75; v *= 0.82f;
+            }
             break;
         }
         case Ornament::None: case Ornament::Flam: case Ornament::Drag: case Ornament::RunUp:

@@ -791,9 +791,10 @@ void GridSurface::pressMenu (const Project& proj, const Context& ctx, int c, int
                 case 5: cmd (Command::Type::Gen, (int) GenAction::Humanize); break;
                 case 6: cmd (Command::Type::Gen, (int) GenAction::RotLeft); break;
                 case 7: cmd (Command::Type::Gen, (int) GenAction::RotRight); break;
-                case 9: case 10: case 11:
-                    if (! drum) cmd (Command::Type::SetChordFollow, c - 9);
-                    break;
+                // Off, then two pads that step through the ways of following.
+                case 9:  if (! drum) cmd (Command::Type::SetChordFollow, kFollowOff); break;
+                case 10: if (! drum) cmd (Command::Type::SetChordFollow, a.chordFollow == kFollowTranspose ? kFollowSnap : kFollowTranspose); break;
+                case 11: if (! drum) cmd (Command::Type::SetChordFollow, a.chordFollow == kFollowSmooth ? kFollowRoot : a.chordFollow == kFollowRoot ? kFollowPedal : kFollowSmooth); break;
                 case 12: if (a.mode == Mode::Poly || proj.chordTrackAct == actIdx) cmd (Command::Type::ToggleChordTrack); break;
                 case 14: cmd (Command::Type::SetOctave, a.octaveTranspose - 1); break;
                 case 15: cmd (Command::Type::SetOctave, a.octaveTranspose + 1); break;
@@ -1113,7 +1114,13 @@ void GridSurface::renderMenu (const Project& proj, const Context& ctx, LedFrame&
     set (f, 2, 3, gen ? Pink : Off);
     for (int c = 2; c < 8; ++c) set (f, c + 1, 3, Cyan);
     if (a.mode != Mode::Drum)
-        for (int c = 0; c < 3; ++c) set (f, c + 10, 3, a.chordFollow == c ? White : Green);
+    {
+        // White = the first choice of the pad, then Yellow, then Pink.
+        const int way = a.chordFollow;
+        set (f, 10, 3, way == kFollowOff ? White : Green);
+        set (f, 11, 3, way == kFollowTranspose ? White : way == kFollowSnap ? Yellow : Green);
+        set (f, 12, 3, way == kFollowSmooth ? White : way == kFollowRoot ? Yellow : way == kFollowPedal ? Pink : Green);
+    }
     if (a.mode == Mode::Poly || proj.chordTrackAct == actIdx)
         set (f, 13, 3, proj.chordTrackAct == actIdx ? White : Yellow);
     set (f, 15, 3, a.octaveTranspose < 0 ? White : Cyan);

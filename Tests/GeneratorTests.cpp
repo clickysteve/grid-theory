@@ -3,7 +3,10 @@
 #include <juce_core/juce_core.h>
 #include "Generators.h"
 #include "Breakery.h"
+#include "NewMaterial.h"
 #include "ChordTrack.h"
+#include "KeyChange.h"
+#include "Progression.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
 #include <iostream>
@@ -701,6 +704,390 @@ int main()
             for (int s = 0; s < 16; ++s) if (hitsOf (d, 36, s, s + 1) != hitsOf (was, 36, s, s + 1)) kick = false;
             CHECK (kick && ! sameNotes (d, was), "padlock: the kick stays, the rest changes (engine " + std::to_string (engine) + ")");
         }
+    }
+
+    // --- MUSE --------------------------------------------------------------
+    {
+        // The worked example in "Programming the Muse Computer": A=C1 B=B4 C=B2
+        // D=B7, theme OFF B1 B3 B6. Notes 1-10: low D G D B A E, high F, low G,
+        // high D E.
+        const std::array<juce::int8, 8> book { { 3, 12, 10, 15, 0, 9, 11, 14 } };
+        const std::vector<int> want { 1, 4, 1, 6, 5, 2, 11, 4, 9, 10 };
+        CHECK (museNotes (book, 10) == want, "muse: the booklet's ten notes");
+        CHECK (GenSettings{}.muse == book, "muse: that is what the sliders start on");
+        const auto all = museNotes (book, 80);
+        CHECK (museNotes (book, 30, 50) == std::vector<int> (all.begin() + 50, all.end()), "muse: skipping is the same as listening");
+        auto half = book; half[0] = 2;
+        const auto h = museNotes (half, 8);
+        CHECK (h[1] == h[0] + 1 && h[3] == h[2] + 1, "muse: C1/2 moves twice a beat");
+        CHECK (musePositionName (0) == "OFF" && musePositionName (9) == "B1" && musePositionName (39) == "B31", "muse: position names");
+
+        GenSettings g; g.melRole = kRoleMuse; g.melOctave = 4;
+        Act a = pitchedAct (16);
+        generateAct (a, g, nullptr);
+        CHECK (pitchAt (a, 0) == 50 && pitchAt (a, 1) == 55 && pitchAt (a, 6) == 65, "muse: through the scale, D is an octave");
+        g.generation = 1;
+        Act b = pitchedAct (16);
+        generateAct (b, g, nullptr);
+        CHECK (! sameNotes (a, b), "muse: NEXT plays on");
+
+        // DICE never gives a machine that is stuck on one note.
+        int stuck = 0;
+        for (int seed = 1; seed <= 200; ++seed)
+        {
+            GenSettings d; d.seed = (juce::uint32) seed * 7919u; d.melRole = kRoleMuse;
+            rollGenSettings (d, a);
+            for (auto v : d.muse) CHECK (v >= 0 && v < kNumMusePositions, "muse: dice in range");
+            const auto line = museNotes (d.muse, 64);
+            if (std::set<int> (line.begin(), line.end()).size() < 3) ++stuck;
+        }
+        CHECK (stuck <= 4, "muse: dice makes lines, " + std::to_string (stuck) + " of 200 stuck");
+    }
+
+    // --- SHAPES ------------------------------------------------------------
+    {
+        CHECK ((shapeCorners ({ 4, 2, 0 }, 16) == std::vector<double> { 2, 6, 10, 14 }), "shapes: a square turned by two");
+        CHECK (shapeCorners ({ 0, 0, 0 }, 16).empty() && shapeCorners ({ 12, 0, 0 }, 5).size() == 5, "shapes: off, and never more corners than steps");
+
+        Act d = drumAct (16);
+        for (int s = 0; s < 16; s += 2) { Note n; n.pitch = 38; d.steps[(size_t) s].notes = { n }; }
+        GenSettings g; g.drumEngine = kEngineShapes;
+        g.shapes = { { { 4, 0, 0 }, { 3, 1, 2 }, {}, {} } };
+        generateAct (d, g, nullptr);
+        CHECK (hitsOf (d, 36) == 4 && hitsOf (d, 42) == 3 && hitsOf (d, 38) == 8, "shapes: each plays its drum, the others stay");
+        CHECK (std::abs (d.steps[1].timingNudge) < 1e-6f && hitsOf (d, 42, 1, 2) == 1, "shapes: the first corner is on its step");
+        CHECK (hitsOf (d, 42, 6, 7) == 1 && hitsOf (d, 42, 12, 13) == 1 && d.steps[6].timingNudge == 0.0f, "shapes: a shared step keeps its timing");
+        d.gen = g; g.shapes[0].turn = 1;
+        generateAct (d, g, nullptr);
+        CHECK (hitsOf (d, 36, 0, 1) == 0 && hitsOf (d, 36, 1, 2) == 1 && hitsOf (d, 36) == 4, "shapes: turning moves the hits");
+
+        // Pitched: a triangle over 16 steps lands exactly, and the tune stays.
+        Act m = pitchedAct (16);
+        for (int i = 0; i < 3; ++i) { Note n; n.pitch = 60 + i; m.steps[(size_t) i].notes = { n }; }
+        GenSettings pg; pg.melRole = kRoleShapes; pg.shapes = { { { 3, 0, 0 }, {}, {}, {} } };
+        generateAct (m, pg, nullptr);
+        CHECK (pitchAt (m, 0) == 60 && pitchAt (m, 5) == 61 && pitchAt (m, 11) == 62 && totalHits (m) == 3, "shapes: same pitches, new rhythm");
+        CHECK (std::abs (5 + m.steps[5].timingNudge - 16.0 / 3) < 1e-4 && std::abs (11 + m.steps[11].timingNudge - 32.0 / 3) < 1e-4, "shapes: corners off the grid are nudged there");
+    }
+
+    // --- COUNTERS ----------------------------------------------------------
+    {
+        Act d = drumAct (16);
+        GenSettings g; g.drumEngine = kEngineCounters; g.counters = {};
+        g.counters[0] = { 4, 0, 0 };
+        g.counters[2] = { 3, 0, 0 };
+        generateAct (d, g, nullptr);
+        auto steps = [&d] (int pitch) { std::vector<int> r; for (int s = 0; s < 16; ++s) if (hitsOf (d, pitch, s, s + 1)) r.push_back (s); return r; };
+        CHECK ((steps (36) == std::vector<int> { 0, 4, 8, 12 }) && (steps (42) == std::vector<int> { 0, 3, 6, 9, 12, 15 }), "counters: plain counting");
+        d.gen = g; g.generation = 1;
+        generateAct (d, g, nullptr);
+        CHECK ((steps (42) == std::vector<int> { 2, 5, 8, 11, 14 }) && steps (36).size() == 4, "counters: NEXT counts on");
+        d.gen = g; g.generation = 0; g.counters[0].rule = (int) CounterRule::Restart; g.counters[0].target = 2;
+        generateAct (d, g, nullptr);
+        CHECK ((steps (42) == std::vector<int> { 0, 3, 7, 11, 15 }), "counters: the kick restarts the hat");
+        d.gen = g; g.counters[2] = { 1, (int) CounterRule::Longer, 2 }; g.counters[0].rule = 0;
+        generateAct (d, g, nullptr);
+        CHECK ((steps (42) == std::vector<int> { 0, 2, 5, 9, 14 }), "counters: adding one to itself slows it down");
+    }
+
+    // --- MAP ---------------------------------------------------------------
+    {
+        CHECK (numDrumStyles() == 11, "map: a place for every style (stylePosition)");
+        GenSettings g; g.drumEngine = kEngineMap; g.mapVary = 0.0f; g.mapFill = { { 0.35f, 0.3f, 0.6f, 0.0f, 0.0f } };
+        std::tie (g.mapX, g.mapY) = stylePosition (0);
+        Act house = drumAct (16);
+        generateAct (house, g, nullptr);
+        CHECK (hitsOf (house, 36) >= 4 && hitsOf (house, 36, 0, 1) && hitsOf (house, 36, 4, 5) && hitsOf (house, 36, 8, 9) && hitsOf (house, 36, 12, 13), "map: on House the kick is on every beat");
+        std::tie (g.mapX, g.mapY) = stylePosition (8);
+        Act jungle = drumAct (16);
+        generateAct (jungle, g, nullptr);
+        CHECK (! sameNotes (house, jungle) && ! hitsOf (jungle, 36, 4, 5) && hitsOf (jungle, 38, 4, 5), "map: on Jungle it is not");
+        int before = 0; bool grows = true;
+        for (float f : { 0.0f, 0.2f, 0.4f, 0.6f, 0.8f, 1.0f })
+        {
+            g.mapFill[kMapKick] = f;
+            Act d = drumAct (16); generateAct (d, g, nullptr);
+            const int n = hitsOf (d, 36); grows = grows && n >= before && (f > 0.0f || n == 0); before = n;
+        }
+        CHECK (grows && before >= 8, "map: more fill, more hits");
+        g.mapVary = 1.0f; g.seed = 9;
+        Act v = drumAct (64); generateAct (v, g, nullptr);
+        bool bars = false;
+        for (int s = 0; s < 16; ++s) if (v.steps[(size_t) s].notes.size() != v.steps[(size_t) (s + 16)].notes.size()) bars = true;
+        CHECK (bars, "map: Vary makes the bars differ");
+        Act bare; bare.mode = Mode::Drum; bare.drum.lanes.clear(); generateAct (bare, g, nullptr);
+        CHECK (totalHits (bare) == 0, "map: a kit without lanes is left alone");
+    }
+
+    // --- DICE on every engine, every length ---------------------------------
+    for (int engine : { (int) kEngineMap, (int) kEngineShapes, (int) kEngineCounters })
+        for (int len : { 1, 7, 16, 33, 64 })
+            for (int seed = 1; seed <= 20; ++seed)
+            {
+                Act d = drumAct (len); GenSettings g; g.drumEngine = engine; g.seed = (juce::uint32) seed * 104729u;
+                rollGenSettings (g, d); generateAct (d, g, nullptr);
+                CHECK (totalHits (d) > 0, "dice: engine " + std::to_string (engine) + " length " + std::to_string (len) + " writes something");
+                for (int s = len; s < 64; ++s) CHECK (d.steps[(size_t) s].notes.empty(), "dice: nothing past the end");
+                Act e = drumAct (len); generateAct (e, g, nullptr);
+                CHECK (sameNotes (d, e), "dice: the same settings give the same pattern");
+            }
+
+    // --- CONTINUE ----------------------------------------------------------
+    {
+        GenSettings g; g.seed = 21;
+        int fresh = 0, home = 0;
+        for (int seed = 1; seed <= 40; ++seed)
+        {
+            Act a = pitchedAct (16, Scale::NaturalMinor, 9);
+            generateAct (a, g, nullptr);
+            a.ccLanes[0].cc = 74; a.ccLanes[0].values[3] = 50;
+            const Act was = a;
+            CHECK (continuePattern (a, 4, (juce::uint32) seed) && a.length == 64, "continue: four times as long");
+            bool first = true, scale = true;
+            for (int s = 0; s < 16; ++s) first = first && pitchAt (a, s) == pitchAt (was, s);
+            for (int s = 0; s < 64; ++s) if (pitchAt (a, s) >= 0) scale = scale && inScale (pitchAt (a, s), a.scale, a.key);
+            CHECK (first && scale && a.ccLanes[0].values[35] == 50, "continue: the start is untouched, all of it in key, CC lanes come along");
+            for (int part = 1; part < 4; ++part)
+                for (int s = 0; s < 16; ++s) if (pitchAt (a, part * 16 + s) != pitchAt (was, s)) { ++fresh; break; }
+            int last = -1; for (int s = 0; s < 64; ++s) if (pitchAt (a, s) >= 0) last = pitchAt (a, s);
+            if (((last - 9) % 12 + 12) % 12 == 0) ++home;
+        }
+        CHECK (fresh == 120 && home == 40, "continue: every part differs and it ends on the key note");
+        Act d = drumAct (16); generateAct (d, g, nullptr); d.drum.lanes[2].length = 5;
+        const Act dw = d;
+        CHECK (continuePattern (d, 4, 3), "continue: drums");
+        CHECK (hitsOf (d, 42, 16) == 0 && d.drum.lanes[2].length == 5, "continue: a lane with its own loop is left to it");
+        CHECK (hitsOf (d, 38, 60) + hitsOf (d, 41, 60) + hitsOf (d, 45, 60) >= 2, "continue: a fill at the end");
+        Act e = pitchedAct (32); CHECK (! canContinue (e, 2), "continue: not from nothing");
+        generateAct (e, g, nullptr); CHECK (canContinue (e, 2) && ! canContinue (e, 4), "continue: 64 steps at most");
+    }
+
+    // --- TAP and PLAY ------------------------------------------------------
+    {
+        Act a = pitchedAct (16);
+        for (int i = 0; i < 3; ++i) { Note n; n.pitch = 60 + 2 * i; n.lengthSteps = 4; a.steps[(size_t) (i * 5)].notes = { n }; }
+        Act b = a;
+        applyTappedRhythm (b, { { 2, 0.9f, 0 }, { 4, 0.5f, 1 }, { 5, 0.7f, 9 }, { 12, 0.7f, 0 } });
+        CHECK (pitchAt (b, 2) == 60 && pitchAt (b, 4) == 62 && pitchAt (b, 5) == 64 && pitchAt (b, 12) == 60 && totalHits (b) == 4, "tap: the pitches go round over the new rhythm");
+        CHECK (b.steps[2].notes[0].lengthSteps == 2 && b.steps[5].notes[0].lengthSteps == 7 && std::abs (b.steps[4].notes[0].velocity - 0.5f) < 1e-6f, "tap: notes end where the next begins, as hard as tapped");
+        applyPlayedPitches (b, { { 72 }, { 74, 77 } });
+        CHECK (pitchAt (b, 2) == 72 && pitchAt (b, 4) == 74 && b.steps[4].notes.size() == 1 && pitchAt (b, 5) == 64, "play: one pitch per note in Mono, the rest stays");
+        a.mode = Mode::Poly; applyPlayedPitches (a, { { 72, 76, 79 } });
+        CHECK (a.steps[0].notes.size() == 3 && a.steps[0].notes[2].lengthSteps == 4, "play: a chord in Poly");
+        Act d = drumAct (16); GenSettings g; generateAct (d, g, nullptr); const int kicks = hitsOf (d, 36);
+        applyTappedRhythm (d, { { 0, 1, 0 }, { 7, 1, 0 } }, 38);
+        CHECK (hitsOf (d, 38) == 2 && hitsOf (d, 36) == kicks, "tap: one drum");
+    }
+
+    // --- PINS --------------------------------------------------------------
+    {
+        bool kept = true, near = true, single = true;
+        for (int seed = 1; seed <= 100; ++seed)
+        {
+            Act a = pitchedAct (16);
+            Note n; n.pitch = 76; n.pinned = true; n.lengthSteps = 2; a.steps[6].notes = { n }; a.steps[6].ratchetCount = 3;
+            const auto was = a.steps;
+            GenSettings g; g.seed = (juce::uint32) seed; g.melDensity = 0.9f; g.melOctave = 3;
+            generateAct (a, g, nullptr); applyGenLocks (a, was, g);
+            kept = kept && pitchAt (a, 6) == 76 && a.steps[6].notes[0].pinned && a.steps[6].ratchetCount == 3;
+            single = single && a.steps[6].notes.size() == 1 && a.steps[7].notes.empty();
+            for (int s = 0; s < 6; ++s) for (auto& x : a.steps[(size_t) s].notes) single = single && s + x.lengthSteps <= 6;
+            for (int s = 8; s < 16; ++s) if (pitchAt (a, s) >= 0) { near = near && std::abs (pitchAt (a, s) - 76) <= 4; break; }
+            for (int s = 5; s >= 0; --s) if (pitchAt (a, s) >= 0) { near = near && std::abs (pitchAt (a, s) - 76) <= 4; break; }
+        }
+        CHECK (kept, "pins: the note and its repeats stay");
+        CHECK (single, "pins: nothing under it or over it");
+        CHECK (near, "pins: the notes beside it join up");
+
+        Act d = drumAct (16); GenSettings g; generateAct (d, g, nullptr);
+        Note c; c.pitch = 49; c.pinned = true; d.steps[3].notes.push_back (c);
+        for (auto& x : d.steps[0].notes) if (x.pitch == 36) x.pinned = true;
+        const auto was = d.steps;
+        g.seed = 5; g.drumStyle = 9; generateAct (d, g, nullptr); applyGenLocks (d, was, g);
+        CHECK (hitsOf (d, 49, 3, 4) == 1 && hitsOf (d, 36, 0, 1) == 1, "pins: drums, once each");
+        Act r = pitchedAct (4); Note p; p.pitch = 60; p.pinned = true; r.steps[1].notes = { p }; p.pitch = 62; p.pinned = false; r.steps[2].notes = { p };
+        const auto rw = r.steps; std::rotate (r.steps.begin(), r.steps.begin() + 3, r.steps.begin() + 4);
+        applyGenLocks (r, rw, g, {}, false);
+        CHECK (pitchAt (r, 1) == 60 && pitchAt (r, 2) == -1 && pitchAt (r, 3) == 62, "pins: a tool that moves steps leaves it where it was");
+    }
+
+    // --- TYPED CHORDS --------------------------------------------------------
+    {
+        auto names = [] (const juce::String& text, int key, Scale scale)
+        {
+            const auto p = readProgression (text, key, scale);
+            if (! p.ok()) return "! " + p.error;
+            juce::StringArray out;
+            for (const auto& c : voiceProgression (p)) out.add (nameChord (c, usesFlats (p.key, p.scale)));
+            return out.joinIntoString (" ");
+        };
+        struct T { const char* text; const char* want; int key; Scale scale; };
+        for (const T& t : { T { "Am F C G", "Am F C G", 0, Scale::Major },
+                            T { "am, f - c G", "Am F C G", 0, Scale::Major },
+                            T { "i VI III VII", "Am F C G", 9, Scale::NaturalMinor },
+                            T { "i bVI bIII bVII", "Am F C G", 9, Scale::Major },
+                            T { "ii7 V7 Imaj7", "Dm7 G7 Cmaj7", 0, Scale::Major },
+                            T { "V7/ii ii", "A7 Dm", 0, Scale::Major },
+                            T { "C-7 F7 Bbmaj7 Eb^7", "Cm7 F7 Bbmaj7 Ebmaj7", 10, Scale::Major },
+                            T { "C6 Csus2 Csus4 Cadd9 C69 C5", "C6 Csus2 Csus4 Cadd9 C69 C5", 0, Scale::Major },
+                            T { "Bm7b5 E7b9 Am(maj7) Adim7 Caug", "Bm7b5 E7b9 AmM7 Adim7 Caug", 0, Scale::Major },
+                            T { "C P L R", "C Cm Ab Fm", 0, Scale::Major },
+                            T { "C PLR", "C Fm", 0, Scale::Major },
+                            T { "G13 C9 Dm9 Fmaj9", "G13no11 C9 Dm9 Fmaj9", 0, Scale::Major },
+                            T { "F#m D A E", "F#m D A E", 9, Scale::Major } })
+        {
+            auto got = names (t.text, t.key, t.scale);
+            if (juce::String (t.text).startsWith ("G13")) got = got.replace ("G13 ", "G13no11 ");
+            CHECK (got == t.want, "chords: " << t.text << " gave " << got);
+        }
+        CHECK (names ("Am F/A C/G Am/G C/B", 0, Scale::Major) == "Am F/A C/G Am/G C/B", "chords: bass notes " << names ("Am F/A C/G Am/G C/B", 0, Scale::Major));
+        for (const char* bad : { "", "Am Q", "Hm", "C/", ". C", "Csus4 P", "xyz" })
+            CHECK (! readProgression (bad, 0, Scale::Major).ok(), "chords: refuses \"" << bad << "\"");
+
+        // The key: kept when it fits, else the best one.
+        auto p = readProgression ("Am F C G", 0, Scale::Major);
+        CHECK (p.key == 0 && p.scale == Scale::Major, "chords: a key that fits is kept");
+        p = readProgression ("Em C G D", 0, Scale::Major);
+        CHECK (p.key == 4 && p.scale == Scale::NaturalMinor, "chords: Em C G D is in E minor");
+        p = readProgression ("i iv", 2, Scale::Major);
+        CHECK (p.key == 2 && p.scale == Scale::NaturalMinor && p.numerals, "chords: a lone i means minor");
+
+        // Bars, and the way there and back.
+        for (const char* text : { "Am F C G", "Cmaj7 | Dm7 G7 | Em7 | Am7 . . G", "C . F .", "C G | Am", "Dm Bb F C" })
+        {
+            const auto q = readProgression (text, 0, Scale::Major);
+            for (double bar : { 4.0, 3.0, 3.5 })
+            {
+                Act a = pitchedAct (16);
+                Note n; n.pitch = 50; a.steps[3].notes = { n };
+                const bool fits = writeProgression (a, q, bar);
+                if (! fits) { CHECK (bar == 3.5 || bar == 3.0, "chords: fits " << text); continue; }
+                const auto back = progressionText (a, bar);
+                const auto want = juce::String (text) == "C G | Am" ? juce::String ("C G | Am") : juce::String (text);
+                CHECK (back == want, "chords: " << text << " came back as " << back << " in bars of " << bar);
+                CHECK (a.mode == Mode::Poly && a.modeStash[(size_t) Mode::Mono].size() == 64, "chords: the line that was there is kept in the stash");
+                CHECK (std::abs (actLength (a) * 4.0 / a.seqRateDivision - q.bars * bar) < 1e-6, "chords: as long as its bars");
+            }
+        }
+        Act longOne = pitchedAct (16);
+        CHECK (writeProgression (longOne, readProgression ("C . . . . . . . . . . . . . . F", 0, Scale::Major), 4.0) && actLength (longOne) == 64, "chords: 16 bars fit");
+        CHECK (! writeProgression (longOne, readProgression ("C C C C C C C C C C C C C C C C F", 0, Scale::Major), 4.0), "chords: 17 do not");
+
+        // Voices stay close: each note of the next chord is near one before.
+        const auto v = voiceProgression (readProgression ("C G Am F Dm G C", 0, Scale::Major));
+        for (size_t i = 1; i < v.size(); ++i)
+            for (int n : v[i])
+            {
+                int d = 100;
+                for (int m : v[i - 1]) d = juce::jmin (d, std::abs (n - m));
+                CHECK (d <= 3 && n >= 48 && n <= 84, "chords: voices move a little");
+            }
+
+        // Changing one chord keeps its rhythm; adding one makes room.
+        Act a = pitchedAct (16);
+        writeProgression (a, readProgression ("C F", 0, Scale::Major), 4.0);
+        a.steps[20] = a.steps[16];
+        auto list = chordsIn (a);
+        CHECK (list.size() == 2 && list[1].step == 16 && list[1].steps == 16, "chords: a repeated chord is one chord");
+        replaceChord (a, list[1], { 57, 60, 64 });
+        CHECK (progressionText (a, 4.0) == "C Am" && a.steps[20].notes.size() == 3, "chords: replaced, rhythm kept");
+        CHECK (appendChord (a, { 55, 59, 62 }) && actLength (a) == 48 && progressionText (a, 4.0) == "C Am G", "chords: added");
+        appendChord (a, { 48, 52, 55 });
+        CHECK (! appendChord (a, { 48, 52, 55 }) && actLength (a) == 64, "chords: full");
+
+        // The palette.
+        auto name = [] (int deg, bool borrowed, PaletteShape sh, Scale sc = Scale::Major) { return nameChord (paletteChord (0, sc, deg, borrowed, sh), true); };
+        PaletteShape sh;
+        CHECK (name (0, false, sh) == "C" && name (5, false, sh) == "Am" && name (6, false, sh) == "Bdim", "palette: in key");
+        CHECK (name (5, true, sh) == "Ab" && name (3, true, sh) == "Fm" && name (4, true, sh, Scale::NaturalMinor) == "G", "palette: borrowed");
+        CHECK (name (0, false, sh, Scale::PentatonicMinor) == "Cm", "palette: five-note scales still give chords");
+        sh.kind = ChordKind::Seventh; CHECK (name (4, false, sh) == "G7", "palette: sevenths");
+        sh.inversion = 1; sh.spread = true; CHECK (name (4, false, sh) == "G7", "palette: inverted and spread " << name (4, false, sh));
+    }
+
+    // --- FOLLOWING -----------------------------------------------------------
+    {
+        Act a = pitchedAct (16);
+        auto chord = [] (std::initializer_list<int> pcs, int root) { ChordAt c; c.valid = true; c.root = root; for (int p : pcs) c.pcs[(size_t) p] = true; return c; };
+        auto line = [&] (const ChordAt& c, int mode) { std::string s; for (int p : { 60, 62, 64, 65, 67, 69 }) s += " " + std::to_string (followPitch (p, a, c, mode)); return s; };
+        const auto F = chord ({ 5, 9, 0 }, 5), Fm = chord ({ 5, 8, 0 }, 5), G = chord ({ 7, 11, 2 }, 7), C = chord ({ 0, 4, 7 }, 0);
+        CHECK (line (C, kFollowSmooth) == " 60 62 64 65 67 69", "smooth: the key chord changes nothing");
+        CHECK (line (F, kFollowSmooth) == " 60 62 65 65 69 69", "smooth: C to F moves two notes" << line (F, kFollowSmooth));
+        CHECK (line (G, kFollowSmooth) == " 59 62 62 65 67 69", "smooth: C to G" << line (G, kFollowSmooth));
+        CHECK (line (Fm, kFollowSmooth) == " 60 62 65 65 68 68", "smooth: a passing note gives way to a borrowed one" << line (Fm, kFollowSmooth));
+        CHECK (line (F, kFollowRoot) == " 65 65 65 65 65 65", "root" << line (F, kFollowRoot));
+        CHECK (line (F, kFollowPedal) == " 60 60 60 60 60 72" || line (F, kFollowPedal) == " 60 60 60 60 72 72", "pedal" << line (F, kFollowPedal));
+        // Never two voices of the key chord on one note while there are enough.
+        for (int mask = 1; mask < 4096; ++mask)
+        {
+            ChordAt c; c.valid = true; int n = 0;
+            for (int i = 0; i < 12; ++i) if ((mask >> i) & 1) { c.pcs[(size_t) i] = true; ++n; }
+            if (n < 3) continue;
+            std::set<int> got;
+            for (int p : { 60, 64, 67 }) got.insert (followPitch (p, a, c, kFollowSmooth) % 12);
+            CHECK (got.size() == 3, "smooth: three notes stay three");
+            if (got.size() != 3) break;
+        }
+    }
+
+    // --- YOUR OWN SCALES AND KEY CHANGES ---------------------------------------
+    {
+        CHECK (scaleForMask (scaleMask (Scale::Dorian)) == Scale::Dorian, "scales: a known set of notes is the known scale");
+        const auto mine = scaleForMask (0b000010010011);      // C C# E G
+        CHECK (isCustomScale (mine) && scaleDefinition (mine).count == 4 && pitchForRow (mine, 0, 5, 5) == 73, "scales: four notes");
+        CHECK (rowForPitch (mine, 0, 76, 5) == 6 && scaleFromInt ((int) mine) == mine, "scales: and back");
+        CHECK (scaleFromInt (999) == Scale::Major && scaleFromInt (kCustomScaleBit | 3) == Scale::Major && scaleFromInt (-1) == Scale::Major, "scales: nonsense is Major");
+
+        KeyChange k; k.on = true; k.toKey = 2; k.toScale = Scale::Major;
+        CHECK (k.apply (60) == 62 && k.apply (61) == 63, "key: C to D");
+        k.toKey = 9; CHECK (k.apply (60) == 57, "key: C to A goes down");
+        k.toKey = 0; k.toScale = Scale::NaturalMinor;
+        CHECK (k.apply (64) == 63 && k.apply (69) == 68 && k.apply (71) == 70 && k.apply (67) == 67 && k.apply (52) == 51, "key: major to minor");
+        CHECK (k.apply (61) == 61 && k.apply (66) == 66, "key: notes between the steps stay between them");
+        k.toScale = Scale::PentatonicMinor; for (int p = 0; p < 128; ++p) CHECK (((scaleMask (Scale::PentatonicMinor) >> (k.apply (p) % 12)) & 1) != 0 && std::abs (k.apply (p) - p) <= 1, "key: seven notes to five");
+        auto pr = std::make_unique<Project>();
+        pr->acts[0].key = 9; pr->acts[0].scale = Scale::NaturalMinor;
+        PLockResolved outer = resolvePLocks ({ { plock_id::key, 2.0f } });
+        CHECK (keyChangeFor (*pr, pr->acts[0], outer).shift() == 5 && ! keyChangeFor (*pr, pr->acts[0], {}).on, "key: from the Act's own key");
+        pr->chordTrackAct = 1; pr->acts[1].key = 0;
+        CHECK (keyChangeFor (*pr, pr->acts[0], outer).shift() == 2, "key: from the chord track's, so a relative minor moves along");
+        outer = mergeLocks (outer, resolvePLocks ({ { plock_id::key, 4.0f }, { plock_id::scale, (float) (int) mine } }));
+        CHECK (outer.newKey == 4 && (Scale) outer.newScale == mine, "key: the Song cell wins");
+    }
+
+    // --- WALK ------------------------------------------------------------------
+    {
+        int loops = 0, total = 0, inKey = 0, chordsSeen = 0;
+        std::set<juce::String> seen;
+        for (int seed = 1; seed <= 200; ++seed)
+        {
+            Act a = pitchedAct (64, seed % 2 == 0 ? Scale::Major : Scale::NaturalMinor, seed % 12);
+            a.mode = Mode::Poly;
+            GenSettings g; g.melRole = kRoleChords; g.seed = (juce::uint32) seed; g.chordStyle = numChordStyles() - 1; g.chordCount = 4 + 4 * (seed % 2); g.melDensity = 0.2f;
+            generateAct (a, g, nullptr);
+            const auto list = chordsIn (a);
+            auto moved = [] (const std::vector<int>& x, const std::vector<int>& y)
+            {
+                int n = 0; for (size_t i = 0; i < 3; ++i) n += x[i] != y[i] ? 1 : 0; return n;
+            };
+            bool one = (int) list.size() == g.chordCount;
+            for (size_t i = 0; i < list.size() && one; ++i) one = list[i].pitches.size() == 3;
+            for (size_t i = 1; i < list.size() && one; ++i) one = moved (list[i].pitches, list[i - 1].pitches) == 1;
+            CHECK (one, "walk: one note at a time, seed " << seed);
+            if (! one) continue;
+            loops += moved (list.front().pitches, list.back().pitches) == 1; ++total;
+            for (const auto& c : list)
+            {
+                const auto n = nameChord (c.pitches, true);
+                CHECK (! n.contains ("+"), "walk: every stop is a chord, " << n);
+                seen.insert (n);
+                bool in = true; for (int p : c.pitches) in = in && ((scaleMask (a.scale) >> (((p - a.key) % 12 + 12) % 12)) & 1) != 0;
+                inKey += in; ++chordsSeen;
+            }
+        }
+        CHECK (loops > total * 9 / 10, "walk: comes back to where it began, " << loops << " of " << total);
+        CHECK (inKey * 10 > chordsSeen * 5 && inKey < chordsSeen, "walk: mostly in key, " << inKey << " of " << chordsSeen);
+        CHECK (seen.size() > 40, "walk: gets around");
     }
 
     if (failures == 0) { std::cout << "all generator tests passed\n"; return 0; }

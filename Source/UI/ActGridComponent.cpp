@@ -391,6 +391,7 @@ juce::Rectangle<int> ActGridComponent::gridArea() const
     bool hasBanner = (mode == Mode::Arp || mode == Mode::Chord);
     if (hasBanner && r.getHeight() > kArpBannerH)
         r.removeFromTop (kArpBannerH);
+    r.removeFromTop (chordStripArea().getHeight());
     // Reserve a strip at the bottom for page tabs when the Act needs more
     // than one page (length > 32). The strip is hit-tested by mouseDown
     // separately, so we just remove it from the playable grid area.
@@ -412,6 +413,122 @@ juce::Rectangle<int> ActGridComponent::pageTabsArea() const
     return r.removeFromBottom (kPageTabsH);
 }
 
+bool ActGridComponent::chordStripShown() const
+{
+    const auto& act = project.acts[(size_t) currentActIndex];
+    const int track = project.chordTrackAct;
+    if (track < 0 || track >= (int) project.acts.size()) return false;
+    if (track == currentActIndex) return act.mode == Mode::Poly;
+    return act.chordFollow != kFollowOff && (act.mode == Mode::Mono || act.mode == Mode::Poly || act.mode == Mode::Arp);
+}
+
+juce::Rectangle<int> ActGridComponent::chordStripArea() const
+{
+    auto r = getLocalBounds();
+    if (! chordStripShown() || r.getHeight() < 150) return {};
+    const auto mode = project.acts[(size_t) currentActIndex].mode;
+    if (mode == Mode::Arp || mode == Mode::Chord) r.removeFromTop (22);
+    return r.removeFromTop (22);
+}
+
+// Where each chord goes. When the chords line up with this Act's columns they
+// stand over them; otherwise the whole progression shares the width.
+std::vector<ActGridComponent::ChordSpan> ActGridComponent::chordSpans (const std::vector<ActChord>& chords) const
+{
+    std::vector<ChordSpan> out;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    const auto& track = project.acts[(size_t) project.chordTrackAct];
+    const int x0 = labelColumnWidth(), cw = columnWidth(), cols = colCount(), len = actLength (act);
+    const auto own = stepTimes (act, len), theirs = stepTimes (track, actLength (track));
+    const bool isTrack = project.chordTrackAct == currentActIndex;
+    const double step  = 4.0 / juce::jmax (1, act.seqRateDivision);
+    const double round = 4.0 / juce::jmax (1, track.seqRateDivision) * (theirs.any ? theirs.total : actLength (track));
+    const double times = len * step / round;
+    if (isTrack || (! own.any && ! movesSteps (act) && times > 0.99 && std::abs (times - std::round (times)) < 1.0e-6))
+    {
+        for (int c = 0; c < cols; ++c)
+        {
+            const int s = c + pageStep0();
+            if (s >= len) break;
+            int n = -1;
+            if (isTrack)
+            {
+                n = (int) chords.size() - 1;
+                for (int i = 0; i < (int) chords.size(); ++i) if (chords[(size_t) i].step <= s) n = i;
+            }
+            else n = chordIndexAt (track, chordNow.actStart + s * step);
+            if (! out.empty() && out.back().chord == n) out.back().x1 = x0 + (c + 1) * cw;
+            else out.push_back ({ x0 + c * cw, x0 + (c + 1) * cw, n });
+        }
+        return out;
+    }
+    const int all = actLength (track), w = cw * cols;
+    for (int i = 0; i < (int) chords.size(); ++i)
+    {
+        const int from = i == 0 ? 0 : chords[(size_t) i].step;
+        const int to   = i + 1 < (int) chords.size() ? chords[(size_t) i + 1].step : all;
+        out.push_back ({ x0 + from * w / all, x0 + to * w / all, i });
+    }
+    return out;
+}
+
+void ActGridComponent::setChordStripNow (const ChordStripNow& now)
+{
+    const bool wasOn = chordNow.ppq >= 0.0, on = now.ppq >= 0.0;
+    const bool other = wasOn != on || now.key.on != chordNow.key.on || now.key.toKey != chordNow.key.toKey || now.key.toScale != chordNow.key.toScale
+                    || std::abs (now.actStart - chordNow.actStart) > 0.01;
+    // A look at the chords is needed when a new step may have begun.
+    if (! other && (! on || std::floor (now.ppq * 24.0) == std::floor (chordNow.ppq * 24.0))) { chordNow = now; return; }
+    chordNow = now;
+    int index = -1;
+    if (on && chordStripShown())
+    {
+        const auto& track = project.acts[(size_t) project.chordTrackAct];
+        index = chordIndexAt (track, now.ppq);
+    }
+    if (other || index != chordNowIndex) { chordNowIndex = index; repaint (chordStripArea()); }
+}
+
+void ActGridComponent::paintChordStrip (juce::Graphics& g)
+{
+    const auto& T = ui::theme();
+    const auto area = chordStripArea();
+    const auto& track = project.acts[(size_t) project.chordTrackAct];
+    const auto chords = chordsIn (track);
+    const bool flats = chordNow.key.on ? usesFlats (chordNow.key.toKey, chordNow.key.toScale) : usesFlats (track.key, track.scale);
+    g.setColour (T.panelBg);
+    g.fillRect (area);
+    g.setColour (T.textMuted);
+    g.setFont (ui::fontToFit (ui::Role::Ui, 12.0f, false, "Chords", labelColumnWidth() - 6));
+    g.drawText ("Chords", area.withWidth (labelColumnWidth()).withTrimmedLeft (4), juce::Justification::centredLeft, false);
+    if (chords.empty())
+    {
+        g.setFont (ui::font (ui::Role::Ui, 13.0f));
+        g.drawText (juce::String ("No chords yet. Click here to write some."), area.withTrimmedLeft (labelColumnWidth() + 6), juce::Justification::centredLeft, true);
+    }
+    for (const auto& s : chordSpans (chords))
+    {
+        if (s.chord < 0) continue;
+        const juce::Rectangle<int> r (s.x0, area.getY(), s.x1 - s.x0, area.getHeight());
+        const bool now = s.chord == chordNowIndex;
+        const auto ground = now ? T.playheadFill.withAlpha (1.0f) : T.panelBg;
+        g.setColour (ground);
+        g.fillRect (r.reduced (1, 1));
+        g.setColour (T.text.withAlpha (T.oneBit ? 1.0f : 0.5f));
+        g.fillRect (r.getX(), r.getY(), T.oneBit ? 2 : 1, r.getHeight());
+        auto p = chords[(size_t) s.chord].pitches;
+        for (auto& n : p) n = chordNow.key.apply (n);
+        const auto name = nameChord (p, flats);
+        g.setColour (! now ? T.text : ground.getPerceivedBrightness() > 0.5f ? juce::Colours::black : juce::Colours::white);
+        const auto& f = ui::fontToFit (ui::Role::Ui, 14.0f, false, name, r.getWidth() - 8);
+        g.setFont (f);
+        if (juce::GlyphArrangement::getStringWidth (f, name) <= (float) (r.getWidth() - 4))
+            g.drawText (name, r.withTrimmedLeft (5), juce::Justification::centredLeft, false);
+    }
+    g.setColour (T.text.withAlpha (T.oneBit ? 1.0f : 0.5f));
+    g.fillRect (area.getX(), area.getBottom() - 1, area.getWidth(), 1);
+}
+
 int ActGridComponent::stripHeight() const
 {
     if (! stripVisible) return 0;
@@ -420,6 +537,7 @@ int ActGridComponent::stripHeight() const
     auto r = getLocalBounds();
     const auto mode = project.acts[(size_t) currentActIndex].mode;
     if ((mode == Mode::Arp || mode == Mode::Chord) && r.getHeight() > 22) r.removeFromTop (22);
+    r.removeFromTop (chordStripArea().getHeight());
     if (pageCount() > 1 && r.getHeight() > kPageTabsH) r.removeFromBottom (kPageTabsH);
     return r.getHeight() > kStripH * 3 ? kStripH : 0;
 }
@@ -959,6 +1077,12 @@ void ActGridComponent::paint (juce::Graphics& g)
         g.setFont (ui::uiFont (13.0f));
         g.drawText (juce::String::fromUTF8 (hint.toRawUTF8()),
                     arpBanner.reduced (8, 0), juce::Justification::centredLeft);
+    }
+
+    if (const auto cs = chordStripArea(); ! cs.isEmpty())
+    {
+        bounds.removeFromTop (cs.getHeight());
+        if (clip.intersects (cs)) paintChordStrip (g);
     }
 
     // Grid geometry comes from gridArea() — the same source cellBounds()
@@ -1530,6 +1654,17 @@ void ActGridComponent::paint (juce::Graphics& g)
                     g.setColour (juce::Colours::white.withAlpha (0.9f));
                     g.drawRoundedRectangle (body.toFloat().reduced (0.5f), 2.0f, 1.5f);
                 }
+            }
+
+            // Pinned: a pin in the note's lower left, on its first column.
+            if (n.pinned && visFrom == juce::jmax (0, step))
+            {
+                const auto first = startRect.getIntersection (rect.withTrimmedRight (tailW)).toFloat();
+                const bool hollow = ui::theme().noteStyle == ui::NoteStyle::Block && vel < 0.5f;
+                const float d = juce::jlimit (4.0f, 7.0f, first.getHeight() * 0.4f);
+                const auto dot = juce::Rectangle<float> (d, d).withPosition (first.getX() + 3.0f, first.getBottom() - d - 3.0f);
+                g.setColour (hollow ? ui::theme().text : ui::theme().noteInk);
+                g.fillEllipse (dot);
             }
 
             // Per-note chance (< 100%): the percentage in the note's top-left
@@ -2207,6 +2342,15 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
 {
     auto& act = project.acts[(size_t) currentActIndex];
 
+    if (chordStripArea().contains (e.getPosition()))
+    {
+        int hit = -1;
+        const auto chords = chordsIn (project.acts[(size_t) project.chordTrackAct]);
+        for (const auto& s : chordSpans (chords)) if (e.x >= s.x0 && e.x < s.x1) hit = s.chord;
+        if (onChordStrip) onChordStrip (chords.empty() ? 0 : hit);
+        return;
+    }
+
     // Page tabs (only when the Act spans more than one page). Click in the
     // bottom strip flips the visible page.
     if (pageCount() > 1)
@@ -2476,6 +2620,10 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
                 }
                 menu.addSubMenu ("Octave (this note)", octSub);
             }
+
+            if (act.mode != Mode::Chord)
+                menu.addItem ("Pin: Dice and the random tools leave it alone   P", true, noteSnapshot.pinned,
+                    [editNote] { editNote ([] (Note& nn) { nn.pinned = ! nn.pinned; }); });
 
             menu.addSeparator();
             menu.addItem (juce::String::fromUTF8 ("Step: conditions, ornaments, build-ups, locks\xe2\x80\xa6"),
@@ -3136,11 +3284,42 @@ void ActGridComponent::setDropHint (const juce::String& text)
     repaint();
 }
 
-void ActGridComponent::flash (const juce::String& text)
+void ActGridComponent::togglePin()
+{
+    const auto f = getFocus();
+    int from = 0, to = 0;
+    const bool range = getSelectedSteps (from, to);
+    if (! range)
+    {
+        if (f.step < 0 || f.noteIdx < 0) { flash ("Shift-click a note first, then press P to pin it"); return; }
+        from = to = f.step;
+    }
+    auto& steps = project.acts[(size_t) currentActIndex].steps;
+    to = juce::jmin (to, (int) steps.size() - 1);
+    auto each = [&] (auto fn)
+    {
+        for (int s = juce::jmax (0, from); s <= to; ++s)
+            for (int i = 0; i < (int) steps[(size_t) s].notes.size(); ++i)
+                if (range || i == f.noteIdx) fn (steps[(size_t) s].notes[(size_t) i]);
+    };
+    bool any = false, all = true;
+    each ([&] (const Note& n) { any = true; all = all && n.pinned; });
+    if (! any) return;
+    if (onBeginEdit) onBeginEdit();         // takes the state lock itself
+    {
+        ScopedStateLock sl (stateLock);
+        each ([on = ! all] (Note& n) { n.pinned = on; });
+    }
+    repaint();
+    notifyGridChanged();
+}
+
+void ActGridComponent::flash (const juce::String& text, bool stay)
 {
     message = text;
     repaint();
     const int id = ++messageId;
+    if (stay || text.isEmpty()) return;
     juce::Component::SafePointer<ActGridComponent> safe (this);
     juce::Timer::callAfterDelay (4000, [safe, id]
     {
@@ -4075,6 +4254,9 @@ juce::String ActGridComponent::getTooltip()
     if (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()) return {};
     const auto pos = getMouseXYRelative();
 
+    if (chordStripArea().contains (pos))
+        return project.chordTrackAct == currentActIndex ? "The song's chords. Click one to change it"
+                                                        : "The chords this Act follows. Click one to change it";
     if (const auto cs = stripArea(); cs.contains (pos))
     {
         const int tab = getStripTab();

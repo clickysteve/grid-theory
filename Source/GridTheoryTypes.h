@@ -147,6 +147,7 @@ struct Note
     float velocity    = 0.8f;   // 0.0 to 1.0
     float gate        = 0.5f;   // fraction of a single step's duration (gate tail)
     bool  slide       = false;  // Mono mode only — legato/portamento to next note
+    bool  pinned      = false;  // generators and random tools leave it alone (applyGenLocks)
 
     // How many grid columns this note OCCUPIES. 1 = a single step, N = spans
     // N steps with no retrigger — note-on at the starting step, note-off
@@ -513,7 +514,33 @@ struct CanonVoice
 enum SlideStyle { kSlideBend = 0,     // overlap + a short pitch-bend sweep (small intervals)
                   kSlideLegato = 1 }; // overlap only: a 303 / mono synth does its own glide
 
-enum GenRole { kRoleMelody = 0, kRoleBass = 1, kRoleChords = 2, kRoleAcid = 3 };
+enum GenRole { kRoleMelody = 0, kRoleBass = 1, kRoleChords = 2, kRoleAcid = 3, kRoleMuse = 4, kRoleShapes = 5 };
+enum DrumEngine { kEngineBeat = 0, kEngineBreakery = 1, kEngineMap = 2, kEngineShapes = 3, kEngineCounters = 4 };
+
+// SHAPES: a polygon in the circle that is one loop. Every corner is a hit.
+struct GenShape
+{
+    juce::int8 sides = 0;      // corners, 0 = off
+    juce::int8 turn  = 0;      // steps it is turned by
+    juce::int8 lane  = 0;      // Drum: which lane it plays
+};
+constexpr int kNumGenShapes = 4, kMaxShapeSides = 12;
+
+// COUNTERS: a drum plays, counts down, and plays again at zero. When it plays
+// it can also do something to another counter.
+enum class CounterRule { None = 0, Restart, Longer, Shorter, Random };
+struct GenCounter
+{
+    juce::int8 count  = 0;     // steps between hits, 0 = off
+    juce::int8 rule   = 0;     // CounterRule
+    juce::int8 target = 0;     // the lane it acts on
+};
+constexpr int kNumGenCounters = 12, kMaxCounter = 16;
+
+// MAP: the drum styles laid out on a square, and a fill amount per drum.
+enum MapDrum { kMapKick = 0, kMapSnare, kMapHats, kMapOpen, kMapPerc, kNumMapDrums };
+
+constexpr int kNumMusePositions = 40;      // OFF, ON, C1/2, C1, C2, C4, C8, C3, C6, B1..B31
 
 struct GenSettings
 {
@@ -567,6 +594,18 @@ struct GenSettings
     float brkFills      = 0.35f;
     float brkToms       = 0.35f;
     int   brkLayers     = 0x1F;      // BreakeryLayer bits: which drums it writes
+
+    // The Muse: where the sliders A B C D W X Y Z stand (musePositionName).
+    // These are the worked example in the Programming the Muse booklet.
+    std::array<juce::int8, 8> muse { { 3, 12, 10, 15, 0, 9, 11, 14 } };
+    bool  museRest = true;           // its lowest note is a silence
+
+    std::array<GenShape, kNumGenShapes>     shapes   { { { 4, 0, 0 }, { 3, 0, 2 }, {}, {} } };
+    std::array<GenCounter, kNumGenCounters> counters { { { 4, 0, 0 }, { 6, 1, 2 }, { 3, 0, 0 } } };
+
+    float mapX = 0.5f, mapY = 0.5f;
+    std::array<float, kNumMapDrums> mapFill { { 0.5f, 0.45f, 0.5f, 0.4f, 0.25f } };
+    float mapVary = 0.15f;           // how much each bar differs
 };
 
 struct Act

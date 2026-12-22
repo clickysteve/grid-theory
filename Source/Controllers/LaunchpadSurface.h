@@ -7,13 +7,13 @@
 // owns the devices and applies the Commands with undo. The on-screen virtual
 // Launchpad drives the very same Surface.
 //
-// Eight views. Rows are counted from the bottom (row 0) to the top (row 7).
+// Nine views. Rows are counted from the bottom (row 0) to the top (row 7).
 // The three view buttons each hold two views, plus one more with Shift:
 //
 //            tap        tap again   with Shift
 //   ACTS     ACTS       ARRANGE     GEN
 //   STEP     STEP       NOTE        MOD
-//   KEYS     KEYS       SCALE       SCALE
+//   KEYS     KEYS       SCALE       CHORDS
 //
 // Row 1 of ACTS also launches every view, and the Pro models have direct
 // buttons for GEN / MOD / ARRANGE (see LaunchpadProtocol.h).
@@ -56,7 +56,16 @@
 //            (keysPitch below) so they play without waiting for the UI.
 //   SCALE    Key (a piano octave on rows 6-7, scale tones lit), scale (rows
 //            3-4), chord assist voicing + inversion (row 2), chord assist on,
-//            chord follow and chord-track (row 1), octave transpose (row 0).
+//            chord-track (row 1), how the Act follows the chords (row 5), octave transpose (row 0).
+//   CHORDS   Chords in key to play and to write the song's chords with. Columns
+//            are the seven degrees and the key chord again; rows 2-6 triad,
+//            7th, 9th, sus 2, sus 4; row 7 the triads of the parallel key.
+//            Hold on row 0: spread, 1st, 2nd inversion; its last two pads
+//            (and Up / Down) are the octave. Row 1 is the song's chords,
+//            eight at a time (Left / Right): hold one and press a chord to
+//            put it there, hold the pad after the last to add one. While one
+//            is held the chords come in the inversion nearest to the one
+//            before it. Played on the MIDI thread, like KEYS.
 //   ACTS     Top two rows pick the Act (hold one and tap another to copy it),
 //            the next two pick the Block, then a row of mode + length pads,
 //            SEQ / SONG + START (beat / bass / chords / melody), the view
@@ -84,11 +93,12 @@
 #include "LaunchpadProtocol.h"
 #include "../GridTheoryTypes.h"
 #include "../Palette.h"
+#include "../Progression.h"
 
 namespace gridtheory::launchpad
 {
 
-enum class View { Step, Keys, Acts, Note, Mod, Gen, Scale, Arrange };
+enum class View { Step, Keys, Acts, Note, Mod, Gen, Scale, Arrange, Chords };
 
 const char* viewName (View);
 // One line on what the view does, for the on-screen Launchpad.
@@ -104,7 +114,9 @@ enum class GenField { Role, Density, Change, Smooth, Length, Range, Octave, Foll
                       Style, Sync, Ghosts, Hats, Fills,
                       Phrase, AcidSlide, AcidAccent, AcidJump, AcidColour,
                       ChordStyle, ChordColour, ChordCount,
-                      Keep };   // 0 nothing, 1 the rhythm, 2 the pitches
+                      Keep,     // 0 nothing, 1 the rhythm, 2 the pitches
+                      Engine,   // Drum: a DrumEngine
+                      ListItem }; // corners / count / fill of item value / 32, set to value % 32 (fill: f)
 
 // GEN one-shot actions (row 0, and START in ACTS).
 enum class GenAction { Dice, Next, Thin, Thicken, OctDown, OctUp, Mutate, Humanize, RotLeft, RotRight };
@@ -181,13 +193,14 @@ struct Command
         SetScale,       // act, value = (int) Scale
         SetAssist,      // arg = (int) AssistField, value
         ToggleCanon,    // act, value = canon voice 0..2
-        SetChordFollow, // act, value = 0 off, 1 transpose, 2 snap
+        SetChordFollow, // act, value = ChordFollow
         ToggleChordTrack, // act
         SetOctave,      // act, value = octaveTranspose
         SetActRate,     // act, value = seqRateDivision
         SetBlockCell,   // value = block, step = cell, arg = Act index / kBlockCellEmpty / kBlockCellBlank
         SetBlockLength, // value = block, arg = cells
         SetEntryVelocity // value = 1..127: what pads without dynamics enter notes at
+        , PutChord      // value = which of the song's chords (one past the last adds), notes
     };
 
     Type  type = Type::AddNote;
@@ -196,6 +209,7 @@ struct Command
     bool  flag = false;
     int   arg = 0;
     float f = 0.0f;
+    juce::uint64 notes = kNoNotes;      // packNotes
 };
 
 // The colours the pads (and the LinnStrument) draw with. The default is
@@ -279,6 +293,7 @@ struct Context
     bool seqOn    = false, songOn = false;
     bool chordValid = false;             // chord-track chord at the playhead, for KEYS
     std::array<bool, 12> chordPcs {};
+    int  chordIndex = -1;                // which of the song's chords that is
     // The focused Act's LFO slots (UI mirrors), live while it is playing.
     bool lfoLive = false;
     std::array<float, 4> lfoPhase {}, lfoValue {};
@@ -314,7 +329,7 @@ public:
     // Shift + grid pad in STEP / KEYS is picking the entry velocity.
     bool velocityPickerShown (const Context& c) const
     {
-        return shiftHeld && c.velocityPicker && (view == View::Step || view == View::Keys);
+        return shiftHeld && c.velocityPicker && (view == View::Step || view == View::Keys || view == View::Chords);
     }
     bool  isFollowing() const { return follow; }
     bool  isShiftHeld() const { return shiftHeld; }
@@ -332,6 +347,9 @@ public:
 
     // KEYS view: the pitch a grid pad plays for the focused Act, -1 = none.
     int keysPitch (const Project&, int act, int row, int col) const;
+    // What a grid pad plays in the views that play (KEYS, CHORDS), packNotes.
+    juce::uint64 padNotes (const Project&, int act, int row, int col) const;
+    bool playsNotes() const { return view == View::Keys || view == View::Chords; }
 
     // The STEP-page window, so the editor can outline it on the grid (STEP,
     // NOTE and the CC lanes of MOD).
@@ -392,6 +410,15 @@ private:
     int   modTarget = 4;         // 0..3 LFO slots, 4..7 CC lanes
     bool  lfoDraw   = false;     // LFO target: drawing page (else settings)
     int   lfoHalf   = 0;         // drawing page: points 0-7 or 8-15
+    // CHORDS: refreshed when something it depends on changes.
+    int   chordOctave = 5, chordPage = 0, chordCount = 0;
+    std::array<juce::uint64, 64> chordSlots {};
+    std::array<std::array<juce::uint64, 8>, 8> chordPads {};
+    juce::uint64 chordSig = 0;
+    void refreshChords (const Project&, const Context&);
+    int  heldChordSlot() const;
+    void handleChords (const Project&, const Context&, int id, bool isDown, std::vector<Command>& out);
+    void renderChords (const Project&, const Context&, Frame& f) const;
     int   arrPage   = 0;         // ARRANGE: cells 0-31 or 32-63
     int   brush     = kBrushFocus;
     std::string announcement;

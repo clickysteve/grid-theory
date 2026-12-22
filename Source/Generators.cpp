@@ -2,6 +2,7 @@
 
 #include "Generators.h"
 #include "Breakery.h"
+#include "NewMaterial.h"
 #include "ActVoices.h"
 #include <cstring>
 #include "ChordTrack.h"
@@ -180,14 +181,91 @@ ChordMap chordMapBySourceStep (const Act& src)
 
 namespace
 {
-    enum ChordStyle { kChordClassic = 0, kChordWander, kChordBorrowed, kChordJazz, kChordTonnetz };
-    const char* const kChordStyleNames[] = { "Classic", "Wander", "Borrowed", "Jazz", "Tonnetz" };
+    enum ChordStyle { kChordClassic = 0, kChordWander, kChordBorrowed, kChordJazz, kChordTonnetz, kChordWalk };
+    const char* const kChordStyleNames[] = { "Classic", "Wander", "Borrowed", "Jazz", "Tonnetz", "Walk" };
 
     enum Quality { kMaj, kMin, kDim, kDom, kHalfDim };
 
     // A chord as semitones above the key, or as a scale degree (row >= 0),
     // which is then stacked in the Act's own scale.
-    struct ChordSpec { int row = -1; int semis = 0; Quality q = kMaj; };
+    // `notes` instead gives the chord's exact notes, semitones above the key.
+    struct ChordSpec { int row = -1; int semis = 0; Quality q = kMaj; std::vector<int> notes {}; };
+
+    // WALK: from one three-note chord to the next by moving a single note one
+    // or two semitones (voice leading as in Harrington 1200 and neo-Riemannian
+    // theory, with diminished, augmented and sus chords as stops too).
+    bool isWalkChord (const std::vector<int>& n)
+    {
+        int m = 0;
+        for (int v : n) m |= 1 << (((v % 12) + 12) % 12);
+        for (int r = 0; r < 12; ++r)
+        {
+            const int up = ((m >> r) | (m << (12 - r))) & 0xFFF;    // as seen from note r
+            for (int k : { 0x091, 0x089, 0x049, 0x111, 0x0A1, 0x085 }) if (up == k) return true;
+        }
+        return false;
+    }
+
+    struct WalkStep { int voice, move; float weight; };
+
+    std::vector<WalkStep> walkSteps (const std::vector<int>& from, int mask, int lastVoice)
+    {
+        std::vector<WalkStep> out;
+        for (int v = 0; v < (int) from.size(); ++v)
+            for (int d : { -2, -1, 1, 2 })
+            {
+                auto to = from;
+                to[(size_t) v] += d;
+                if (to.front() < -5 || to.back() > 19 || ! std::is_sorted (to.begin(), to.end())
+                    || std::adjacent_find (to.begin(), to.end()) != to.end() || ! isWalkChord (to)) continue;
+                float w = 1.0f;
+                int outside = 0;
+                for (int n : to) outside += ((mask >> (((n % 12) + 12) % 12)) & 1) != 0 ? 0 : 1;
+                w *= outside == 0 ? 1.0f : outside == 1 ? 0.45f : 0.2f;
+                if (v == lastVoice) w *= 0.35f;      // pass the movement around
+                out.push_back ({ v, d, w });
+            }
+        return out;
+    }
+
+    std::vector<ChordSpec> walkProgression (const std::vector<int>& home, int mask, int count, juce::uint32 seed)
+    {
+        std::vector<ChordSpec> best;
+        // Prefer a walk whose last chord is one move from the first, so the
+        // loop goes round without a jump.
+        for (int attempt = 0; attempt < 60; ++attempt)
+        {
+            Rng rng (seed + (juce::uint32) attempt * 977u, 43);
+            std::vector<ChordSpec> out;
+            auto at = home;
+            int last = -1;
+            for (int c = 0; c < count; ++c)
+            {
+                if (c > 0)
+                {
+                    const auto steps = walkSteps (at, mask, last);
+                    if (steps.empty()) break;
+                    float total = 0.0f;
+                    for (const auto& s : steps) total += s.weight;
+                    float roll = rng.uni() * total;
+                    size_t pick = 0;
+                    while (pick + 1 < steps.size() && (roll -= steps[pick].weight) > 0.0f) ++pick;
+                    at[(size_t) steps[pick].voice] += steps[pick].move;
+                    last = steps[pick].voice;
+                }
+                ChordSpec spec;
+                spec.notes = at;
+                out.push_back (spec);
+            }
+            if ((int) out.size() < count) continue;
+            int moved = 0, repeats = 0;
+            for (size_t v = 0; v < home.size(); ++v) moved += at[v] != home[v] ? 1 : 0;
+            for (size_t i = 2; i < out.size(); ++i) repeats += out[i].notes == out[i - 2].notes ? 1 : 0;
+            if (best.empty()) best = out;
+            if (moved == 1 && repeats == 0) return out;
+        }
+        return best;
+    }
 
     void chordTones (Quality q, int colour, std::vector<int>& out)
     {
@@ -217,7 +295,7 @@ namespace
         return juce::jmax (0, rng.weighted ((minor ? minorW : majorW)[juce::jlimit (0, 6, from)]));
     }
 
-    std::vector<ChordSpec> makeProgression (const GenSettings& g, bool minor, int deg, int count)
+    std::vector<ChordSpec> makeProgression (const GenSettings& g, bool minor, int deg, int mask, int count)
     {
         std::vector<ChordSpec> out;
         const int gen = juce::jmax (0, g.generation);
@@ -312,6 +390,9 @@ namespace
             return out;
         }
 
+        if (style == kChordWalk)
+            return walkProgression ({ 0, minor ? 3 : 4, 7 }, mask, count, g.seed ^ (juce::uint32) (gen * 7919));
+
         // Tonnetz: each change is a parallel, leading-tone or relative move,
         // so two of the three notes stay put and the harmony drifts anywhere.
         ChordSpec at { -1, 0, minor ? kMin : kMaj };
@@ -343,7 +424,7 @@ void generateChords (Act& act, const GenSettings& g)
     const int  deg = def.count;
     const bool minor = deg >= 3 && def.steps[2] == 3;
     const int  count = juce::jlimit (1, juce::jmin (8, len), g.chordCount);
-    const auto prog  = makeProgression (g, minor, deg, count);
+    const auto prog  = makeProgression (g, minor, deg, scaleMask (act.scale), count);
 
     const float dens   = juce::jlimit (0.0f, 1.0f, g.melDensity);
     const float smooth = juce::jlimit (0.0f, 1.0f, g.melSmooth);
@@ -370,7 +451,12 @@ void generateChords (Act& act, const GenSettings& g)
         // chord when SMOOTH asks for voice leading.
         std::vector<int> chord;
         const auto& spec = prog[(size_t) c];
-        if (spec.row >= 0)
+        if (! spec.notes.empty())
+        {
+            for (int n : spec.notes) chord.push_back (act.key + 12 * baseOct + n);
+            if (colour == 1 || colour == 2) chord.push_back (chord.front() - 12);     // a bass note under the walk
+        }
+        else if (spec.row >= 0)
         {
             // Stacked thirds in the Act's scale.
             for (int off : colour == 3 ? std::initializer_list<int> { 0, 3, 4 }
@@ -387,7 +473,7 @@ void generateChords (Act& act, const GenSettings& g)
         }
         const int voices = (int) chord.size();
 
-        if (! prev.empty() && smooth > 0.3f)
+        if (! prev.empty() && smooth > 0.3f && spec.notes.empty())
         {
             auto cost = [&prev] (const std::vector<int>& ch) {
                 int t = 0;
@@ -787,13 +873,27 @@ void generateAct (Act& act, const GenSettings& settings, const ChordMap* chords)
 {
     if (act.mode == Mode::Drum)
     {
-        if (settings.drumEngine == 1) generateBreakery (act, settings);
-        else                          generateDrums (act, settings);
+        switch (settings.drumEngine)
+        {
+            case kEngineBreakery: generateBreakery (act, settings); break;
+            case kEngineMap:      generateStyleMap (act, settings); break;
+            case kEngineShapes:   generateShapes   (act, settings); break;
+            case kEngineCounters: generateCounters (act, settings); break;
+            default:              generateDrums    (act, settings); break;
+        }
         return;
     }
     if (act.mode == Mode::Poly && settings.melRole == kRoleChords) { generateChords (act, settings); return; }
 
+    if (settings.melRole == kRoleShapes) { generateShapes (act, settings); return; }
+
     GenSettings g = settings;
+    if (g.melRole == kRoleMuse)
+    {
+        if (g.lockRhythm) g.museRest = false;     // a pitch for every step, as below
+        generateMuse (act, g);
+        return;
+    }
     // The old rhythm will be laid over this: give it a pitch for every step.
     if (g.lockRhythm) g.melDensity = 1.0f;
     if (act.mode == Mode::Mono && g.melRole == kRoleAcid) generateAcid (act, g, chords);
@@ -825,7 +925,7 @@ juce::uint64 stepsSignature (const std::array<GridStep, 64>& steps)
             mix ((juce::uint64) (juce::int64) n.pitch);
             mixF (n.velocity); mixF (n.gate); mixF (n.probability);
             mix ((juce::uint64) (juce::int64) n.lengthSteps);
-            mix ((juce::uint64) (n.slide ? 1 : 0));
+            mix ((juce::uint64) ((n.slide ? 1 : 0) | (n.pinned ? 2 : 0)));
             mix ((juce::uint64) (juce::int64) n.chordVoicingOverride);
             mix ((juce::uint64) (juce::int64) n.chordOctaveOverride);
         }
@@ -930,6 +1030,8 @@ void applyGenLocks (Act& act, const std::array<GridStep, 64>& before,
     }
     else if (pitchLocks && g.lockRhythm && g.lockPitch)
         act.steps = before;
+
+    keepPinned (act, before, g, pitchLocks);
 
     for (int s = 0; s < 64; ++s)
         if (! range.contains (s)) act.steps[(size_t) s] = before[(size_t) s];
@@ -1257,6 +1359,78 @@ int numDrumStyles() { return kNumStyles; }
 const char* drumStyleName (int index)
 {
     return kStyles[juce::jlimit (0, kNumStyles - 1, index)].name;
+}
+
+bool styleClaps (int style) { return kStyles[juce::jlimit (0, kNumStyles - 1, style)].clapBackbeat; }
+
+float styleLevel (int style, MapDrum drum, int step)
+{
+    const auto& st = kStyles[juce::jlimit (0, kNumStyles - 1, style)];
+    const int s = ((step % 16) + 16) % 16;
+    auto backbeat = [&st] (int x) { return st.halfTime ? x == 8 : (x == 4 || x == 12); };
+    switch (drum)
+    {
+        case kMapKick:
+            if (s == 0 || (st.fourFloor && s % 4 == 0)) return 1.0f;
+            if (backbeat (s)) return 0.0f;
+            return s == st.fixedKick ? 0.9f : 0.8f * st.kickW[(size_t) s];
+        case kMapSnare:
+        {
+            if (backbeat (s)) return 1.0f;
+            // Ghosts, where placeGhosts likes them.
+            float near = s % 2 == 1 ? 0.2f : 0.05f;
+            for (int b : { 4, 8, 12 })
+                if (backbeat (b))
+                    near = juce::jmax (near, s == b - 1 ? 0.6f : s == b + 3 ? 0.5f : s == b + 1 ? 0.4f : s == b - 3 ? 0.35f : 0.0f);
+            return near * juce::jlimit (0.2f, 1.0f, st.ghostScale);
+        }
+        case kMapHats:
+            switch (st.hatMode)
+            {
+                case Hat8:       return s % 4 == 0 ? 0.95f : s % 2 == 0 ? 0.8f : 0.3f;
+                case Hat16:      return s % 4 == 0 ? 0.95f : s % 2 == 0 ? 0.85f : 0.55f;
+                case HatOffbeat: return s % 4 == 2 ? 0.95f : s % 2 == 1 ? 0.45f : 0.3f;
+                case HatShuffle: return s % 4 == 0 ? 0.9f : s % 4 == 2 ? 0.7f : s % 4 == 3 ? 0.6f : 0.15f;
+                default:         return 0.0f;
+            }
+        case kMapOpen:
+            if (st.hatMode == HatOffbeat && s % 4 == 2) return 0.5f + 0.5f * st.openHatP;
+            return s == 14 ? 0.35f + st.openHatP : s == 6 ? 0.2f + st.openHatP : s == 10 ? 0.6f * st.openHatP : 0.0f;
+        case kMapPerc:
+        {
+            static const float where[16] { 0, .3f, .5f, .9f, 0, .4f, .8f, .6f, .1f, .5f, .9f, .7f, 0, .4f, .7f, .8f };
+            return where[s] * (0.4f + 1.4f * st.percP);
+        }
+        case kNumMapDrums: break;
+    }
+    return 0.0f;
+}
+
+KitLanes kitLanesOf (const Act& act)
+{
+    KitLanes k;
+    for (int i = 0; i < (int) act.drum.lanes.size(); ++i)
+    {
+        const auto& lane = act.drum.lanes[(size_t) i];
+        Role role = roleForNote (lane.midiNote);
+        if (lane.midiNote == 48 && ! lane.name.containsIgnoreCase ("tom")) role = Role::Perc;   // see generateDrums
+        auto first = [i] (int& x) { if (x < 0) x = i; };
+        switch (role)
+        {
+            case Role::Kick:      first (k.kick);  break;
+            case Role::Snare:     first (k.snare); break;
+            case Role::Clap:      first (k.clap);  break;
+            case Role::ClosedHat: first (k.hat);   break;
+            case Role::OpenHat:   first (k.open);  break;
+            case Role::Ride:      first (k.ride);  break;
+            case Role::Tom:       k.toms.push_back (i); break;
+            case Role::Rim: case Role::Perc: first (k.perc); break;
+            case Role::Crash: case Role::None: break;
+        }
+    }
+    std::sort (k.toms.begin(), k.toms.end(), [&act] (int a, int b)
+               { return act.drum.lanes[(size_t) a].midiNote > act.drum.lanes[(size_t) b].midiNote; });
+    return k;
 }
 
 void generateDrums (Act& act, const GenSettings& g)

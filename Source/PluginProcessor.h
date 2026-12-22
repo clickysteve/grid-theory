@@ -97,6 +97,11 @@ public:
     // Coalescing variant for hold-to-repeat gestures (length stepper etc.):
     // consecutive calls with the same tag within ~600ms share ONE snapshot.
     void pushUndoSnapshotCoalesced (const juce::String& tag);
+    // Changes the song's chords, making the chord track when there is none (in
+    // the key of the open Act, which then follows it
+    // unless it is a Poly Act with notes). `edit` works on a copy
+    // outside the lock and says whether it did anything; one undo step.
+    bool editChordTrack (int openAct, const std::function<bool (gridtheory::Act&)>& edit);
     void recycleSnapshot (gridtheory::Project&& p);
     bool undo();
     bool redo();

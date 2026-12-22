@@ -1184,6 +1184,75 @@ NOT checked in Logic, and pluginval was not run locally.
 "every 4 passes, backwards, last quarter"; hold L while it plays. Then items
 41-47 and 49.
 
+New material batch (2026-12-22, v0.26.0; items 41-47 and 49 of the report). No
+new buttons: the GEN panel's own menus, its Tools menu, the step menu, two keys.
+**`Source/NewMaterial.h`** (pure, seeded) holds all of it; `generateAct` calls it.
+Roles (Mono / Poly): `kRoleMuse` (Triadex Muse: 40 positions, 31-bit register),
+`kRoleShapes`. `GenSettings::drumEngine`: Beat, Breakery, Map, Shapes, Counters
+(`DrumEngine`). Editors with a picture open from the panel's `extraBtn`
+(`UI/GenEditors.h`: "Draw...", "Rules...", "Map...").
+**DICE** goes through `rollGenSettings`: for these engines it changes the
+settings, not only the seed. **BASE**: engines for which `generatorNeedsBase` is
+true write over the pattern from BEFORE the take, so a knob sweep must restore
+those steps AND their gen settings (editor: `variation`; hub: `genBase` /
+`genBaseGen`).
+**PINS**: `Note::pinned` (saved as `pin`; key P, step menu, Keep menu unpins all).
+`keepPinned` runs inside `applyGenLocks`, so every generator and random tool
+respects them.
+**TAP** (T, Tools > By hand): `Source/PluginEditorPlay.cpp`. It uses the record
+queue (`recordArmed`), and `drainRecording` hands over to `drainTaps` while it
+runs. T or any note is a tap, Return / a pause ends it, Escape drops it; one undo
+step. "Play new pitches" is the reverse. **CONTINUE THIS** = `continuePattern`.
+**BOUNCE** = `Ornament::Bounce` in StepFx.h, so live and export share it.
+**FIX (older than this batch)**: an Echo due just as its step slides on to the same
+key could replace the note it slid to. While a slid note is held, echoes of that
+or an earlier step on its key are now silent, in playback and export. RULE:
+MidiExport renders canon voices one after another, so its `fireId`s are NOT in
+time order; compare `RenderedNote::fired` first.
+**TESTS**: `GT_SEED=n SequencerSongTests 0 6 8` runs one random seed. UISnapshot
+scenes `muse`, `shapes`, `pins`, `drumshapes`, `counters`, `map`. Do not run two
+`clicks` at once: they share a temp .mid.
+Launchpad pads for the new choices are tested in code only. NOT tried in Logic,
+and pluginval was not run locally.
+**Next:** in Logic: Shapes with a triangle and a square on kick and clap, drag a
+corner; Muse for a few minutes; T over a bassline; pin two notes and Dice. Then
+harmony (items 50-57).
+
+Harmony batch (2026-12-22, v0.27.0; items 50-56 of the report). No new buttons:
+the Follow chip (reads "Chords..." until there are chords), the scale menu, the
+Block / Song cell menu and one Launchpad view.
+**`Source/Progression.h`** (pure): `readProgression` ("Am F C G", "i VI III VII",
+"C | Dm G", `.` = hold, P / L / R moves), `nameChord`, `progressionText`,
+`writeProgression`, `putChord`, `paletteChord`. The song's chords are the notes of
+the chord track Act and nothing else; the text is read back from them.
+`processor.editChordTrack` is the ONE way to change them (editor and hub): it picks
+or makes the Act (`chordHome`), copies, edits outside the lock, one undo step.
+**CHORD STRIP** in ActGridComponent (`chordStripArea`, carved in `gridArea()` AND
+`stripHeight()`): only when the open Act is the chord track or follows it.
+**WINDOWS** (`UI/HarmonyEditors.h`, `Source/PluginEditorHarmony.cpp`): chords
+(typing + palette) and scale editor, call-outs parented to the editor.
+**OWN SCALES**: `Scale` values with `kCustomScaleBit` are a 12-bit set of notes
+above the key (`scaleForMask`, `scaleFromInt` checks what is read). RULE: never
+switch over Scale or cast an int to it; use `scaleDefinition` / `scaleFromInt`.
+Sessions store `notes:<mask>`; names are per machine (`scales.txt`, ScaleNames.h).
+**FOLLOWING** has six ways (`kFollowModes`, ChordTrack.h); saved as ints, append only.
+**KEY CHANGES**: cell locks `plock_id::key` / `scale` -> `KeyChange.h`, applied to
+the final pitch in Sequencer AND MidiExport, relative to the chord track's key when
+there is one. Drums are left alone.
+**WALK** = the last chord style in GEN: each chord moves one note of the last.
+**LAUNCHPAD** Shift + KEYS = CHORDS. Pads carry up to eight notes (`packNotes`),
+played on the MIDI thread. SCALE row 5 = the ways of following (was row 1). The
+LinnStrument has no chord view; its follow pads step through the ways.
+**LEFT OUT**: microtuning (57): Logic tunes its own instruments (Project Settings),
+and doing it over MIDI needs a channel per note, which slides and shapes use.
+**TESTS**: GeneratorTests (reading, naming, palette, following, scales, walk),
+SequencerSongTests 71-72 (and the random Acts of 70 follow chords), LaunchpadTests
+CHORDS, UISnapshot scenes `chords`, `chordstrip`, `chordtrack`, `scale`,
+`padschords`; `clicks` and `state` extended.
+NOT tried in Logic or on hardware, and pluginval was not run locally.
+**Next:** in Logic: type "Am F C G" over a Mono riff, try the ways of following,
+put a key change on a Song cell. Then arranging and performing (items 58-66).
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC

@@ -15,6 +15,7 @@
 #include "UI/VoicesPanel.h"
 #include "UI/DevelopPanel.h"
 #include "UI/InspectorPanel.h"
+#include "UI/HarmonyEditors.h"
 #include "UI/VirtualLaunchpad.h"
 
 class GridTheoryEditor : public juce::AudioProcessorEditor,
@@ -61,7 +62,14 @@ public:
         if (pads) togglePads();
     }
     void showVoicesForSnapshot() { toggleVoicesPanel(); }
+    std::unique_ptr<gridtheory::ScaleEditor>  scaleEditorForTest() { return makeScaleEditor(); }
+    std::unique_ptr<gridtheory::ChordsEditor> chordsEditorForTest (int slot) { return makeChordsEditor (slot); }
+    void openScaleForTest() { openScaleEditor(); }
+    void setFollowForTest (int mode) { editAct ([mode] (gridtheory::Act& a) { a.chordFollow = mode; }); }
     void keepForTest() { keepDeveloped(); }
+    void tapForTest (bool pitches) { startTap (pitches ? Tap::What::Pitches : Tap::What::Rhythm); }
+    void continueForTest (int times) { continueAct (processor.getCurrentActIndex(), times); }
+    gridtheory::GeneratorPanel& genPanelForTest() { return genPanel; }
     void showDevelopForSnapshot (bool withPath) { toggleDevelopPanel(); if (withPath) developPanel.openPath(); }
     // Headless renders: no timers run, so light the pads once by hand.
     void renderPadsForSnapshot()
@@ -283,6 +291,7 @@ private:
     gridtheory::GeneratorPanel genPanel;
     enum class GenAction { Tweak, Dice, Next };
     void toggleGenPanel();
+    void unpinAll();
     void refreshGenPanel();
     gridtheory::StepRange selectedRange() const;   // the grid's selection, or every step
     // Wraps a tool so padlocked drums (and, for per-step tools, everything
@@ -321,6 +330,30 @@ private:
     int  stepRecHeld   = 0;
     void setRecordArmed (bool armed);
     void drainRecording();
+
+    // Tap a rhythm, or play new pitches over the one there (PluginEditorPlay.cpp).
+    struct Tap
+    {
+        enum class What { Off, Rhythm, Pitches };
+        struct Open { int pitch; double from; int tap; };       // a key still down
+        What  what = What::Off;
+        int   act = -1, drumNote = -1, wanted = 0;
+        gridtheory::Mode mode = gridtheory::Mode::Poly;
+        bool  playing = false, keyDown = false;
+        double firstPos = 0.0, firstMs = 0.0, lastInput = 0.0;  // lastInput: ms
+        std::vector<gridtheory::TapHit> taps;
+        std::vector<Open> open;
+        std::vector<std::vector<int>> groups;
+    };
+    Tap tap;
+    void startTap (Tap::What what);
+    void cancelTap();
+    void finishTap();
+    void drainTaps();
+    void tapOnce (double pos, bool playing, float velocity, int pitch);
+    double tapPosition (double eventPos, bool playing) const;
+    bool tapKey (const juce::KeyPress& k);
+    void continueAct (int actIdx, int times);
     void publishScreenStateToPads();
     void applyModeButtonColours();
 
@@ -387,6 +420,18 @@ private:
     juce::TextButton followBtn { "Follow" };   // song-wide chord track
     void showFollowMenu();
     void refreshFollowButton();
+    // Chords, scales and following (PluginEditorHarmony.cpp).
+    void editAct (const std::function<void (gridtheory::Act&)>&);
+    void openScaleEditor();
+    void openChords (int slot);                    // -1 = none chosen
+    bool editChordTrack (const std::function<bool (gridtheory::Act&)>&);
+    juce::String writeChords (const juce::String& text);
+    void putChord (int slot, const std::vector<int>& pitches);
+    void refreshChordStrip();
+    std::unique_ptr<gridtheory::ScaleEditor>  makeScaleEditor();
+    std::unique_ptr<gridtheory::ChordsEditor> makeChordsEditor (int slot);
+    gridtheory::KeyChange chordKeyNow;
+    int chordKeyTicks = 0;
 
     // Inline ARP bar — pattern / rate / octaves / latch, shown only when the
     // current Act is in Arp mode (replaces digging through the Arp... menu).

@@ -2,6 +2,7 @@
 
 #include "MidiExport.h"
 #include "ChordTrack.h"
+#include "KeyChange.h"
 #include "SeqHelpers.h"
 #include "ScaleUtil.h"
 #include "ChordUtil.h"
@@ -17,7 +18,7 @@ namespace
     // Fixed RNG seed — exports are deterministic (same project, same file).
     constexpr juce::int64 kExportSeed = 0x47726964;   // "Grid"
 
-    struct RenderedNote { double on, off; int channel, pitch, vel; bool slide; int fireId; };
+    struct RenderedNote { double on, off; int channel, pitch, vel; bool slide; int fireId; double fired; };
 
     // A note shape or a gliding CC lane (see ActiveSweep in Sequencer.h).
     struct RenderedSweep { double on, off; int channel; Sweep sweep; int fireId; int lane; double cut; };
@@ -36,6 +37,7 @@ namespace
         std::array<int, kNumCcLanes> ccLast {};
         std::vector<RenderedSweep> sweeps;
         int fireId = 0;
+        double fired = 0.0;          // when the step being rendered starts
         std::array<int, 17> lastProgram = [] { std::array<int, 17> a {}; a.fill (-1); return a; }();
         // Nothing starts before this: where the section began.
         double earliest = 0.0;
@@ -87,7 +89,7 @@ namespace
     {
         if (pitch < 0 || pitch > 127 || durPpq <= 0.0) return;
         rs.notes.push_back ({ onPpq, onPpq + durPpq, channel, pitch,
-                              juce::jlimit (1, 127, vel127), slide, rs.fireId });
+                              juce::jlimit (1, 127, vel127), slide, rs.fireId, rs.fired });
     }
 
     // Writes the collected notes, resolving the same pitch overlapping itself
@@ -99,6 +101,7 @@ namespace
         std::stable_sort (ns.begin(), ns.end(),
                           [] (const RenderedNote& a, const RenderedNote& b) { return a.on < b.on; });
         std::map<int, size_t> last;          // channel * 128 + pitch -> note
+        std::map<int, size_t> tied;          // and the note that was last tied to it
         for (size_t i = 0; i < ns.size(); ++i)
         {
             auto& n = ns[i];
@@ -106,8 +109,24 @@ namespace
             if (auto it = last.find (key); it != last.end() && ns[it->second].off > n.on + 1.0e-9)
             {
                 auto& prev = ns[it->second];
+                const auto tie = tied.find (key);
+                const auto& owner = tie != tied.end() ? ns[tie->second] : prev;
+                // Voices are rendered one after another, so the time of the
+                // step says which came first; at one time, the leader did.
+                const bool sameTime = std::abs (n.fired - owner.fired) < 1.0e-6;
+                const bool earlier = sameTime ? n.fireId < owner.fireId : n.fired < owner.fired;
+                // The same two rules as Sequencer::startNote: a slid note is
+                // not cut by an echo of its own or an earlier step, nor is the note it was tied to by
+                // an echo due at that moment.
+                if ((prev.slide && (earlier || n.fireId == owner.fireId) && ! n.slide)
+                    || (tie != tied.end() && earlier && n.on - owner.on < 1.0e-6))
+                {
+                    n.off = n.on;            // dropped below
+                    continue;
+                }
                 if (prev.slide)
                 {
+                    tied[key] = i;
                     prev.off = n.off;
                     prev.slide = n.slide;
                     n.off = n.on;            // dropped below
@@ -118,6 +137,7 @@ namespace
             else if (it != last.end())
                 ns[it->second].off = juce::jmin (ns[it->second].off, n.on);   // rounding must not put it after n's start
             last[key] = i;
+            tied.erase (key);
         }
         for (const auto& n : ns)
         {
@@ -296,6 +316,7 @@ namespace
         const double leadSteps = juce::jmax (0.0, onBeat - startPpq) / stepPpq;
         const double firePpq = juce::jmax (onBeat, startPpq);
         ++rs.fireId;
+        rs.fired = startPpq;
         if (rs.accumAct != &act) { for (auto& row : rs.accum) row.fill (0); rs.accumAct = &act; }
 
         PLockResolved pl = mergeLocks (resolvePLocks (evalStep->pLocks), outerLocks);
@@ -330,6 +351,8 @@ namespace
         const Act* chordSrc = rs.proj != nullptr
                             ? chordTrackFor (*rs.proj, (int) (&act - rs.proj->acts.data())) : nullptr;
         const ChordAt chordNow = chordSrc != nullptr ? chordTrackAt (*chordSrc, atPpq) : ChordAt{};
+
+        const KeyChange keyChange = pitched && rs.proj != nullptr ? keyChangeFor (*rs.proj, act, outerLocks) : KeyChange{};
 
         struct Resolved { int pitch; float velScale; int channelOverride; };
         auto resolvePitches = [&] (const Note& n) -> std::vector<Resolved>
@@ -488,8 +511,8 @@ namespace
                                                     leadSteps, r == 0, totalFires > 1, hits);
                     for (int h = 0; h < nHits; ++h)
                         addNote (rs, emitChan,
-                                 juce::jlimit (0, 127, shiftDegrees (res.pitch, act, degrees + (pitched ? hits[h].degrees : 0))
-                                                       + totalSemiOffset),
+                                 juce::jlimit (0, 127, keyChange.apply (shiftDegrees (res.pitch, act, degrees + (pitched ? hits[h].degrees : 0))
+                                                                        + totalSemiOffset)),
                                  (int) std::round (juce::jlimit (0.0f, 1.0f, v * hits[h].vel) * 127.0f),
                                  firePpq + (at + hits[h].at) * stepPpq, hits[h].hold * stepPpq, slide && hits[h].last);
                     if (r == 0 && ! otherwise && ! shapeSent && fx.shape != NoteShape::None

@@ -1,6 +1,7 @@
 // ContextMenus.cpp
 
 #include "ContextMenus.h"
+#include "../ScaleNames.h"
 #include "Theme.h"
 #include "../SeqHelpers.h"
 #include "../StepFx.h"
@@ -330,6 +331,25 @@ void addLockSubmenu (juce::PopupMenu& parent, const juce::String& title,
     if (! forStep)      // a step has these in menus of their own
     {
         v.clear();
+        for (int k = 0; k < 12; ++k) v.push_back ({ keyName (k), (float) k });
+        add ("Play in the key of", plock_id::key, v);
+        {
+            const auto cur = valueOf (plock_id::scale);
+            const auto now = cur.has_value() ? scaleFromInt (juce::roundToInt (*cur)) : Scale::Major;
+            auto item = [&] (juce::PopupMenu& m, const NamedScale& s)
+            { m.addItem (s.name, true, cur.has_value() && s.scale == now, [apply, l = with (plock_id::scale, (float) (int) s.scale)] { apply (l); }); };
+            juce::PopupMenu m, more;
+            m.addItem ("(off)", true, ! cur.has_value(), [apply, l = with (plock_id::scale, {})] { apply (l); });
+            m.addSeparator();
+            for (const auto& s : builtInScales()) item (m, s);
+            for (const auto& s : moreScales()) item (more, s);
+            m.addSubMenu ("More", more);
+            const auto mine = userScales();
+            if (! mine.empty()) m.addSeparator();
+            for (const auto& s : mine) item (m, s);
+            menu.addSubMenu ("Play in the scale" + (cur.has_value() ? " (" + scaleName (now) + ")" : juce::String()), m, true, nullptr, cur.has_value());
+        }
+        v.clear();
         for (int p : { 0, 10, 20, 30, 40, 50, 60, 70, 80 }) v.push_back ({ p == 0 ? juce::String ("Straight") : juce::String (p) + "%", p / 100.0f });
         add ("Swing", plock_id::swing, v);
         add ("Strum (Poly)", plock_id::strum, strumChoices());
@@ -380,6 +400,7 @@ juce::String lockSummary (const std::vector<PLock>& locks)
     if (locks.empty()) return {};
     const auto r = resolvePLocks (locks);
     auto num = [] (int n) { return (n > 0 ? "+" : "") + juce::String (n); };
+    if (r.newKey >= 0) return keyName (r.newKey);
     if (r.transposeDegrees != 0) return num (r.transposeDegrees);
     if (r.transposeSemis != 0)
         return r.transposeSemis % 12 == 0 ? num (r.transposeSemis / 12) + "o" : num (r.transposeSemis) + "s";
@@ -580,7 +601,8 @@ juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplySte
                                Orn { Ornament::RunUp, "Run-up (three notes climbing in)", false },
                                Orn { Ornament::Trill, "Trill (with the note above)",    false },
                                Orn { Ornament::Turn,  "Turn (above, note, below, note)", false },
-                               Orn { Ornament::Echo,  "Echo (three fading repeats)",    true } })
+                               Orn { Ornament::Echo,  "Echo (three fading repeats)",    true },
+                               Orn { Ornament::Bounce, "Bounce (a dropped ball, over several steps)", true } })
             if (pitched || o.drums)
                 b.item (m, o.name, fx.orn == o.o, [k = o.o, drum, notePitch] (GridStep& s)
                 {
@@ -590,6 +612,9 @@ juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplySte
                 });
         m.addSeparator();
         m.addSectionHeader ("Size");
+        if (fx.orn == Ornament::Bounce)
+            b.choices (m, plock_id::ornSize, 0.5f, { { "2 steps", 0.0f }, { "4 steps", 0.25f }, { "6 steps", 0.5f }, { "8 steps", 0.75f }, { "16 steps", 1.0f } });
+        else
         b.choices (m, plock_id::ornSize, 0.5f, { { "Tight", 0.0f }, { "Close", 0.25f }, { "Medium", 0.5f }, { "Wide", 0.75f }, { "Widest", 1.0f } },
                    fx.orn != Ornament::None);
         if (drum && fx.orn != Ornament::None)
