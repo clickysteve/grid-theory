@@ -603,7 +603,7 @@ namespace
     public:
         explicit ControllersTab (GridTheoryProcessor& p) : processor (p)
         {
-            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &linnRow, &linnSizeRow, &linnChordRow })
+            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &padColRow, &linnRow, &linnSizeRow, &linnChordRow })
                 addAndMakeVisible (r);
             for (auto* l : { &lpStatus, &linnStatus })
             {
@@ -634,6 +634,14 @@ namespace
                 "ACTS: top 2 rows pick Acts (hold one + tap another = copy),\n"
                 "next 2 rows Blocks, then Mono/Poly/Drum/Arp, lengths\n"
                 "8/16/32/64, and SEQ / SONG.\n"
+                "\n"
+                "COLOURS: \"Match theme\" lights the pads like the grid:\n"
+                "Stage = white notes, a green playhead, the current Act in\n"
+                "red (Classic always uses the mode colours). Polymeter\n"
+                "lanes show their own playhead and go dark past their end;\n"
+                "muted steps dim; notes with a condition or under 100%\n"
+                "chance breathe; the step-record cursor and the Inspector's\n"
+                "note light up too.\n"
                 "\n"
                 "Right column, top to bottom: REC, UNDO (Shift: redo),\n"
                 "CLEAR (hold + pad: clear step; Shift: clear Act),\n"
@@ -743,6 +751,11 @@ namespace
                 ControllerHub::setScrollNames (! ControllerHub::isScrollNamesOn());
                 refresh();
             };
+            padColRow.onClick = [this]
+            {
+                ControllerHub::setPadsMatchTheme (! ControllerHub::isPadsMatchTheme());
+                refresh();
+            };
             brightRow.onClick = [this]
             {
                 juce::PopupMenu menu;
@@ -796,6 +809,7 @@ namespace
             row (velRow, 28);
             row (scrollRow, 28);
             row (brightRow, 28);
+            row (padColRow, 28);
             row (lpStatus, 32);
             left.removeFromTop (10);
             row (linnRow, 28);
@@ -825,6 +839,7 @@ namespace
             scrollRow.setValue (ControllerHub::isScrollNamesOn() ? "On" : "Off");
             const int bl = ControllerHub::getBrightnessLevel();
             brightRow.setValue (bl == 0 ? juce::String ("Device") : juce::String (bl) + " / 8");
+            padColRow.setValue (ControllerHub::isPadsMatchTheme() ? "Match theme" : "Mode colours");
             lpStatus.setText (hub.getLaunchpadStatus(), juce::dontSendNotification);
             using LM = ControllerHub::LinnMode;
             const auto lm = ControllerHub::getLinnMode();
@@ -841,6 +856,7 @@ namespace
         ClickRow velRow       { "Entry velocity (no-velocity pads)", "100" };
         ClickRow scrollRow    { "Scroll view names (X, Mini MK3)", "On" };
         ClickRow brightRow    { "Brightness (X, Mini MK3)",      "Device" };
+        ClickRow padColRow    { "Controller colours",            "Match theme" };
         ClickRow linnRow      { "LinnStrument",                  "Off" };
         ClickRow linnSizeRow  { "LinnStrument size",             "128" };
         ClickRow linnChordRow { "Accent the chord track's chord", "On" };

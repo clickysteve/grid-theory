@@ -78,6 +78,7 @@
 #include <vector>
 #include "LaunchpadProtocol.h"
 #include "../GridTheoryTypes.h"
+#include "../Palette.h"
 
 namespace gridtheory::launchpad
 {
@@ -188,6 +189,51 @@ struct Command
     float f = 0.0f;
 };
 
+// The colours the pads (and the LinnStrument) draw with. The default is
+// CLASSIC: notes in their mode colour, drum lanes in their lane colour and
+// the original guide / playhead colours, so a default Context renders what
+// the surfaces always did. `themed` mirrors a 1-bit UI theme instead: every
+// note is the theme's ink (velocity as brightness), the grid guides are the
+// ink at a few percent, the playhead is a lit column in the activity colour
+// and the focused Act is the selection colour. ControllerHub fills it from
+// the UI theme each tick; padPaletteFromRoles() picks LED-safe colours.
+struct PadPalette
+{
+    bool         themed   = false;
+    juce::uint32 note     = 0xFFF2F2F2;   // notes in every mode, factory drum lanes
+    juce::uint32 guide    = 0xFFF2F2F2;   // drawn at a few percent: beat / root guides
+    juce::uint32 playhead = 0xFF00E05A;   // the playhead column
+    juce::uint32 current  = 0xFFFF3B5C;   // focused Act / Block / cell
+    juce::uint32 playing  = 0xFF00E05A;   // the Act / Block that is playing
+
+    juce::uint32 modeARGB (Mode m) const { return themed ? note : palette::modeARGB (m); }
+
+    // A drum lane: its own colour if the user picked one (the screen keeps
+    // those too), otherwise the theme's note colour. Classic: unchanged.
+    juce::uint32 laneARGB (const Act& a, int lane) const
+    {
+        if (! themed) return palette::drumLaneARGB (a, lane);
+        if (lane >= 0 && lane < (int) a.drum.lanes.size())
+        {
+            const auto argb = a.drum.lanes[(size_t) lane].colourARGB;
+            if (argb != 0)
+                for (int i = 0; i < 10; ++i)
+                    if (palette::drumFallbackARGB (i) == argb) return note;
+            if (argb != 0) return argb;
+        }
+        return note;
+    }
+};
+
+// A theme's six palette roles -> LED colours. LEDs cannot be darker than
+// off, so the brighter of ink and paper becomes the note colour (Atari and
+// Paper draw dark ink on light paper). A role that is too dark to light, or
+// too close to the note colour to tell apart (Atari: every role is ink),
+// falls back to a distinct colour, so the playhead and the focused Act can
+// always be told from a note and from each other.
+PadPalette padPaletteFromRoles (juce::uint32 paper, juce::uint32 ink,
+                                juce::uint32 activity, juce::uint32 selection);
+
 // Everything the surface reads besides the Project. Filled by the hub each
 // tick from the processor and the Sequencer's published atomics.
 struct Context
@@ -196,6 +242,8 @@ struct Context
     int  focusBlock = 0;
     bool playing    = false;
     int  playStep   = -1;    // focused Act's current step while it is the one playing, else -1
+    int  playRaw    = -1;    // its raw step counter (polymeter lanes loop on their own), else -1
+    double playPos  = -1.0;  // its continuous step position (lanes on their own clock), else -1
     int  playingAct = -1;
     int  playingBlock = -1;
     int  playBlockCell = -1; // focused Block's current cell while it is the one playing, else -1
@@ -214,7 +262,15 @@ struct Context
     // connected, where Shift + pad means nothing and the velocity is real).
     int  entryVelocity  = kDefaultEntryVelocity;
     bool velocityPicker = false;
+    // Screen state the pads mirror (from the editor; -1 = none, or no editor).
+    int  recCursor  = -1;                // step-record cursor in the focused Act (armed, stopped)
+    int  focusStep  = -1, focusPitch = -1;   // the Inspector's note in the focused Act
+    PadPalette palette;
 };
+
+// The step a row's lane is on in the focused Act: the Act's playStep, or for
+// a polymeter / rate lane (Drum) its own step. -1 = not playing.
+int lanePlayStep (const Act& a, int lane, const Context& c);
 
 class Surface
 {

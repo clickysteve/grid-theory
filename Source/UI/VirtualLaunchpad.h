@@ -81,6 +81,9 @@ public:
         else    stopTimer();
     }
 
+    // Headless renders: lay out and pick up the hub's frame once.
+    void refreshForSnapshot() { laidOutFor = launchpad::Model::None; timerCallback(); }
+
     void resized() override
     {
         auto r = getLocalBounds().reduced (6);

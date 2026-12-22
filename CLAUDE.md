@@ -845,6 +845,48 @@ fill with the value text inverted over it (`drawLinearSlider` /
 and `pads`. Classic matches main's look.
 **Next:** check Stage in Logic, then Launchpad / LinnStrument with the
 Pads panel.
+Pads follow the theme (2026-12-22, v0.17.0): **PAD PALETTE**:
+`launchpad::PadPalette` (themed, note, guide, playhead, current, playing as
+ARGB) travels in `Context::palette`; every STEP / NOTE / KEYS / SCALE /
+ACTS / ARRANGE / logo / Track Select colour goes through it
+(`modeRgb` / `laneRgb` / `currentRgb` / `playingMix` / `guidesFor` in
+LaunchpadSurface.cpp). An unthemed palette (default) IS the old code, so
+Classic is unchanged. Mode-select pads, START pads and GEN role pads keep
+the true mode colours (they name a mode). `padPaletteFromRoles(paper, ink,
+activity, selection)` builds it: note = the lighter of ink / paper (white
+if both are dark), playhead / current = the role colour if it lights
+(max channel >= 0x70) and sits >= 110 RGB apart from the colours already
+taken, else Stage's green / red, then blue / amber. That is the guard for
+Atari (every role ink) and Green Screen (activity = ink). Themed drum lanes
+are all the note colour unless the user picked a lane colour. ControllerHub
+`refreshPadPalette()` reads `ui::theme()` each tick OUTSIDE the lock (Classic
+theme, or Settings > Controllers > "Controller colours: Mode colours"
+(machine pref `padsMatchTheme`) = unthemed). LinnStrument: `linnRoles` snaps
+the roles to its 10 colours and moves one that lands on the note's head or
+tail colour to the next free one (Stage red = Pink LED).
+**SCREEN STATE ON PADS**: `Context` gained `playRaw` / `playPos` (from the
+Sequencer when the focused Act plays), `recCursor`, `focusStep` /
+`focusPitch`. The editor publishes the last three via
+`ControllerHub::setScreenState` from its 60 Hz timer
+(`publishScreenStateToPads`; focus only while the Inspector is open, rec
+cursor only when armed and stopped; cleared in the editor destructor) and
+the hub applies them only when they name the focused Act. STEP view:
+`lanePlayStep` (same sums as `ActGridComponent::setPlayheadRaw`) gives each
+polymeter / rate lane its own playhead; pads past a lane's length are dark;
+muted steps dim to 0.1; a note with a step condition or chance < 100%
+breathes (0.55..1 on the hub's pulse); the step-record cursor lights empty
+cells red (themed: the current colour); the Inspector's note pulses towards
+white (themed: the current colour). Themed playhead = the activity colour,
+and a note under it stays at full note colour. LinnStrument has no
+brightness, so the same states BLINK (pulse) or use the tail colour
+(muted). No new MIDI / SysEx bytes. UISnapshot: `pads` / `padsdrum` scenes
+now light the pads (`renderPadsForSnapshot`: one hub render, no timers
+headless). Tests: LaunchpadTests (palette fallbacks, themed render, lane
+playheads incl. x2 rate, lane end, mute, chance pulse, rec cursor, focus),
+LinnStrumentTests (Stage roles, muted tail, rec cursor, short lane).
+**Next:** check in Logic with the Pads panel on Stage and Classic: run a
+polymetric Drum Act and watch each lane's playhead, open the Inspector on
+a note, step-record with Rec armed and the transport stopped.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

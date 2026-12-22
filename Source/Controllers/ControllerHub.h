@@ -61,6 +61,10 @@ public:
     // device's own setting, 1..8 = the Setup menu's 8 levels.
     static int  getBrightnessLevel();
     static void setBrightnessLevel (int);
+    // Pad colours: true = follow the UI theme (Stage: white notes, green
+    // playhead, red focus), false = the Classic mode colours.
+    static bool isPadsMatchTheme();
+    static void setPadsMatchTheme (bool);
 
     // LinnStrument: what Grid Theory does with it.
     enum class LinnMode { Off = 0, ScaleLights = 1, Grid = 2 };
@@ -87,6 +91,14 @@ public:
     // (or the LinnStrument grid's, when no Launchpad window is showing).
     gridtheory::launchpad::Surface::Window getLaunchpadWindow() const { return lastWindow.valid ? lastWindow : lastLinnWindow; }
 
+    // What the editor's grid shows that the pads mirror (message thread, from
+    // the editor's timer): the Act it shows, the step-record cursor and the
+    // Inspector's note (-1 = none). The editor clears it when it closes.
+    void setScreenState (int act, int recCursor, int focusStep, int focusPitch)
+    {
+        screenAct = act; screenRecCursor = recCursor; screenFocusStep = focusStep; screenFocusPitch = focusPitch;
+    }
+
     // Launchpad outputs found on the system (name, identifier).
     static juce::Array<juce::MidiDeviceInfo> findLaunchpadOutputs();
 
@@ -94,6 +106,8 @@ public:
     // Drives the same Surface as the hardware, so both always agree. Works in
     // any instance, owner or not; with a Launchpad connected it mirrors it.
     void setVirtualActive (bool on);
+    // One palette refresh + render, for headless snapshots (no timer runs).
+    void renderForSnapshot() { refreshPadPalette(); updateLaunchpad(); }
     void virtualPad (int id, bool pressed, float velocity);   // message thread
     const gridtheory::launchpad::Frame& getFrame() const { return lastFrame; }
     const gridtheory::launchpad::Surface& getSurface() const { return surface; }
@@ -116,6 +130,7 @@ private:
     void releaseDevices();
 
     gridtheory::launchpad::Context buildContext();   // call under the state lock
+    void refreshPadPalette();                         // message thread, outside the lock
     void apply (const gridtheory::launchpad::Command&);
     // Copy the Act's steps out, run fn on them unlocked, swap them back, with
     // an undo snapshot first (coalesced when tag is given). Like the editor's
@@ -158,6 +173,8 @@ private:
     bool virtualShiftDown = false;               // message thread
     std::atomic<bool> velocityPicker { true };   // mirrors Context::velocityPicker
     juce::Random                   rng;   // message thread: generator seeds, mutate, humanize
+    gridtheory::launchpad::PadPalette padPalette;   // from the UI theme, each tick
+    int screenAct = -1, screenRecCursor = -1, screenFocusStep = -1, screenFocusPitch = -1;
 
     // Virtual pads (message thread only).
     bool virtualActive = false;
