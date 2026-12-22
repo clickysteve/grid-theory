@@ -1201,6 +1201,7 @@ bool GridTheoryEditor::keyPressed (const juce::KeyPress& k, juce::Component*)
 
 GridTheoryEditor::~GridTheoryEditor()
 {
+    processor.getControllers().setScreenState (-1, -1, -1, -1);
     for (auto* b : { &panicButton, &muteButton, &freezeButton,
                      static_cast<juce::TextButton*> (&fillButton),
                      &toolsButton, &songButton, &blockButton, &seqOnButton,
@@ -2939,6 +2940,32 @@ void GridTheoryEditor::showPatternToolsMenu()
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&genBtn));
 }
 
+// The pads mirror two things only the editor knows: the step-record cursor
+// and the Inspector's note (ControllerHub::setScreenState). Message thread,
+// like every edit to the notes, so reading them here needs no lock.
+void GridTheoryEditor::publishScreenStateToPads()
+{
+    auto& seq = processor.getSequencer();
+    const int act = actGrid.getCurrentActIndex();
+    const auto& acts = processor.getProject().acts;
+    int focusStep = -1, focusPitch = -1;
+    if (inspector.isVisible() && act >= 0 && act < (int) acts.size())
+    {
+        const auto f = actGrid.getFocus();
+        if (f.step >= 0 && f.step < (int) acts[(size_t) act].steps.size())
+        {
+            const auto& notes = acts[(size_t) act].steps[(size_t) f.step].notes;
+            if (f.noteIdx >= 0 && f.noteIdx < (int) notes.size())
+            {
+                focusStep  = f.step;
+                focusPitch = notes[(size_t) f.noteIdx].pitch;
+            }
+        }
+    }
+    const int recCursor = seq.isRecordArmed() && ! seq.isPlaying() ? stepRecCursor : -1;
+    processor.getControllers().setScreenState (act, recCursor, focusStep, focusPitch);
+}
+
 void GridTheoryEditor::timerCallback()
 {
     auto& seq = processor.getSequencer();
@@ -2952,6 +2979,7 @@ void GridTheoryEditor::timerCallback()
     actGrid.setPlayheadRaw  (showsPlayingAct ? seq.getCurrentActRaw() : -1,
                              showsPlayingAct ? seq.getActStepPos() : -1.0);
     actGrid.setPlayheadPhase (seq.getActStepPhase(), seq.isPlaying());
+    publishScreenStateToPads();
     blockView.setPlayheadCell (blockCell);
     songView.setPlayheadCell (seq.getCurrentSongCell());
     songView.setActiveBlock (seq.getActiveBlockIndex());

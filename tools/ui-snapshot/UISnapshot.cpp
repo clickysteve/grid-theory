@@ -6,7 +6,7 @@
 // with actual JUCE output instead of hand-drawn mockups.
 //
 //   UISnapshot <out.png> <scene> [theme] [scale]
-//     scene: poly | drum | mod | arp | settings | gen (GEN + Inspector docks) | pads
+//     scene: poly | drum | mod | arp | settings | gen (GEN + Inspector docks) | pads | padsdrum
 //     theme: index into gridtheory::ui::themeName() (default 0)
 //     scale: render scale, 1 or 2 (default 2)
 
@@ -98,7 +98,7 @@ int main (int argc, char* argv[])
 {
     if (argc < 3)
     {
-        std::fprintf (stderr, "usage: UISnapshot <out.png> <poly|drum|mod|arp|settings|gen|pads> [theme] [scale]\n");
+        std::fprintf (stderr, "usage: UISnapshot <out.png> <poly|drum|mod|arp|settings|gen|pads|padsdrum> [theme] [scale]\n");
         return 1;
     }
     const juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
@@ -114,7 +114,7 @@ int main (int argc, char* argv[])
         auto& p = proc->getProject();
         fillArrangement (p);
         auto& a = p.acts[0];
-        if (scene == "drum")       { proc->setActMode (0, Mode::Drum); fillDrum (a); p.instanceMode = Mode::Drum; }
+        if (scene == "drum" || scene == "padsdrum") { proc->setActMode (0, Mode::Drum); fillDrum (a); p.instanceMode = Mode::Drum; }
         else if (scene == "arp")   { fillPoly (a); a.mode = Mode::Arp; p.instanceMode = Mode::Arp; }
         else                       { fillPoly (a); p.instanceMode = Mode::Poly; }
     }
@@ -126,10 +126,13 @@ int main (int argc, char* argv[])
         if (scene == "mod") gte->setModPageVisible (true);
         if (scene == "settings") gte->showSettingsForSnapshot (3);
         if (scene == "gen")      gte->showDocksForSnapshot (true, true, false);
-        if (scene == "pads")     gte->showDocksForSnapshot (false, false, true);
-        gte->setSnapshotPlayhead (scene == "drum" ? 6 : 9);
+        if (scene.startsWith ("pads")) gte->showDocksForSnapshot (false, false, true);
+        gte->setSnapshotPlayhead (scene.contains ("drum") ? 6 : 9);
     }
     ed->setSize (1020, 700);
+    if (scene.startsWith ("pads"))
+        if (auto* gte = dynamic_cast<GridTheoryEditor*> (ed.get()))
+            gte->renderPadsForSnapshot();
 
     // GT_SWITCH_TO=<n>: render once on the start theme, then switch live the
     // way Settings > Display does, to prove the runtime switch leaves no

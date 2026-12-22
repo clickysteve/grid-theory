@@ -55,6 +55,12 @@ public:
         if (inspector) toggleInspector();
         if (pads) togglePads();
     }
+    // Headless renders: no timers run, so light the pads once by hand.
+    void renderPadsForSnapshot()
+    {
+        processor.getControllers().renderForSnapshot();
+        padsPanel.refreshForSnapshot();
+    }
     bool isModPageVisible() const      { return lfoPanel.isVisible(); }
 
     // UI scale (100%..150%) — persisted on the Project, applied as a
@@ -271,6 +277,7 @@ private:
     int  stepRecHeld   = 0;
     void setRecordArmed (bool armed);
     void drainRecording();
+    void publishScreenStateToPads();
 
     // Inspector: the focused note + step, docked right of the grid.
     gridtheory::InspectorPanel inspector;
