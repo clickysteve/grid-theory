@@ -7,7 +7,7 @@
 #     ./go.sh --logic      Same as default, then open/reactivate Logic Pro
 #     ./go.sh --release --logic
 #
-# All the heavy lifting lives in _local/clean-build.sh — this wrapper just
+# All the heavy lifting lives in tools/clean-build.sh — this wrapper just
 # forwards args, then optionally bounces Logic so it re-scans and picks up
 # the fresh bundle.
 # -----------------------------------------------------------------------------
@@ -25,11 +25,11 @@ for arg in "$@"; do
     esac
 done
 
-bash "$REPO_ROOT/_local/clean-build.sh" ${PASSTHRU_ARGS[@]+"${PASSTHRU_ARGS[@]}"}
+bash "$REPO_ROOT/tools/clean-build.sh" ${PASSTHRU_ARGS[@]+"${PASSTHRU_ARGS[@]}"}
 rc=$?
 
 if [[ $rc -ne 0 ]]; then
-    echo "[go.sh] clean-build.sh exited non-zero ($rc) — see _local/build.log"
+    echo "[go.sh] tools/clean-build.sh exited non-zero ($rc) — see _local/build.log"
     exit $rc
 fi
 

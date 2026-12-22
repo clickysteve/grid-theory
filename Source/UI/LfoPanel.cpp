@@ -28,7 +28,7 @@ namespace
     }
 
     constexpr const char* kLfoShapeNames[] = {
-        "Sine", "Triangle", "Saw", "Square", "S&H", "AHD Env", "Vel Follow"
+        "Sine", "Triangle", "Saw", "Square", "S&H", "AHD Env", "Vel Follow", "Drawn"
     };
     constexpr int kLfoShapeCount =
         (int) (sizeof (kLfoShapeNames) / sizeof (kLfoShapeNames[0]));
@@ -43,6 +43,34 @@ namespace
         float livePhase = 0.0f;   // 0..1
         float liveValue = 0.0f;   // depth-scaled bipolar
         bool  liveDot   = false;  // draw the playhead dot?
+
+        // Drawn shape: the table shown, and a callback when the mouse draws
+        // into it (index, value, first point of the gesture?).
+        std::array<float, gridtheory::kLfoDrawPoints> drawn {};
+        bool  smooth    = false;
+        std::function<void (int, float, bool)> onDraw;
+        std::function<void (const juce::MouseEvent&)> onPopup;
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || shape != gridtheory::LFOShape::Drawn)
+            {
+                if (onPopup) onPopup (e);
+                return;
+            }
+            lastDrawIdx = -1;
+            drawAt (e.position, true);
+        }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (shape == gridtheory::LFOShape::Drawn && ! e.mods.isPopupMenu())
+                drawAt (e.position, false);
+        }
+        void mouseMove (const juce::MouseEvent&) override
+        {
+            setMouseCursor (shape == gridtheory::LFOShape::Drawn ? juce::MouseCursor::CrosshairCursor
+                                                                  : juce::MouseCursor::NormalCursor);
+        }
 
         void paint (juce::Graphics& g) override
         {
@@ -59,7 +87,20 @@ namespace
             g.drawLine (r.getX(), cy, r.getRight(), cy, 1.0f);
 
             float ampScale = juce::jlimit (0.05f, 1.0f, std::abs (depth));
+            // A drawn shape is shown full size, so the mouse draws 1:1.
+            if (shape == gridtheory::LFOShape::Drawn) ampScale = 1.0f;
             float amp = (r.getHeight() * 0.4f) * ampScale;
+
+            if (shape == gridtheory::LFOShape::Drawn)
+            {
+                // Point slots, faint, so it reads as something to draw on.
+                g.setColour (juce::Colour (0xFF1E1E1E));
+                for (int i = 1; i < gridtheory::kLfoDrawPoints; ++i)
+                {
+                    const float x = r.getX() + r.getWidth() * (float) i / (float) gridtheory::kLfoDrawPoints;
+                    g.drawVerticalLine ((int) x, r.getY() + 2.0f, r.getBottom() - 2.0f);
+                }
+            }
 
             if (shape == gridtheory::LFOShape::VelocityFollower)
             {
@@ -86,14 +127,17 @@ namespace
             if (curvePath.isEmpty()
                 || curveShape != shape
                 || std::abs (curveDepth - depth) > 1.0e-4f
-                || curveBounds != r)
+                || curveBounds != r
+                || curveDrawn != drawn || curveSmooth != smooth)
             {
                 curveShape  = shape;
                 curveDepth  = depth;
                 curveBounds = r;
+                curveDrawn  = drawn;
+                curveSmooth = smooth;
 
                 curvePath.clear();
-                const int N = 64;
+                const int N = shape == gridtheory::LFOShape::Drawn && ! smooth ? 512 : 64;   // crisp steps
                 for (int i = 0; i <= N; ++i)
                 {
                     float ph = (float) i / (float) N;
@@ -126,6 +170,33 @@ namespace
         gridtheory::LFOShape   curveShape  = gridtheory::LFOShape::Sine;
         float                  curveDepth  = 0.0f;
         juce::Rectangle<float> curveBounds;
+        std::array<float, gridtheory::kLfoDrawPoints> curveDrawn {};
+        bool                   curveSmooth = false;
+        int                    lastDrawIdx = -1;
+        float                  lastDrawVal = 0.0f;
+
+        void drawAt (juce::Point<float> p, bool begin)
+        {
+            if (! onDraw) return;
+            auto r = getLocalBounds().toFloat().reduced (2.0f);
+            const int   n   = gridtheory::kLfoDrawPoints;
+            const int   idx = juce::jlimit (0, n - 1, (int) ((p.x - r.getX()) / juce::jmax (1.0f, r.getWidth()) * n));
+            const float v   = juce::jlimit (-1.0f, 1.0f, (r.getCentreY() - p.y) / juce::jmax (1.0f, r.getHeight() * 0.4f));
+            const float q   = std::round (v * 100.0f) / 100.0f;
+            // Fill the points skipped by a fast drag, so a swipe leaves no gaps.
+            if (lastDrawIdx >= 0 && std::abs (idx - lastDrawIdx) > 1)
+            {
+                const int dir = idx > lastDrawIdx ? 1 : -1;
+                for (int i = lastDrawIdx + dir; i != idx; i += dir)
+                {
+                    const float t = (float) (i - lastDrawIdx) / (float) (idx - lastDrawIdx);
+                    onDraw (i, std::round ((lastDrawVal + (q - lastDrawVal) * t) * 100.0f) / 100.0f, false);
+                }
+            }
+            onDraw (idx, q, begin);
+            lastDrawIdx = idx;
+            lastDrawVal = q;
+        }
 
         float shapeValue (float ph) const
         {
@@ -147,6 +218,13 @@ namespace
                     if (ph < 0.5f)  return 1.0f;
                     return 1.0f - (ph - 0.5f) * 2.0f;
                 case S::VelocityFollower: return 0.0f;
+                case S::Drawn:
+                {
+                    gridtheory::LFOConfig c;
+                    c.drawn = drawn;
+                    c.drawnSmooth = smooth;
+                    return gridtheory::drawnLfoValue (c, ph);
+                }
             }
             return 0.0f;
         }
@@ -160,8 +238,23 @@ namespace
             : processor (p), slot (slotIdx)
         {
             addAndMakeVisible (preview);
-            preview.setInterceptsMouseClicks (false, false);   // display-only —
-            // right-clicks over the preview reach the strip's cross-mod menu.
+            // Display-only except for a Drawn shape, which the mouse draws
+            // into. Right-clicks over it still open the strip's menu.
+            preview.onPopup = [this] (const juce::MouseEvent& e)
+            {
+                if (e.mods.isPopupMenu()) showCrossModMenu();
+            };
+            preview.onDraw = [this] (int idx, float v, bool begin)
+            {
+                if (begin) processor.pushUndoSnapshotCoalesced ("lfo-draw");   // takes the lock itself
+                {
+                    ScopedStateLock sl (processor.getStateLock());
+                    getCfg().drawn[(size_t) idx] = v;
+                }
+                preview.drawn[(size_t) idx] = v;
+                preview.repaint();
+                processor.markStateDirty();
+            };
 
             auto initLabel = [this] (juce::Label& l, const char* text)
             {
@@ -184,7 +277,12 @@ namespace
                 int idx = juce::jlimit (0, kLfoShapeCount - 1, shapeBox.getSelectedItemIndex());
                 {
                     ScopedStateLock sl (processor.getStateLock());
-                    getCfg().shape = (gridtheory::LFOShape) idx;
+                    auto& cfg = getCfg();
+                    // A slot drawn for the first time starts from the shape it had.
+                    if ((gridtheory::LFOShape) idx == gridtheory::LFOShape::Drawn && gridtheory::drawnLfoIsEmpty (cfg))
+                        gridtheory::LFOEngine::seedDrawnFrom (cfg, cfg.shape);
+                    cfg.shape = (gridtheory::LFOShape) idx;
+                    preview.drawn = cfg.drawn;
                 }
                 preview.shape = (gridtheory::LFOShape) idx;
                 preview.repaint();
@@ -321,7 +419,7 @@ namespace
 
             // Slot number + preview on the left, full strip height.
             r.removeFromLeft (14);                       // painted slot number
-            preview.setBounds (r.removeFromLeft (64));
+            preview.setBounds (r.removeFromLeft (96));
             r.removeFromLeft (6);
 
             // One label row above one control row, vertically centred.
@@ -402,6 +500,8 @@ namespace
             shapeBox.setSelectedItemIndex ((int) cfg.shape, juce::dontSendNotification);
             preview.shape = cfg.shape;
             preview.depth = cfg.depth;
+            preview.drawn = cfg.drawn;
+            preview.smooth = cfg.drawnSmooth;
             rateBox.setSelectedId (cfg.rateDivision, juce::dontSendNotification);
             if (rateBox.getSelectedId() <= 0)   // stored value not in the list
                 rateBox.setSelectedId (16, juce::dontSendNotification);
@@ -504,6 +604,34 @@ namespace
                     });
             }
             menu.addSubMenu ("Amount", amtMenu);
+
+            menu.addSeparator();
+            menu.addSectionHeader ("Drawn shape");
+            menu.addItem ("Smooth between points", true, cfg.drawnSmooth, [this] {
+                { ScopedStateLock sl (processor.getStateLock()); getCfg().drawnSmooth = ! getCfg().drawnSmooth; }
+                refreshFromProject (currentActIdx);
+                processor.markStateDirty();
+            });
+            juce::PopupMenu fromMenu;
+            for (int si = 0; si < (int) gridtheory::LFOShape::VelocityFollower; ++si)
+                fromMenu.addItem (kLfoShapeNames[si], [this, si] {
+                    processor.pushUndoSnapshot();
+                    {
+                        ScopedStateLock sl (processor.getStateLock());
+                        auto& c = getCfg();
+                        gridtheory::LFOEngine::seedDrawnFrom (c, (gridtheory::LFOShape) si);
+                        c.shape = gridtheory::LFOShape::Drawn;
+                    }
+                    refreshFromProject (currentActIdx);
+                    processor.markStateDirty();
+                });
+            menu.addSubMenu ("Draw from", fromMenu);
+            menu.addItem ("Clear drawing", true, true, [this] {
+                processor.pushUndoSnapshot();
+                { ScopedStateLock sl (processor.getStateLock()); getCfg().drawn.fill (0.0f); }
+                refreshFromProject (currentActIdx);
+                processor.markStateDirty();
+            });
 
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
         }

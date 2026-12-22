@@ -6,7 +6,7 @@
 // with actual JUCE output instead of hand-drawn mockups.
 //
 //   UISnapshot <out.png> <scene> [theme] [scale]
-//     scene: poly | drum | mod | arp
+//     scene: poly | drum | mod | arp | settings | gen (GEN + Inspector docks) | pads
 //     theme: index into gridtheory::ui::themeName() (default 0)
 //     scale: render scale, 1 or 2 (default 2)
 
@@ -98,7 +98,7 @@ int main (int argc, char* argv[])
 {
     if (argc < 3)
     {
-        std::fprintf (stderr, "usage: UISnapshot <out.png> <poly|drum|mod|arp|settings> [theme] [scale]\n");
+        std::fprintf (stderr, "usage: UISnapshot <out.png> <poly|drum|mod|arp|settings|gen|pads> [theme] [scale]\n");
         return 1;
     }
     const juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
@@ -125,6 +125,8 @@ int main (int argc, char* argv[])
         gte->setSnapshotMode (proc->getProject().acts[0].mode);
         if (scene == "mod") gte->setModPageVisible (true);
         if (scene == "settings") gte->showSettingsForSnapshot (3);
+        if (scene == "gen")      gte->showDocksForSnapshot (true, true, false);
+        if (scene == "pads")     gte->showDocksForSnapshot (false, false, true);
         gte->setSnapshotPlayhead (scene == "drum" ? 6 : 9);
     }
     ed->setSize (1020, 700);

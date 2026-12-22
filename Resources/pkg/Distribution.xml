@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>Grid Theory</title>
+    <title>Grid Theory @VERSION@</title>
     <organization>com.amfas</organization>
 
     <!-- System-wide install; requires admin password (standard for audio plugins). -->
     <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
 
-    <!-- Single-screen install. No customisation. -->
-    <options customize="never" require-scripts="false" rootVolumeOnly="true" hostArchitectures="arm64,x86_64"/>
+    <!-- One screen of choices, all ticked by default. -->
+    <options customize="allow" require-scripts="false" rootVolumeOnly="true" hostArchitectures="arm64,x86_64"/>
 
     <volume-check>
         <allowed-os-versions>
-            <os-version min="10.13"/>
+            <os-version min="12.0"/>
         </allowed-os-versions>
     </volume-check>
 
@@ -19,14 +19,41 @@
 
     <choices-outline>
         <line choice="gridtheory.au"/>
+        <line choice="gridtheory.capture.au"/>
+        <line choice="gridtheory.capture.vst3"/>
+        <line choice="gridtheory.capture.clap"/>
     </choices-outline>
 
     <choice id="gridtheory.au"
-            title="Audio Unit (AU MIDI Effect)"
-            description="Grid Theory AU MIDI Effect for Logic Pro. Installs to /Library/Audio/Plug-Ins/Components."
+            title="Grid Theory (AU MIDI Effect)"
+            description="For Logic Pro's MIDI FX slot. Installs to /Library/Audio/Plug-Ins/Components."
             start_selected="true">
         <pkg-ref id="com.amfas.gridtheory.au"/>
     </choice>
 
+    <choice id="gridtheory.capture.au"
+            title="Grid Theory Capture (AU Instrument)"
+            description="Instrument-slot version for recording the generated MIDI as regions. Installs to /Library/Audio/Plug-Ins/Components."
+            start_selected="true">
+        <pkg-ref id="com.amfas.gridtheory.capture.au"/>
+    </choice>
+
+    <choice id="gridtheory.capture.vst3"
+            title="Grid Theory Capture (VST3)"
+            description="For VST3 hosts (Ableton Live, Bitwig, Reaper, Cubase...). Installs to /Library/Audio/Plug-Ins/VST3."
+            start_selected="true">
+        <pkg-ref id="com.amfas.gridtheory.capture.vst3"/>
+    </choice>
+
+    <choice id="gridtheory.capture.clap"
+            title="Grid Theory Capture (CLAP)"
+            description="For CLAP hosts (Bitwig, Reaper...). Installs to /Library/Audio/Plug-Ins/CLAP."
+            start_selected="true">
+        <pkg-ref id="com.amfas.gridtheory.capture.clap"/>
+    </choice>
+
     <pkg-ref id="com.amfas.gridtheory.au">GridTheory_AU.pkg</pkg-ref>
+    <pkg-ref id="com.amfas.gridtheory.capture.au">GridTheoryCapture_AU.pkg</pkg-ref>
+    <pkg-ref id="com.amfas.gridtheory.capture.vst3">GridTheoryCapture_VST3.pkg</pkg-ref>
+    <pkg-ref id="com.amfas.gridtheory.capture.clap">GridTheoryCapture_CLAP.pkg</pkg-ref>
 </installer-gui-script>

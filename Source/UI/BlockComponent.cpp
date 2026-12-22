@@ -253,7 +253,7 @@ void BlockComponent::paint (juce::Graphics& g)
         g.setFont (valueFont);
         g.drawText (value, inner, juce::Justification::centredRight);
     };
-    drawChip (lengthChipBounds(), "len",  juce::String (blockForChips.length));
+    drawChip (lengthChipBounds(), "acts #", juce::String (blockForChips.length));
     drawChip (rateChipBounds(),   "rate", rateDivisionLabel (blockForChips.seqRateDivision));
 
     // Page tabs — only the first `pageCount` are clickable. The rest are
@@ -279,6 +279,11 @@ void BlockComponent::paint (juce::Graphics& g)
                 g.setColour (emptyOutline);
                 g.drawRoundedRectangle (r.toFloat(), T.cellRadius, 1.0f);
                 g.setColour (labelMuted);
+            }
+            else if (T.oneBit)
+            {
+                // Inert tab in 1-bit: no frame, dim text (no alpha greys).
+                g.setColour (T.textDim);
             }
             else
             {
@@ -309,7 +314,25 @@ void BlockComponent::paint (juce::Graphics& g)
         bool inactive = (cellGlobalIdx >= block.length);
         float inactiveAlpha = 0.28f;   // how much of the normal colour to render when disabled
 
-        if (cell.actIndex >= 0)
+        if (inactive && ui::theme().oneBit)
+        {
+            // 1-bit: an inactive cell is a dim frame with its content drawn
+            // as an outline in the dim role. No fades, no greys.
+            const auto& T = ui::theme();
+            g.setColour (T.cellEmpty);
+            g.drawRect (r, 1);
+            g.setColour (T.textDim);
+            if (cell.actIndex >= 0)
+            {
+                g.setFont (ui::uiFont (22.0f, true));
+                g.drawText (juce::String::charToString ((juce_wchar) ('A' + juce::jlimit (0, 15, cell.actIndex))),
+                            r, juce::Justification::centred);
+            }
+            else if (cell.actIndex == gridtheory::kBlockCellBlank)
+                g.drawLine ((float) r.getX() + 6, (float) r.getBottom() - 6,
+                            (float) r.getRight() - 6, (float) r.getY() + 6, 1.4f);
+        }
+        else if (cell.actIndex >= 0)
         {
             auto fill = inactive ? stampFill.withAlpha (inactiveAlpha) : stampFill.get();
             drawStampCell (g, r.toFloat(), fill);
@@ -353,7 +376,7 @@ void BlockComponent::paint (juce::Graphics& g)
 
         // Inactive cells also get a faint diagonal-hatch overlay so they're
         // unmistakably "off" regardless of their contents.
-        if (inactive)
+        if (inactive && ! ui::theme().oneBit)
         {
             g.setColour (ui::theme().cellFade);
             g.fillRoundedRectangle (r.toFloat(), ui::theme().cellRadius);
@@ -379,7 +402,9 @@ void BlockComponent::paint (juce::Graphics& g)
         // Step number under cell
         bool hl = (cellGlobalIdx == playheadCell);
         juce::Colour numColour = hl ? playheadOutln.get()
-                                    : (inactive ? labelMuted.withAlpha (0.4f) : labelMuted.get());
+                                    : (inactive ? (ui::theme().oneBit ? ui::theme().textDim
+                                                                      : labelMuted.withAlpha (0.4f))
+                                                : labelMuted.get());
         g.setColour (numColour);
         g.setFont (ui::font (ui::Role::Mono, 10.0f));
         g.drawText (juce::String (cellGlobalIdx + 1),
@@ -477,7 +502,17 @@ void BlockComponent::mouseDown (const juce::MouseEvent& e)
     {
         ScopedStateLock sl (stateLock);
         // Left-click toggle: empty/blank → stamp active Act; same Act → empty; otherwise stamp.
-        if (cell.actIndex < 0)
+        // A cell past the end of the Block is outside the sequence: a
+        // click there stamps the Act AND grows the Block to include it
+        // (length = number of Acts in the sequence, new Blocks start at 1),
+        // instead of stamping a cell that silently never plays.
+        if (cellGlobal >= block.length)
+        {
+            cell.actIndex   = activeActIndex;
+            block.length    = juce::jlimit (1, 64, cellGlobal + 1);
+            block.pageCount = juce::jlimit (1, 4, juce::jmax (block.pageCount, (block.length + 15) / 16));
+        }
+        else if (cell.actIndex < 0)
             cell.actIndex = activeActIndex;
         else if (cell.actIndex == activeActIndex)
             cell.actIndex = gridtheory::kBlockCellEmpty;
@@ -492,7 +527,7 @@ void BlockComponent::mouseDown (const juce::MouseEvent& e)
 void BlockComponent::showLengthMenu()
 {
     juce::PopupMenu menu;
-    menu.addSectionHeader ("Block length (cells)");
+    menu.addSectionHeader ("Number of Acts");
     auto& block = project.blocks[currentBlockIndex];
     for (int n : { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64 })
     {

@@ -1,6 +1,7 @@
 // Sequencer.cpp
 
 #include "Sequencer.h"
+#include "ChordTrack.h"
 #include "ScaleUtil.h"
 #include "ChordUtil.h"
 #include "SeqHelpers.h"
@@ -81,6 +82,8 @@ void Sequencer::resetPlayState (bool keepTrigHistory)
     lastArpIdx = 0;
     silentCell = false;
     lastMonoPitch.fill (-1);
+    ccLastRaw = -1;
+    ccLastAct = -1;          // forces every CC lane to re-send on the first step
 
     if (! keepTrigHistory)
     {
@@ -299,6 +302,28 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
     absorbInputMidi (inputMidi);
     drainAuditionQueue (outputMidi, numSamples);
 
+    // Recording capture (see RecordEvent). Leftovers from a block that
+    // returned early go out as step input first.
+    recFlushAsStepInput();
+    if (recordArmed.load (std::memory_order_relaxed))
+    {
+        const int filterCh = project.arpInputChannel;   // 0 = omni
+        for (const auto meta : inputMidi)
+        {
+            const auto& m = meta.getMessage();
+            if (! (m.isNoteOn() || m.isNoteOff())) continue;
+            if (filterCh > 0 && m.getChannel() != filterCh) continue;
+            // Thru while armed, so you hear what you play (the plugin
+            // otherwise swallows its input). Arp mode already turns held
+            // keys into the arp, so it gets no extra copy.
+            if (project.acts[(size_t) activeActIndex.load()].mode != Mode::Arp && ! globalMute)
+                outputMidi.addEvent (m, juce::jlimit (0, juce::jmax (0, numSamples - 1), meta.samplePosition));
+            if (recPendingCount >= (int) recPending.size()) continue;
+            recPending[(size_t) recPendingCount++] = { meta.samplePosition, m.getNoteNumber(),
+                                                       m.getFloatVelocity(), m.isNoteOn() };
+        }
+    }
+
     // Force-switch panic: the UI thread asked us to drop any sounding notes
     // because the user just switched Acts via SEQ-OFF / Acts panel. Emit
     // note-offs at sample 0 so the previous Act stops cleanly before the
@@ -387,6 +412,7 @@ void Sequencer::processBlock (juce::MidiBuffer& outputMidi,
         }
         wasPlayingLastBlock = false;
         wasPlayingAnySource = false;
+        recFlushAsStepInput();
         emitScheduledNoteOffs (numSamples, outputMidi);
         currentSamplePosition += numSamples;
         return;
@@ -711,6 +737,7 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             if (rel < -1.0e-6)
                 continue;   // boundary predates the section start — never fire
             const int rawNow = (int) std::llround (rel / stepPpqNow);
+            fireBoundaryPpq = b2.base;
             onActStepAdvance (rawNow, b2.laneMask, b2.clock, sampleOffset, outputMidi);
         }
     }
@@ -726,6 +753,22 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
         actStepPhase.store ((float) (stepPos - std::floor (stepPos)),
                             std::memory_order_relaxed);
         actStepPos.store (juce::jmax (0.0, stepPos), std::memory_order_relaxed);
+        hostPpq.store (windowEnd, std::memory_order_relaxed);
+
+        // Live recording: each captured note gets the Act-step position of
+        // its own sample (counted back from the block end).
+        if (recPendingCount > 0)
+        {
+            const double samplesPerStep = juce::jmax (1.0e-9, actStepPpq * samplesPerQuarter);
+            const int act = activeActIndex.load();
+            for (int i = 0; i < recPendingCount; ++i)
+            {
+                const auto& p = recPending[(size_t) i];
+                const double at = stepPos - (double) (numSamples - p.offset) / samplesPerStep;
+                recPush ({ act, juce::jmax (0.0, at), p.pitch, p.velocity, p.noteOn, true });
+            }
+            recPendingCount = 0;
+        }
     }
 
     // External-only MIDI: emit MIDI Clock (0xF8) at every ppq/24 boundary
@@ -894,6 +937,32 @@ void Sequencer::clearStepPlayCounts()
     for (auto& row : lanePlayCount) row.fill (0);
 }
 
+void Sequencer::emitCcLanes (const Act& act, int actIndex, int stepIdx,
+                             int sampleOffset, juce::MidiBuffer& midi)
+{
+    if (actIndex != ccLastAct)
+    {
+        ccLastSent.fill (-1);
+        ccLastAct = actIndex;
+    }
+    const int ch  = juce::jlimit (1, 16, act.midiChannel);
+    const int off = juce::jlimit (0, juce::jmax (0, currentBlockNumSamples - 1), sampleOffset);
+    for (int li = 0; li < kNumCcLanes; ++li)
+    {
+        const auto& L = act.ccLanes[(size_t) li];
+        if (L.cc < 0 || L.cc > 127) continue;
+        const int v = L.values[(size_t) juce::jlimit (0, 63, stepIdx)];
+        if (v < 0) continue;
+        if (L.cc != ccLastNum[(size_t) li] || ch != ccLastCh[(size_t) li])
+            ccLastSent[(size_t) li] = -1;   // a new controller still gets the value once
+        if (v == ccLastSent[(size_t) li]) continue;
+        midi.addEvent (juce::MidiMessage::controllerEvent (ch, L.cc, juce::jlimit (0, 127, v)), off);
+        ccLastSent[(size_t) li] = v;
+        ccLastNum [(size_t) li] = L.cc;
+        ccLastCh  [(size_t) li] = ch;
+    }
+}
+
 void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock clock,
                                   int sampleOffset, juce::MidiBuffer& midi)
 {
@@ -908,6 +977,13 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
         currentActStep = juce::jlimit (0, 63, applyTransportMode (rawStep, actLength (act),
                                                                   act.transportMode));
         currentActRaw  = juce::jmax (0, rawStep);
+
+        const int actIdx = activeActIndex.load();
+        if (rawStep != ccLastRaw || actIdx != ccLastAct)
+        {
+            ccLastRaw = rawStep;
+            emitCcLanes (act, actIdx, currentActStep.load(), sampleOffset, midi);
+        }
     }
 
     if (actIsPolymetric (act))
@@ -996,8 +1072,19 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
     st.onceFiredEver = onceFiredSession[activeActIndex.load()][sIdx];
     st.fillActive    = fillActive;
 
+    // Locked chance: the Chance trig rolls from a hash of (seed, Act, step,
+    // pass mod loop) instead of the running RNG, so it repeats every loop.
+    juce::Random* trigRng = &random;
+    if (chanceLocked (act))
+    {
+        lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(), sIdx, 0,
+                                                     chancePass (st.playCount, act.chanceLoop),
+                                                     kSaltStepTrig));
+        trigRng = &lockRandom;
+    }
+
     bool onceUpdated = st.onceFiredEver;
-    bool fires = evaluateTrig (evalStep.trig, st, random, onceUpdated);
+    bool fires = evaluateTrig (evalStep.trig, st, *trigRng, onceUpdated);
     onceFiredSession[activeActIndex.load()][sIdx] = onceUpdated;
     stepPrevFired[sIdx] = fires;
 
@@ -1033,7 +1120,27 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
     const int actIdx = activeActIndex.load();
     bool groupRoll = true;
     if (tc.type == TrigConditionType::Percent)
-        groupRoll = random.nextFloat() * 100.0f < tc.percent;
+    {
+        if (chanceLocked (act))
+        {
+            // Keyed like the non-polymetric path (step only, no lane) with
+            // the pass of the group's lowest lane, counted as its NEXT visit
+            // (the counters are bumped below). Leaving the lane out of the
+            // key matters: a hat that shares the column with the kick on
+            // some visits and plays it alone on others must not get a
+            // different roll just because its group changed.
+            int lowBit = 0;
+            while (lowBit < kOrphanLaneBit && ((laneMask >> lowBit) & 1u) == 0) ++lowBit;
+            const int pc = lanePlayCount[(size_t) lowBit][(size_t) sIdx] + 1;
+            const auto h = chanceKey (act.chanceSeed, actIdx, sIdx, 0,
+                                      chancePass (pc, act.chanceLoop), kSaltStepTrig);
+            groupRoll = chanceUnit (h) * 100.0f < tc.percent;
+        }
+        else
+        {
+            groupRoll = random.nextFloat() * 100.0f < tc.percent;
+        }
+    }
     else if (tc.type == TrigConditionType::Fill)
         groupRoll = fillActive;
     else if (tc.type == TrigConditionType::NotFill)
@@ -1058,7 +1165,8 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
             || tc.type == TrigConditionType::Prev
             || tc.type == TrigConditionType::NotPrev
             || tc.type == TrigConditionType::First
-            || tc.type == TrigConditionType::NotFirst)
+            || tc.type == TrigConditionType::NotFirst
+            || tc.type == TrigConditionType::Recurrence)
         {
             TrigEvalState st;
             st.playCount = count;
@@ -1241,6 +1349,10 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     // was a malloc and a free per note per ratchet fire.
     using Resolved = ResolvedNote;
     auto& result = resolveScratch;
+
+    // Song-wide chord track: read once per fire, applied to every pitch.
+    const Act* chordSrc = chordTrackFor (project, activeActIndex.load());
+    const ChordAt chordNow = chordSrc != nullptr ? chordTrackAt (*chordSrc, fireBoundaryPpq) : ChordAt{};
     auto resolvePitches = [&] (const Note& n) -> void
     {
         result.clear();
@@ -1368,13 +1480,36 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             // column. An LFO routed at "probability" biases the roll up or
             // down. Skip emitting this note if the roll fails.
             const float effProb = juce::jlimit (0.0f, 1.0f, n.probability + lfoProb);
+            // Locked chance: this note's pass (its lane's counter in a
+            // polymetric Act) picks a repeatable roll; each ratchet sub-fire
+            // keeps its own roll, as it does when free.
+            const bool locked = chanceLocked (act);
+            int lockPass = 0;
+            if (locked)
+            {
+                int pc = stepPlayCount[(size_t) sIdx];
+                if (laneMask != kAllLanesMask)
+                {
+                    const int li = drumLaneIndexForPitch (act, n.pitch);
+                    pc = lanePlayCount[(size_t) (li < 0 ? kOrphanLaneBit : li)][(size_t) sIdx];
+                }
+                lockPass = chancePass (pc, act.chanceLoop);
+            }
+            const int noteKey = (n.pitch & 0xFF) | (r << 8);
             if (effProb < 1.0f)
             {
-                if (random.nextFloat() > effProb)
+                const float roll = locked
+                    ? chanceUnit (chanceKey (act.chanceSeed, activeActIndex.load(), sIdx,
+                                             noteKey, lockPass, kSaltNoteProb))
+                    : random.nextFloat();
+                if (roll > effProb)
                     continue;
             }
 
             resolvePitches (n);
+            if (chordNow.valid)
+                for (auto& r : resolveScratch)
+                    r.pitch = followPitch (r.pitch, act, chordNow, act.chordFollow);
             const auto& pitches = resolveScratch;
             // In Arp mode with a walking pattern, the visual lengthSteps of
             // a placed note describes how many arp TRIGGERS it should produce
@@ -1388,15 +1523,25 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                 : ratchetSpacing;
             bool applySlide = (act.mode == Mode::Mono) && n.slide;
 
+            int resIdx = 0;
             for (const auto& res : pitches)
             {
                 // Velocity pipeline:
                 //   raw (from note) -> curve+jitter -> drum-lane scale -> PLock
                 //   override (if any) -> [0,1] clamp
+                juce::Random* velRng = &random;
+                if (locked && act.velocityJitter > 0.0f)
+                {
+                    lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(),
+                                                                 sIdx, noteKey | (resIdx << 16),
+                                                                 lockPass, kSaltVelJitter));
+                    velRng = &lockRandom;
+                }
+                ++resIdx;
                 float v = applyVelocityCurve (n.velocity, sIdx,
                                               act.velocityCurve,
                                               act.velocityJitter,
-                                              random);
+                                              *velRng);
                 v *= res.velScale;
                 if (pl.overrideVelocity) v = pl.velocity;
                 // Vel Follow slots track the PRE-modulation velocity — feeding

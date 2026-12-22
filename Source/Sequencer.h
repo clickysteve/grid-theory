@@ -61,6 +61,36 @@ public:
     // Continuous position in Act steps since the Act's anchor (UI only):
     // per-lane-rate playheads derive their own lane step from it.
     double getActStepPos()     const { return actStepPos.load (std::memory_order_relaxed); }
+    // Host position (ppq) at the end of the last rendered block (UI only):
+    // the controller layer reads the chord track at the playhead with it.
+    double getHostPpq()        const { return hostPpq.load (std::memory_order_relaxed); }
+
+    // ---- Live MIDI recording ----------------------------------------------
+    // While armed, every incoming note (on the Arp input channel filter) is
+    // handed to the message thread through a lock-free FIFO: tagged with the
+    // playing Act and its continuous Act-step position when the transport
+    // runs, or as step input (playing = false) when it is stopped. The audio
+    // thread never touches the Project for this; the editor writes the notes.
+    struct RecordEvent
+    {
+        int    act = 0;
+        double stepPos = 0.0;      // Act steps since the anchor (live only)
+        int    pitch = 60;
+        float  velocity = 0.8f;
+        bool   noteOn = true;
+        bool   playing = false;
+    };
+    void setRecordArmed (bool armed) { recordArmed.store (armed, std::memory_order_relaxed); }
+    bool isRecordArmed() const       { return recordArmed.load (std::memory_order_relaxed); }
+    // Message thread: copies up to maxEvents queued events into out.
+    int popRecordEvents (RecordEvent* out, int maxEvents)
+    {
+        int n = 0;
+        const auto scope = recFifo.read (juce::jmin (maxEvents, recFifo.getNumReady()));
+        for (int i = 0; i < scope.blockSize1; ++i) out[n++] = recBuf[(size_t) (scope.startIndex1 + i)];
+        for (int i = 0; i < scope.blockSize2; ++i) out[n++] = recBuf[(size_t) (scope.startIndex2 + i)];
+        return n;
+    }
 
     void setCurrentBlockIndex (int idx)
     {
@@ -132,6 +162,34 @@ private:
     std::atomic<int> currentActRaw    { 0 };
     std::atomic<float> actStepPhase   { 0.0f };      // 0..1 within the current step (UI only)
     std::atomic<double> actStepPos    { 0.0 };       // Act steps since anchor (UI only)
+    std::atomic<double> hostPpq       { 0.0 };       // host ppq at the last block end (UI only)
+
+    // Recording: this block's captured notes (offset in samples) wait here
+    // until the block knows whether it is playing and where the Act is.
+    std::atomic<bool> recordArmed { false };
+    struct RecPending { int offset; int pitch; float velocity; bool noteOn; };
+    std::array<RecPending, 64> recPending {};
+    int recPendingCount = 0;
+    static constexpr int kRecFifoSize = 512;
+    juce::AbstractFifo recFifo { kRecFifoSize };
+    std::array<RecordEvent, kRecFifoSize> recBuf {};
+    void recPush (const RecordEvent& e)
+    {
+        const auto scope = recFifo.write (1);
+        if (scope.blockSize1 > 0) recBuf[(size_t) scope.startIndex1] = e;
+        else if (scope.blockSize2 > 0) recBuf[(size_t) scope.startIndex2] = e;
+    }
+    // Pending notes as step input (transport stopped, or a block that ended
+    // before it knew the Act position).
+    void recFlushAsStepInput()
+    {
+        for (int i = 0; i < recPendingCount; ++i)
+        {
+            const auto& p = recPending[(size_t) i];
+            recPush ({ activeActIndex.load(), 0.0, p.pitch, p.velocity, p.noteOn, false });
+        }
+        recPendingCount = 0;
+    }
 
     // Song-level counter tracking — same rule as Block→Act counter
     std::array<bool, 64> songCellPrevFired { {} };
@@ -232,6 +290,16 @@ private:
     // to the new one (assuming the synth's default +/- 2 semitone bend).
     std::array<int, 17> lastMonoPitch { {} };   // index 1..16 used; 0 unused
 
+    // CC lanes: what each lane last sent (value, controller, channel) and for
+    // which Act, so a step only emits on a change and an Act switch or a
+    // transport restart re-sends. ccLastRaw stops a polymetric Act with
+    // several unity groups on one step from sending twice.
+    int ccLastRaw = -1;
+    int ccLastAct = -1;
+    std::array<int, gridtheory::kNumCcLanes> ccLastSent {}, ccLastNum {}, ccLastCh {};
+    void emitCcLanes (const gridtheory::Act& act, int actIndex, int stepIdx,
+                      int sampleOffset, juce::MidiBuffer& midi);
+
     int64_t currentSamplePosition = 0;
 
     // Number of samples in the block currently being rendered. fireStep and
@@ -258,8 +326,14 @@ private:
     // and a free on the audio thread for every drum hit.
     struct ResolvedNote { int pitch; float velScale; int channelOverride; };
     std::vector<ResolvedNote> resolveScratch;
+    // Host ppq of the Act boundary being executed (unswung): where the
+    // chord track is read for Acts that follow it.
+    double fireBoundaryPpq = 0.0;
 
     juce::Random random;
+    // Re-seeded per roll from ChanceHash.h for Acts with locked chance
+    // (setSeed is two stores: no allocation, safe on the audio thread).
+    juce::Random lockRandom { 0 };
     HeldChord heldChord;
     LFOEngine lfoEngine;
 

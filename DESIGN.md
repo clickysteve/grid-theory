@@ -15,7 +15,7 @@ Grid Theory is a step sequencer plugin — AU MIDI Effect (macOS) for the initia
 ## 2. Build target
 
 - **Format:** AU MIDI Effect (`aumi`) — macOS-native, loads in Logic Pro's MIDI FX slot.
-- **Platform:** macOS 10.13+.
+- **Platform:** macOS 12.0+.
 - **Signing:** ad-hoc / self-signed for v0.1 development (`codesign --force --deep -s -`). Developer ID signing and notarisation come at v0.1 ship time.
 - **Later versions:** VST3 Instrument + AU Instrument variants for cross-DAW compatibility. Windows via GitHub Actions. See Loop Saboteur's existing release pipeline for reference.
 - **Build system:** CMake 3.22+, JUCE 8, C++17.

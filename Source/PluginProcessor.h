@@ -7,6 +7,8 @@
 #include "GridTheoryTypes.h"
 #include "Sequencer.h"
 
+class ControllerHub;
+
 // Note: StateLockType / ScopedStateLock aliases live in GridTheoryTypes.h so
 // every UI header that doesn't pull in PluginProcessor still sees them. The
 // audio thread uses this lock every processBlock — SpinLock instead of
@@ -151,6 +153,25 @@ public:
 
     juce::AudioProcessorValueTreeState parameters;
 
+    // ---- Hardware controllers (Launchpad, LinnStrument) ----
+    //
+    // The hub drives the devices from the message thread and edits the
+    // Project through the same undo + lock path as the editor. It lives on
+    // the processor, not the editor, so the Launchpad keeps working with the
+    // plugin window closed.
+    ControllerHub& getControllers() { return *controllers; }
+
+    // Notes played on a controller surface (Launchpad KEYS view). Called on
+    // the device's MIDI thread (one producer); drained at the top of
+    // processBlock into the input buffer, so they record, feed the Arp, and
+    // are heard like notes from the host.
+    void injectLiveNote (int channel, int pitch, float velocity, bool noteOn);
+
+    // Bumped by the controller hub after it edits the Project; the editor
+    // polls it and refreshes (grid, mode rail, Act focus, Rec button).
+    int  getControllerEditVersion() const { return controllerEditVersion.load (std::memory_order_relaxed); }
+    void bumpControllerEdit()             { controllerEditVersion.fetch_add (1, std::memory_order_relaxed); }
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void initializeDefaultProject();
@@ -211,10 +232,22 @@ private:
     juce::MidiBuffer externalScratch;
     juce::MidiBuffer combinedScratch;
 
+    std::atomic<int> controllerEditVersion { 0 };
+
+    struct LiveNote { juce::uint8 channel = 1, pitch = 60, velocity = 0; bool on = false; };
+    std::array<LiveNote, 256> liveNoteBuf {};
+    juce::AbstractFifo        liveNoteFifo { 256 };
+    juce::SpinLock            liveNoteProducerLock;   // two producers: MIDI thread + on-screen pads
+    juce::MidiBuffer          liveScratch;
+
     // External MIDI output
     std::unique_ptr<juce::MidiOutput> externalMidiOut;
     juce::String                      selectedMidiOutIdentifier;    // empty = no external output
     juce::CriticalSection             midiOutLock;                   // short-held: protects swap of the unique_ptr
+
+    // Declared last so it is destroyed FIRST: it stops its devices (and the
+    // MIDI thread calling injectLiveNote) before anything above goes away.
+    std::unique_ptr<ControllerHub> controllers;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GridTheoryProcessor)
 };

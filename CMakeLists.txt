@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.22)
 #   0.3.1  README split into usage guide (README.md) + build instructions
 #          (BUILDING.md), local paths scrubbed
 # -----------------------------------------------------------------------------
-project(GridTheory VERSION 0.9.0 LANGUAGES C CXX)
+project(GridTheory VERSION 0.16.0 LANGUAGES C CXX)
 # NB: C is required alongside CXX because juce_graphics pulls in SheenBidi,
 # which is a C library. Without `C` here, CMake never generates a C compile
 # rule and the linker chokes on the missing juce_graphics_Sheenbidi.c.o.
@@ -23,8 +23,14 @@ project(GridTheory VERSION 0.9.0 LANGUAGES C CXX)
 # ---------- macOS universal binary (Intel + Apple Silicon) ----------
 if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "" FORCE)
+    # 12.0 is the oldest target current Xcode (27.x) will build for.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "" FORCE)
 endif()
+
+# Dev builds copy each plugin into ~/Library/Audio/Plug-Ins after building.
+# tools/package-macos.sh turns this off so a release build never overwrites
+# (or creates) dev copies that would shadow the installed plugins.
+option(GT_COPY_PLUGIN_AFTER_BUILD "Copy plugins to ~/Library/Audio/Plug-Ins after build" ON)
 
 # ---------- JUCE ----------
 # JUCE is expected as a sibling-level clone (or symlink) at ./JUCE.
@@ -72,7 +78,7 @@ if(APPLE)
         DESCRIPTION              "Probabilistic step sequencer of step sequencers - MIDI FX"
         BUNDLE_ID                "com.amfas.gridtheory"
         AU_MAIN_TYPE             "kAudioUnitType_MIDIProcessor"
-        COPY_PLUGIN_AFTER_BUILD  TRUE
+        COPY_PLUGIN_AFTER_BUILD  ${GT_COPY_PLUGIN_AFTER_BUILD}
     )
 endif()
 
@@ -104,7 +110,7 @@ juce_add_plugin(GridTheoryInst
     DESCRIPTION              "Grid Theory as an instrument - capture its MIDI as regions, or host it in DAWs without a MIDI FX slot"
     BUNDLE_ID                "com.amfas.gridtheory.capture"
     AU_MAIN_TYPE             "kAudioUnitType_MusicDevice"
-    COPY_PLUGIN_AFTER_BUILD  TRUE
+    COPY_PLUGIN_AFTER_BUILD  ${GT_COPY_PLUGIN_AFTER_BUILD}
 )
 
 # ---------- Shared source / config helper ----------
@@ -119,7 +125,12 @@ function(grid_theory_configure_target T)
             Source/Sequencer.cpp
             Source/LFOEngine.cpp
             Source/PatternHelpers.cpp
+            Source/Generators.cpp
+            Source/Breakery.cpp
             Source/MidiExport.cpp
+            Source/Controllers/ControllerHub.cpp
+            Source/Controllers/LaunchpadSurface.cpp
+            Source/Controllers/LinnStrumentGrid.cpp
             Source/UI/ActGridComponent.cpp
             Source/UI/BlockComponent.cpp
             Source/UI/ActsPanelComponent.cpp
@@ -244,6 +255,57 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU")
     target_compile_options(GridTheoryTests PRIVATE -Wno-sign-conversion)
 endif()
 
+# GEN panel generators (melody / beat / thin / fill). juce_core only.
+add_executable(GeneratorTests EXCLUDE_FROM_ALL
+    Tests/GeneratorTests.cpp
+    Source/Generators.cpp
+    Source/Breakery.cpp
+)
+target_compile_features(GeneratorTests PRIVATE cxx_std_17)
+target_compile_definitions(GeneratorTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_link_libraries(GeneratorTests PRIVATE juce::juce_core)
+target_include_directories(GeneratorTests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU")
+    target_compile_options(GeneratorTests PRIVATE -Wno-sign-conversion)
+endif()
+
+# Hardware controllers (Launchpad surface model + protocol, LinnStrument
+# note lights): the pure halves, juce_core only.
+add_executable(LaunchpadTests EXCLUDE_FROM_ALL
+    Tests/LaunchpadTests.cpp
+    Source/Controllers/LaunchpadSurface.cpp
+    Source/Generators.cpp
+)
+target_compile_features(LaunchpadTests PRIVATE cxx_std_17)
+target_compile_definitions(LaunchpadTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_link_libraries(LaunchpadTests PRIVATE juce::juce_core)
+target_include_directories(LaunchpadTests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU")
+    target_compile_options(LaunchpadTests PRIVATE -Wno-sign-conversion)
+endif()
+
+# LinnStrument grid surface (User Firmware Mode bytes, decoder, surface):
+# pure, juce_core only.
+add_executable(LinnStrumentTests EXCLUDE_FROM_ALL
+    Tests/LinnStrumentTests.cpp
+    Source/Controllers/LinnStrumentGrid.cpp
+    Source/Controllers/LaunchpadSurface.cpp
+    Source/Generators.cpp
+)
+target_compile_features(LinnStrumentTests PRIVATE cxx_std_17)
+target_compile_definitions(LinnStrumentTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_link_libraries(LinnStrumentTests PRIVATE juce::juce_core)
+target_include_directories(LinnStrumentTests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU")
+    target_compile_options(LinnStrumentTests PRIVATE -Wno-sign-conversion)
+endif()
+
 # LFO engine tests — needs juce_audio_basics (MidiBuffer), so it's a separate
 # binary from GridTheoryTests (juce_core only). Also EXCLUDE_FROM_ALL; build
 # and run on demand: cmake --build build --target LFOEngineTests
@@ -305,7 +367,8 @@ endif()
 # ad-hoc sign the deployed bundle here. When GRIDTHEORY_CODESIGN_IDENTITY
 # is set above, that block already signed the build-dir bundle; we still
 # ad-hoc-resign the deployed copy if no Developer ID was configured.
-if(APPLE)
+# Off with GT_COPY_PLUGIN_AFTER_BUILD (tools/package-macos.sh turns it off).
+if(APPLE AND GT_COPY_PLUGIN_AFTER_BUILD)
     set(AU_DEST "$ENV{HOME}/Library/Audio/Plug-Ins/Components")
 
     # Install + ad-hoc-sign helper so we don't repeat ourselves for both

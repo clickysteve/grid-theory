@@ -85,7 +85,19 @@ private:
         return actIndex >= 0 && actIndex < 16 && lfoIndex >= 0 && lfoIndex < 4;
     }
     static double cyclesPerQuarter (int rateDivision);
-    float evaluate (LFOShape shape, double phase01, float followerLevel) const;
+    float evaluate (const LFOConfig& cfg, double phase01, float followerLevel) const
+    {
+        return evaluateShape (cfg, phase01, followerLevel);
+    }
+
+public:
+    // One cycle of a slot's shape at phase 0..1, bipolar, before depth.
+    // Static and pure so the UI previews and the Drawn seeding share it.
+    static float evaluateShape (const LFOConfig& cfg, double phase01, float followerLevel = 0.0f);
+
+    // Fill a slot's drawn table by sampling another shape (used when a slot
+    // first switches to Drawn, so it starts from what it was playing).
+    static void seedDrawnFrom (LFOConfig& cfg, LFOShape from);
 };
 
 } // namespace gridtheory

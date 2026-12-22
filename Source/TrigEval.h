@@ -13,6 +13,7 @@
 #pragma once
 
 #include "GridTheoryTypes.h"
+#include "ChanceHash.h"
 #include <juce_core/juce_core.h>
 
 namespace gridtheory
@@ -73,6 +74,9 @@ inline bool evaluateTrig (const TrigCondition& tc,
         // is simply the first evaluation since then.
         case TrigConditionType::First:    return state.playCount <= 1;
         case TrigConditionType::NotFirst: return state.playCount > 1;
+
+        // Same counter as Ratio: the ticked passes of a 1..8 pass cycle.
+        case TrigConditionType::Recurrence: return recurrenceFires (tc, state.playCount);
     }
     return true;
 }

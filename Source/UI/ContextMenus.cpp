@@ -22,6 +22,107 @@ void addTrigConditionSubmenu (juce::PopupMenu& parent,
     parent.addSubMenu ("Trig condition", sub);
 }
 
+namespace
+{
+    // Recurrence editor: a row of length cells (1..8) over a row of pass
+    // toggles, living inside the popup menu. Not auto-triggered, so clicks
+    // edit in place and the menu stays open; each click applies at once.
+    class RecurrenceEditor : public juce::PopupMenu::CustomComponent
+    {
+    public:
+        RecurrenceEditor (const TrigCondition& start, std::function<void (TrigCondition)> applyFn)
+            : juce::PopupMenu::CustomComponent (false), apply (std::move (applyFn))
+        {
+            tc = start;
+            if (tc.type != TrigConditionType::Recurrence)
+            {
+                tc = {};
+                tc.type   = TrigConditionType::Recurrence;
+                tc.ratioM = 4;
+                tc.ratioN = 1 << 3;          // last of 4: a classic turnaround
+            }
+            tc.ratioM = juce::jlimit (1, kRecurrenceMaxLength, tc.ratioM);
+        }
+
+        void getIdealSize (int& w, int& h) override
+        {
+            w = kLabelW + kRecurrenceMaxLength * kCell + 2 * kPad;
+            h = 2 * kCell + 3 * kPad + 4;
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto text = findColour (juce::PopupMenu::textColourId);
+            const auto hi   = juce::Colour (0xFF9B7BE0);
+            g.setFont (juce::FontOptions (11.0f));
+            for (int row = 0; row < 2; ++row)
+            {
+                const int y = kPad + row * (kCell + kPad);
+                g.setColour (text.withAlpha (0.7f));
+                g.drawText (row == 0 ? "Length" : "Plays on",
+                            juce::Rectangle<int> (kPad, y, kLabelW - 4, kCell),
+                            juce::Justification::centredLeft);
+                for (int i = 0; i < kRecurrenceMaxLength; ++i)
+                {
+                    const auto r = cellRect (row, i).toFloat().reduced (1.5f);
+                    const bool inCycle = i < tc.ratioM;
+                    const bool on = row == 0 ? (i == tc.ratioM - 1)
+                                             : (inCycle && ((tc.ratioN >> i) & 1));
+                    g.setColour (on ? hi : text.withAlpha (inCycle || row == 0 ? 0.18f : 0.06f));
+                    g.fillRoundedRectangle (r, 3.0f);
+                    g.setColour (on ? juce::Colours::black : text.withAlpha (inCycle || row == 0 ? 0.9f : 0.3f));
+                    g.drawText (juce::String (i + 1), r.toNearestInt(), juce::Justification::centred);
+                }
+            }
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            for (int row = 0; row < 2; ++row)
+                for (int i = 0; i < kRecurrenceMaxLength; ++i)
+                    if (cellRect (row, i).contains (e.getPosition()))
+                    {
+                        if (row == 0)
+                        {
+                            tc.ratioM = i + 1;
+                            tc.ratioN &= (1 << tc.ratioM) - 1;   // drop passes past the end
+                        }
+                        else if (i < tc.ratioM)
+                        {
+                            tc.ratioN ^= (1 << i);
+                        }
+                        else
+                        {
+                            return;
+                        }
+                        repaint();
+                        if (apply) apply (tc);
+                        return;
+                    }
+        }
+
+    private:
+        static constexpr int kCell = 22, kPad = 6, kLabelW = 62;
+
+        juce::Rectangle<int> cellRect (int row, int i) const
+        {
+            return { kLabelW + kPad + i * kCell, kPad + row * (kCell + kPad), kCell, kCell };
+        }
+
+        TrigCondition tc;
+        std::function<void (TrigCondition)> apply;
+    };
+
+    TrigCondition makeRecurrence (int length, int mask)
+    {
+        TrigCondition tc;
+        tc.type = TrigConditionType::Recurrence;
+        tc.ratioM = length;
+        tc.ratioN = mask;
+        return tc;
+    }
+}
+
 void addTrigConditionItems (juce::PopupMenu& menu,
                             const TrigCondition& current,
                             std::function<void (TrigCondition)> apply)
@@ -61,6 +162,29 @@ void addTrigConditionItems (juce::PopupMenu& menu,
                            type == TrigConditionType::Ratio && current.ratioM == m);
     }
     menu.addSubMenu ("Ratio", ratios, true, nullptr, type == TrigConditionType::Ratio);
+
+    // Recurrence: tick any passes of a 1..8 pass cycle. Ratio only reaches
+    // "the first N of every M"; this reaches "only the last of 4", "2 and 4
+    // of 8" and every other shape.
+    juce::PopupMenu recur;
+    recur.addCustomItem (1, std::make_unique<RecurrenceEditor> (current, apply), nullptr,
+                         "Recurrence editor");
+    recur.addSeparator();
+    struct Preset { const char* name; int len, mask; };
+    for (auto pr : { Preset { "Last of 2",       2, 0b10 },
+                     Preset { "Last of 4",       4, 0b1000 },
+                     Preset { "Last of 8",       8, 0b10000000 },
+                     Preset { "2nd of 4",        4, 0b0010 },
+                     Preset { "3rd of 4",        4, 0b0100 },
+                     Preset { "2nd & 3rd of 4",  4, 0b0110 } })
+    {
+        const bool sel = type == TrigConditionType::Recurrence
+                      && current.ratioM == pr.len && current.ratioN == pr.mask;
+        recur.addItem (pr.name, true, sel,
+                       [apply, tc = makeRecurrence (pr.len, pr.mask)] { apply (tc); });
+    }
+    menu.addSubMenu ("Recurrence (pick passes)", recur, true, nullptr,
+                     type == TrigConditionType::Recurrence);
 
     juce::PopupMenu percents;
     for (int p : { 10, 25, 33, 50, 66, 75, 90 })
@@ -108,6 +232,18 @@ juce::String trigConditionLabel (const TrigCondition& tc, bool compact)
         case TrigConditionType::NotFirst: return compact ? "!1"  : "!1ST";
         case TrigConditionType::Fill:     return compact ? "F"   : "FILL";
         case TrigConditionType::NotFill:  return compact ? "!F"  : "!FILL";
+        case TrigConditionType::Recurrence:
+        {
+            // "4/4" = 4th of 4, "1,3/4" = 1st and 3rd of 4. A slash, not
+            // Ratio's colon, and a different pill colour.
+            if (compact) return "R";
+            const int len = juce::jlimit (1, kRecurrenceMaxLength, tc.ratioM);
+            juce::String passes;
+            for (int i = 0; i < len; ++i)
+                if ((tc.ratioN >> i) & 1)
+                    passes << (passes.isEmpty() ? "" : ",") << (i + 1);
+            return (passes.isEmpty() ? juce::String ("-") : passes) + "/" + juce::String (len);
+        }
     }
     return {};
 }

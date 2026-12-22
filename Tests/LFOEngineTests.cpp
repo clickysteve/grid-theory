@@ -210,6 +210,31 @@ int main()
         CHECK (decayed < peak - 0.5f, "follower decays over time");
     }
 
+
+    // Drawn shape: stepped holds each point, smooth glides to the next
+    // (wrapping), and seeding samples the old shape at the point centres.
+    {
+        LFOConfig cfg;
+        cfg.shape = LFOShape::Drawn;
+        CHECK (drawnLfoIsEmpty (cfg), "a fresh drawing is empty");
+        cfg.drawn[0] = 1.0f;
+        cfg.drawn[1] = -1.0f;
+        CHECK (! drawnLfoIsEmpty (cfg), "a point makes it non-empty");
+        CHECK (std::abs (LFOEngine::evaluateShape (cfg, 0.01) - 1.0f) < 1e-6f, "stepped: point 0");
+        CHECK (std::abs (LFOEngine::evaluateShape (cfg, 1.5 / 16.0) + 1.0f) < 1e-6f, "stepped: point 1 holds");
+        cfg.drawnSmooth = true;
+        CHECK (std::abs (LFOEngine::evaluateShape (cfg, 0.5 / 16.0)) < 1e-5f, "smooth: halfway between +1 and -1");
+        cfg.drawn[15] = 0.5f;
+        CHECK (std::abs (LFOEngine::evaluateShape (cfg, 15.5 / 16.0) - 0.75f) < 1e-5f, "smooth: wraps from the last point to the first");
+
+        LFOConfig sq;
+        sq.shape = LFOShape::Square;
+        LFOEngine::seedDrawnFrom (sq, LFOShape::Square);
+        bool anyHigh = false, anyLow = false;
+        for (auto v : sq.drawn) { anyHigh = anyHigh || v > 0.9f; anyLow = anyLow || v < -0.9f; }
+        CHECK (anyHigh && anyLow, "seeding from a square fills both halves");
+    }
+
     if (failures == 0) { std::cout << "all LFO engine tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

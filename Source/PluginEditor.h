@@ -11,7 +11,9 @@
 #include "UI/SettingsPanel.h"
 #include "UI/LfoPanel.h"
 #include "UI/GlyphButton.h"
-#include "UI/VariationBar.h"
+#include "UI/GeneratorPanel.h"
+#include "UI/InspectorPanel.h"
+#include "UI/VirtualLaunchpad.h"
 
 class GridTheoryEditor : public juce::AudioProcessorEditor,
                          private juce::Timer,
@@ -47,6 +49,12 @@ public:
     void setModPageVisible (bool shouldShow);
     // Snapshot tool: open Settings on a tab (3 = Display).
     void showSettingsForSnapshot (int tab) { toolsButton.onClick(); settingsPanel.showTab (tab); }
+    void showDocksForSnapshot (bool gen, bool inspector, bool pads)
+    {
+        if (gen) toggleGenPanel();
+        if (inspector) toggleInspector();
+        if (pads) togglePads();
+    }
     bool isModPageVisible() const      { return lfoPanel.isVisible(); }
 
     // UI scale (100%..150%) — persisted on the Project, applied as a
@@ -201,13 +209,14 @@ private:
     // over the Act grid, leaving the Block and Song strips visible below.
     LfoPanel         lfoPanel { processor };
 
-    // ---- GEN variations: keep / revert / browse -------------------------
-    // Mutate, Evolve, Humanize and Randomise record every version they make
-    // in this run, so the user can step back and forth, roll again, keep one
-    // or revert to the original. versions[0] is the pattern before the first
-    // variation. The run ends (bar hides) on Keep, Revert, an Act or mode
-    // change, or ANY other edit to the Act's steps, detected by comparing a
-    // signature of the live steps with the one we last put in place.
+    // ---- GEN variation run (no UI) ---------------------------------------
+    // The on-grid Keep / Revert / Again bar is gone (v0.14.0: Steve found it
+    // in the way; Cmd+Z walks back through generator takes instead). The run
+    // is kept for one job: a GEN knob turn re-renders the generator version
+    // showing IN PLACE (one coalesced undo step) instead of stacking a new
+    // take per tick. The run ends on an Act or mode change or ANY other edit
+    // to the Act's steps, detected by comparing a signature of the live steps
+    // with the one we last put in place.
     using StepsBank = std::array<gridtheory::GridStep, 64>;
     struct VariationRun
     {
@@ -217,24 +226,65 @@ private:
         juce::String                      label;
         std::function<void (gridtheory::Act&)> fn;   // what "Again" re-runs
         std::vector<StepsBank>            versions;
+        // GEN panel settings that made each version (nullopt = not made by
+        // the generator), so browsing back also puts the knobs back.
+        std::vector<std::optional<gridtheory::GenSettings>> gens;
         int                               index  = 0;
         juce::uint64                      signature = 0;
     };
     static constexpr int kMaxVariations = 12;      // versions kept, incl. original
     VariationRun          variation;
-    gridtheory::VariationBar variationBar;
     int                   variationCheckTick = 0;
 
     // Shared body of every GEN item: guards, undo snapshot, copy-out /
     // transform-unlocked / swap-in. Fills before/after when asked. Returns
     // false (and changes nothing) if a guard bailed.
     bool transformAct (int actIdx, const std::function<void (gridtheory::Act&)>& fn,
-                       StepsBank* before, StepsBank* after);
+                       StepsBank* before, StepsBank* after,
+                       const char* coalesceUndoTag = nullptr);
     void applyVariation (int actIdx, const juce::String& label,
-                         std::function<void (gridtheory::Act&)> fn);
-    void showVariationVersion (int index);
+                         std::function<void (gridtheory::Act&)> fn,
+                         const gridtheory::GenSettings* genBefore = nullptr,
+                         const gridtheory::GenSettings* genAfter  = nullptr);
+
+    // ---- GEN panel ------------------------------------------------------
+    // Docked under the grid, toggled by the rail's GEN button. Knob moves
+    // re-render the version showing in place (one coalesced undo step per
+    // gesture); DICE / NEXT add a version to the keep / revert run.
+    gridtheory::GeneratorPanel genPanel;
+    enum class GenAction { Tweak, Dice, Next };
+    void toggleGenPanel();
+    void refreshGenPanel();
+    void runGenerator (GenAction how);
+    void runBeatDensity (bool thin);
+    void storeGenSettings (int actIdx, const gridtheory::GenSettings& g);
+
+    // Live MIDI recording (Rec in the top bar). The audio thread queues the
+    // notes; drainRecording() writes them on the message thread.
+    juce::TextButton recButton { "Rec" };
+    bool recSnapshotTaken = false;     // one undo step per take
+    bool recLastPlaying   = false;
+    std::array<int, 128>    recOpenAct  {};   // live note-on waiting for its note-off
+    std::array<int, 128>    recOpenStep {};
+    std::array<double, 128> recOpenPos  {};
+    int  stepRecCursor = 0;
+    int  stepRecHeld   = 0;
+    void setRecordArmed (bool armed);
+    void drainRecording();
+
+    // Inspector: the focused note + step, docked right of the grid.
+    gridtheory::InspectorPanel inspector;
+    void toggleInspector();
+
+    // On-screen Launchpad (rail Pads button), docked where the Inspector
+    // goes; the two are mutually exclusive.
+    gridtheory::VirtualLaunchpad padsPanel { processor.getControllers() };
+    void togglePads();
+    void refreshInspector();
+    void applyInspectorEdit (gridtheory::InspectorPanel::Field f, double v);
+
+    int inspectorCheckTick = 0;
     void endVariation();
-    void refreshVariationBar();
     void checkVariationStillValid();
     static juce::uint64 stepsSignature (const StepsBank& steps);
 
@@ -278,6 +328,10 @@ private:
     // Clear button — wipes all step.notes for the current Act. Lives at the
     // far right of the chip row.
     juce::TextButton clearBtn { "Clear" };
+    juce::TextButton ccBtn { "CC" };
+    juce::TextButton followBtn { "Follow" };   // song-wide chord track
+    void showFollowMenu();
+    void refreshFollowButton();
 
     // Inline ARP bar — pattern / rate / octaves / latch, shown only when the
     // current Act is in Arp mode (replaces digging through the Arp... menu).
@@ -309,7 +363,9 @@ private:
     // the grid).
     juce::TextButton eraseBtn { "Erase" };
     juce::TextButton genBtn   { "Gen" };
+    juce::TextButton inspectBtn { "Inspect" };
     juce::TextButton lfoBtn   { "MOD" };
+    juce::TextButton padsBtn  { "Pads" };
 
     juce::AudioProcessorValueTreeState::ButtonAttachment panicAttach;
     juce::AudioProcessorValueTreeState::ButtonAttachment muteAttach;
@@ -345,6 +401,7 @@ private:
     // which previously only happened on undo/redo. Seeded from the processor in
     // the constructor because the counter does not start at any known value.
     int  lastSeenStateVersion = 0;
+    int  lastSeenControllerEdit = 0;
 
     // Audition lives in the Tools menu (toggleable) — stored on the editor so
     // the Tools menu can read/write it without coupling to the processor.

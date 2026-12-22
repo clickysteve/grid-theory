@@ -4,6 +4,7 @@
 #include "../PluginEditor.h"
 #include "../PluginProcessor.h"
 #include "Theme.h"
+#include "../Controllers/ControllerHub.h"
 
 namespace
 {
@@ -591,6 +592,262 @@ namespace
         PaletteRow paletteRow { editor };
     };
 
+    // -----------------------------------------------------------------------
+    // ControllersTab: Launchpad + LinnStrument. These settings are per
+    // machine (ControllerHub keeps them in a global settings file), not per
+    // song, so they are the same in every project.
+    // -----------------------------------------------------------------------
+    class ControllersTab : public juce::Component,
+                           private juce::Timer
+    {
+    public:
+        explicit ControllersTab (GridTheoryProcessor& p) : processor (p)
+        {
+            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &linnRow, &linnSizeRow, &linnChordRow })
+                addAndMakeVisible (r);
+            for (auto* l : { &lpStatus, &linnStatus })
+            {
+                addAndMakeVisible (l);
+                l->setFont (juce::FontOptions (13.0f));
+                l->setColour (juce::Label::textColourId, sectionLabel);
+                l->setJustificationType (juce::Justification::centredLeft);
+                l->setMinimumHorizontalScale (0.7f);
+            }
+
+            help.setMultiLine (true);
+            help.setReadOnly (true);
+            help.setCaretVisible (false);
+            help.setScrollbarsShown (true);
+            help.setFont (juce::FontOptions (12.5f));
+            help.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xFF141414));
+            help.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xFF2A2A2A));
+            help.setColour (juce::TextEditor::textColourId, juce::Colour (0xFFB8B8B8));
+            help.setText (
+                "LAUNCHPAD (Pro MK3, X, Mini MK3, Pro 2015, MK2, S, Mini, original)\n"
+                "STEP: 8 steps x 8 rows of the current Act. Tap = add (pad\n"
+                "velocity), tap a note = remove, hold a note + tap further\n"
+                "right on its row = length. Arrows page / scroll; Shift +\n"
+                "arrows jump an octave or to the first / last page.\n"
+                "KEYS: play the Act's scale (rows a fourth apart, root lit;\n"
+                "chord-track tones glow green). REC records it, Arp mode\n"
+                "arpeggiates it. Drum Acts get a 4x4 pad block.\n"
+                "ACTS: top 2 rows pick Acts (hold one + tap another = copy),\n"
+                "next 2 rows Blocks, then Mono/Poly/Drum/Arp, lengths\n"
+                "8/16/32/64, and SEQ / SONG.\n"
+                "\n"
+                "Right column, top to bottom: REC, UNDO (Shift: redo),\n"
+                "CLEAR (hold + pad: clear step; Shift: clear Act),\n"
+                "DUPLICATE (Shift: halve), LENGTH (hold + pad), FOLLOW,\n"
+                "FILL (hold), MUTE.\n"
+                "Top row on X / Mini MK3 / MK2 / S / Mini / original: the\n"
+                "4 arrows, then ACTS, STEP, KEYS, Shift (X: Session, Note,\n"
+                "Custom, Capture MIDI; MK2 / S: session, user 1, user 2,\n"
+                "mixer).\n"
+                "Pro MK3: Shift, Left/Right (top), Up/Down (left column),\n"
+                "Session = ACTS, Note = KEYS, Sequencer = STEP, Clear,\n"
+                "Duplicate, Fixed Length = LENGTH, Record and Record Arm =\n"
+                "REC, Mute; the Track Select row picks Acts A-H (Shift: I-P).\n"
+                "Pro 2015: arrows on top, Session = ACTS, Note = KEYS,\n"
+                "Device = STEP; Shift, Undo, Delete = CLEAR, Duplicate,\n"
+                "Record and Record Arm = REC, Mute.\n"
+                "Mini MK3, MK2, S, Mini and the original have no velocity\n"
+                "(nor do the on-screen pads): their notes go in at the\n"
+                "entry velocity. Hold Shift in STEP or KEYS and the pads\n"
+                "show 8 levels as a staircase; tap a column to pick one\n"
+                "(16 32 48 64 80 100 112 127), or set it here. NOTE > VEL\n"
+                "edits notes afterwards. S / Mini / original show red,\n"
+                "amber and green only.\n"
+                "X and Mini MK3 scroll the view's name (and the Act letter)\n"
+                "across the pads when it changes; any press stops it. They\n"
+                "also take the brightness set here while Grid Theory has\n"
+                "them, and get their own setting back when it lets go.\n"
+                "\n"
+                "Grid Theory drives the Launchpad's MIDI port directly. If\n"
+                "your DAW also listens to that port, stop it doing so (in\n"
+                "Logic: Settings > MIDI > Inputs) or pad presses reach the\n"
+                "track as notes too. The dashed box on the grid shows what\n"
+                "the pads are showing.\n"
+                "\n"
+                "LINNSTRUMENT\n"
+                "Scale lights: play it into Grid Theory as usual; its note\n"
+                "lights show the current Act's scale with the root (or the\n"
+                "chord track's chord, while playing) as the accent. This\n"
+                "replaces the LinnStrument's current note-lights setting.\n"
+                "\n"
+                "Grid surface: Grid Theory puts it in User Firmware Mode and\n"
+                "it becomes a 16 x 8 step grid (a 200 uses its left 16\n"
+                "columns, and all 25 in KEYS). Untick its port in your DAW\n"
+                "(Logic: Settings > MIDI > Inputs) or the grid presses reach\n"
+                "the track as notes. Turning this off, closing the plugin or\n"
+                "holding OS Update in Global Settings gives the LinnStrument\n"
+                "back.\n"
+                "STEP: one bar of 16ths x 8 scale rows (Drum: 8 lanes). Press\n"
+                "= add a note at the strike velocity, press a note = remove,\n"
+                "press and SLIDE right = draw its length.\n"
+                "NOTE: the steps as faders (rows 1-7 = 7 levels); the top row\n"
+                "picks VEL GATE CHANCE NUDGE RATCHET COND SLIDE MUTE. Hold a\n"
+                "column + press another = ramp.\n"
+                "KEYS: chromatic, rows a fourth apart, scale tones blue, the\n"
+                "root green, chord-track tones yellow. REC records it, Arp\n"
+                "arpeggiates it. Drum: one lane per row.\n"
+                "Left switches, bottom to top: Global Settings (unchanged),\n"
+                "Split = REC, Switch 2 = UNDO (hold + cell = redo), Switch 1\n"
+                "= CLEAR (hold + cell), Octave/Transpose = NAV (hold: top\n"
+                "row pages + FOLLOW, rows below scroll up an octave / a row,\n"
+                "centre recentres, then down a row / an octave, bottom row\n"
+                "sets the Act length), Volume = MENU (tap: stays open, hold:\n"
+                "only while held), Preset = KEYS, Per-Split Settings =\n"
+                "STEP / NOTE.\n"
+                "MENU, top row down: Acts A-P (hold one + press another =\n"
+                "copy); Blocks; Mono Poly Drum Arp | 8 16 32 64 | step rates;\n"
+                "undo redo | dup halve | SEQ SONG FILL MUTE | clear Act |\n"
+                "START beat bass chords melody; GEN dice next thin/oct-\n"
+                "thicken/oct+ mutate humanize rotate | chord follow off /\n"
+                "transpose / snap, chord track, octave -/+; NOTE parameters |\n"
+                "chord assist on, voicing, inversion; key C-B, scale -/+;\n"
+                "STEP NOTE KEYS | FOLLOW.\n"
+                "Size: firmware 2.3.4 does not report it, so set it here;\n"
+                "newer firmware that answers the model query wins.");
+            addAndMakeVisible (help);
+
+            lpRow.onClick = [this]
+            {
+                ControllerHub::setLaunchpadEnabled (! ControllerHub::isLaunchpadEnabled());
+                refresh();
+            };
+            lpDeviceRow.onClick = [this]
+            {
+                juce::PopupMenu menu;
+                const auto cur = ControllerHub::getLaunchpadChoice();
+                menu.addItem ("Auto (first Launchpad found)", true, cur.isEmpty(),
+                              [this] { ControllerHub::setLaunchpadChoice ({}); refresh(); });
+                menu.addSeparator();
+                for (const auto& d : ControllerHub::findLaunchpadOutputs())
+                    menu.addItem (d.name + "  (" + gridtheory::launchpad::modelName (gridtheory::launchpad::modelForPortName (d.name)) + ")",
+                                  true, d.identifier == cur,
+                                  [this, id = d.identifier] { ControllerHub::setLaunchpadChoice (id); refresh(); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&lpDeviceRow));
+            };
+            ownerRow.onClick = [this] { processor.getControllers().claim(); refresh(); };
+            velRow.onClick = [this]
+            {
+                juce::PopupMenu menu;
+                const int cur = ControllerHub::getEntryVelocity();
+                for (int v : gridtheory::launchpad::kEntryVelocities)
+                    menu.addItem (juce::String (v), true, v == cur,
+                                  [this, v] { ControllerHub::setEntryVelocity (v); refresh(); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&velRow));
+            };
+            scrollRow.onClick = [this]
+            {
+                ControllerHub::setScrollNames (! ControllerHub::isScrollNamesOn());
+                refresh();
+            };
+            brightRow.onClick = [this]
+            {
+                juce::PopupMenu menu;
+                const int cur = ControllerHub::getBrightnessLevel();
+                menu.addItem ("Device setting", true, cur == 0,
+                              [this] { ControllerHub::setBrightnessLevel (0); refresh(); });
+                for (int l = 1; l <= 8; ++l)
+                    menu.addItem (juce::String (l) + " / 8", true, cur == l,
+                                  [this, l] { ControllerHub::setBrightnessLevel (l); refresh(); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&brightRow));
+            };
+            linnRow.onClick = [this]
+            {
+                using LM = ControllerHub::LinnMode;
+                juce::PopupMenu menu;
+                const auto cur = ControllerHub::getLinnMode();
+                menu.addItem ("Off", true, cur == LM::Off, [this] { ControllerHub::setLinnMode (LM::Off); refresh(); });
+                menu.addItem ("Scale lights", true, cur == LM::ScaleLights,
+                              [this] { ControllerHub::setLinnMode (LM::ScaleLights); refresh(); });
+                menu.addItem ("Grid surface (step sequencer)", true, cur == LM::Grid,
+                              [this] { ControllerHub::setLinnMode (LM::Grid); refresh(); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&linnRow));
+            };
+            linnSizeRow.onClick = [this]
+            {
+                using S = gridtheory::linnstrument::Size;
+                ControllerHub::setLinnSize (ControllerHub::getLinnSize() == S::Linn128 ? S::Linn200 : S::Linn128);
+                refresh();
+            };
+            linnChordRow.onClick = [this]
+            {
+                ControllerHub::setLinnChordAccent (! ControllerHub::isLinnChordAccent());
+                refresh();
+            };
+            refresh();
+            startTimerHz (2);
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (12);
+            r.removeFromTop (6);
+            auto left = r.removeFromLeft (juce::jmax (300, r.getWidth() / 2));
+            r.removeFromLeft (12);
+            help.setBounds (r);
+
+            auto row = [&left] (juce::Component& c, int h) { c.setBounds (left.removeFromTop (h)); left.removeFromTop (3); };
+            row (lpRow, 28);
+            row (lpDeviceRow, 28);
+            row (ownerRow, 28);
+            row (velRow, 28);
+            row (scrollRow, 28);
+            row (brightRow, 28);
+            row (lpStatus, 32);
+            left.removeFromTop (10);
+            row (linnRow, 28);
+            row (linnSizeRow, 28);
+            row (linnChordRow, 28);
+            row (linnStatus, 32);
+        }
+
+    private:
+        void timerCallback() override { refresh(); }
+
+        void refresh()
+        {
+            auto& hub = processor.getControllers();
+            lpRow.setValue (ControllerHub::isLaunchpadEnabled() ? "On" : "Off");
+            juce::String dev = "Auto";
+            const auto choice = ControllerHub::getLaunchpadChoice();
+            if (choice.isNotEmpty())
+            {
+                dev = "(not connected)";
+                for (const auto& d : ControllerHub::findLaunchpadOutputs())
+                    if (d.identifier == choice) dev = d.name;
+            }
+            lpDeviceRow.setValue (dev);
+            ownerRow.setValue (hub.isOwner() ? "This one" : "Use here");
+            velRow.setValue (juce::String (ControllerHub::getEntryVelocity()));
+            scrollRow.setValue (ControllerHub::isScrollNamesOn() ? "On" : "Off");
+            const int bl = ControllerHub::getBrightnessLevel();
+            brightRow.setValue (bl == 0 ? juce::String ("Device") : juce::String (bl) + " / 8");
+            lpStatus.setText (hub.getLaunchpadStatus(), juce::dontSendNotification);
+            using LM = ControllerHub::LinnMode;
+            const auto lm = ControllerHub::getLinnMode();
+            linnRow.setValue (lm == LM::Off ? "Off" : lm == LM::ScaleLights ? "Scale lights" : "Grid surface");
+            linnSizeRow.setValue (ControllerHub::getLinnSize() == gridtheory::linnstrument::Size::Linn200 ? "200" : "128");
+            linnChordRow.setValue (ControllerHub::isLinnChordAccent() ? "On" : "Off");
+            linnStatus.setText (hub.getLinnStatus(), juce::dontSendNotification);
+        }
+
+        GridTheoryProcessor& processor;
+        ClickRow lpRow        { "Launchpad",                     "On" };
+        ClickRow lpDeviceRow  { "Launchpad device",              "Auto" };
+        ClickRow ownerRow     { "Hardware follows this window",  "This one" };
+        ClickRow velRow       { "Entry velocity (no-velocity pads)", "100" };
+        ClickRow scrollRow    { "Scroll view names (X, Mini MK3)", "On" };
+        ClickRow brightRow    { "Brightness (X, Mini MK3)",      "Device" };
+        ClickRow linnRow      { "LinnStrument",                  "Off" };
+        ClickRow linnSizeRow  { "LinnStrument size",             "128" };
+        ClickRow linnChordRow { "Accent the chord track's chord", "On" };
+        juce::Label lpStatus, linnStatus;
+        juce::TextEditor help;
+    };
+
 }
 
 // ===========================================================================
@@ -617,6 +874,7 @@ SettingsPanel::SettingsPanel (GridTheoryProcessor& p, GridTheoryEditor& e)
     // (left rail > MOD, Source/UI/LfoPanel.cpp). It isn't a setting, it's part
     // of writing the pattern, and it was too buried in here.
     tabs.addTab ("Display", tabColour, new DisplayTab (editor),       true);
+    tabs.addTab ("Controllers", tabColour, new ControllersTab (processor), true);
 
     addAndMakeVisible (closeBtn);
     closeBtn.onClick = [this] { if (onClose) onClose(); };

@@ -49,8 +49,9 @@ void addTrigConditionItems (juce::PopupMenu& menu,
                             std::function<void (TrigCondition)> apply);
 
 // Short label for a trig condition as drawn on the grid ("1:4", "50%",
-// "PRE", "!PRE", "ONCE", "1ST", "!1ST", "FILL", "!FILL"). `compact` gives a
-// narrower form for thin columns ("50", "P", "!P", "x1", "1st", "!1", "F").
+// "PRE", "!PRE", "ONCE", "1ST", "!1ST", "FILL", "!FILL", Recurrence "1,3/4").
+// `compact` gives a narrower form for thin columns ("50", "P", "!P", "x1",
+// "1st", "!1", "F", "R").
 // Empty for TrigConditionType::None.
 juce::String trigConditionLabel (const TrigCondition& tc, bool compact);
 

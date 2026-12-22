@@ -6,6 +6,8 @@
 #include "../ChordUtil.h"
 #include "../SeqHelpers.h"
 #include "Theme.h"
+#include "../Palette.h"
+#include "../ChanceHash.h"
 
 using namespace gridtheory;
 
@@ -18,6 +20,7 @@ namespace
     constexpr int    kMaxCols         = 64;   // hard upper limit per-Act length
     constexpr int    kPageTabsH       = 18;   // page-tab strip height when paged
     constexpr int    kCondStripH      = 14;   // trig-condition strip under the grid
+    constexpr int    kCcStripH        = 60;   // CC lane strip (when shown)
 
     namespace ui = gridtheory::ui;
     const ui::ThemeColour bgColour       { &ui::Theme::windowBg };
@@ -60,6 +63,8 @@ namespace
     const ui::ThemeColour rowLabelStrong { &ui::Theme::rowLabelStrong };
     const ui::ThemeColour accentColour   { &ui::Theme::accent };
     const ui::ThemeColour ratchetColour  { &ui::Theme::ratchet };
+    const ui::ThemeColour kChanceLockColour { &ui::Theme::chanceLock };
+    const ui::ThemeColour trigColour     { &ui::Theme::trigMark };
 }
 
 ActGridComponent::ActGridComponent (gridtheory::Project& p, StateLockType& l)
@@ -175,6 +180,8 @@ void ActGridComponent::setCurrentActIndex (int idx)
         dragNoteIdx        = -1;
         laneDragIdx        = -1;
         laneHandleHover    = -1;
+        focusStep = focusNoteIdx = focusPitch = -1;
+        if (onFocusChanged) onFocusChanged();
     }
     // Re-clamp the page index when switching Acts — different Acts can have
     // different lengths (1..64), so what was "page 1" on a 64-step Act is
@@ -201,7 +208,7 @@ void ActGridComponent::setPlayheadStep (int step)
     // page, which would have made this read "no gesture" and let the page
     // flip out from under a live drag.
     const bool gestureInFlight = eraseGestureActive || selDragging || dragNoteIdx >= 0
-                              || laneDragIdx >= 0;
+                              || laneDragIdx >= 0 || ccDrawing;
 
     // Auto-flip to the page that contains the live playhead, so a 64-step
     // Act visibly switches to page 2 when the cursor crosses step 32.
@@ -310,8 +317,10 @@ juce::Rectangle<int> ActGridComponent::gridArea() const
     // separately, so we just remove it from the playable grid area.
     if (pageCount() > 1 && r.getHeight() > kPageTabsH)
         r.removeFromBottom (kPageTabsH);
-    // Trig-condition strip. Removed here so every geometry helper (cells,
-    // rows, playhead region) agrees the grid stops above it.
+    // CC lane strip, then the trig-condition strip above it. Both are
+    // removed here so every geometry helper (cells, rows, playhead region)
+    // agrees the grid stops above them.
+    r.removeFromBottom (ccStripHeight());
     if (r.getHeight() > kCondStripH * 4)
         r.removeFromBottom (kCondStripH);
     return r;
@@ -324,12 +333,33 @@ juce::Rectangle<int> ActGridComponent::pageTabsArea() const
     return r.removeFromBottom (kPageTabsH);
 }
 
+int ActGridComponent::ccStripHeight() const
+{
+    if (! ccStripVisible) return 0;
+    // Same carve order as gridArea(): banner off the top, page tabs off the
+    // bottom, then the strip only if the grid keeps a sensible height.
+    auto r = getLocalBounds();
+    const auto mode = project.acts[(size_t) currentActIndex].mode;
+    if ((mode == Mode::Arp || mode == Mode::Chord) && r.getHeight() > 22) r.removeFromTop (22);
+    if (pageCount() > 1 && r.getHeight() > kPageTabsH) r.removeFromBottom (kPageTabsH);
+    return r.getHeight() > kCcStripH * 3 ? kCcStripH : 0;
+}
+
+juce::Rectangle<int> ActGridComponent::ccStripArea() const
+{
+    auto r = getLocalBounds();
+    if (pageCount() > 1 && r.getHeight() > kPageTabsH)
+        r.removeFromBottom (kPageTabsH);
+    return r.removeFromBottom (ccStripHeight());
+}
+
 juce::Rectangle<int> ActGridComponent::conditionStripArea() const
 {
     const auto g = gridArea();
     auto r = getLocalBounds();
     if (pageCount() > 1 && r.getHeight() > kPageTabsH)
         r.removeFromBottom (kPageTabsH);
+    r.removeFromBottom (ccStripHeight());
     // Whatever gridArea() gave up at the bottom is the strip (empty when the
     // component is too short to afford one).
     if (r.getBottom() - g.getBottom() < kCondStripH) return {};
@@ -1070,6 +1100,26 @@ void ActGridComponent::paint (juce::Graphics& g)
         }
     }
 
+    // Step-record cursor: a red column where the next recorded note lands.
+    if (recCursor >= pageStep0() && recCursor < pageStep0() + colCount())
+    {
+        const auto top = cellBounds (recCursor - pageStep0(), rc - 1);
+        const auto bot = cellBounds (recCursor - pageStep0(), 0);
+        const auto colR = top.getUnion (bot);
+        if (ui::theme().oneBit)
+        {
+            g.setColour (ui::theme().selection);   // no tint: a solid 2px frame
+            g.drawRect (colR.expanded (1), 2);
+        }
+        else
+        {
+            g.setColour (juce::Colour (0xFFFF3B30).withAlpha (0.14f));
+            g.fillRect (colR);
+            g.setColour (juce::Colour (0xFFFF3B30).withAlpha (0.8f));
+            g.drawRect (colR, 1);
+        }
+    }
+
     // Notes — `step` is the LOCAL column index on the current page. The
     // backing data lives at act.steps[step + pageStep0()].
     //
@@ -1177,22 +1227,36 @@ void ActGridComponent::paint (juce::Graphics& g)
 
             if (T.noteStyle == ui::NoteStyle::Gloss)
             {
-                g.setColour (base.withAlpha (vel));
-                g.fillRoundedRectangle (rect.toFloat(), nr);
-                // Subtle top-edge highlight gives cells a touch of depth.
-                auto hl = rect.toFloat();
-                hl = hl.removeFromTop (juce::jmin (2.0f, hl.getHeight() * 0.25f));
-                g.setColour (juce::Colours::white.withAlpha (0.10f));
-                g.fillRoundedRectangle (hl, nr);
+                auto col = base.withAlpha (vel);
 
-                if (tailW > 0)
+                // Gate: the part of the FINAL step the note does not sound for is
+                // drawn as a soft tail in the note's own colour, so the note keeps
+                // one clean shape. (It used to be a near-black block painted over
+                // the note, which read as random dark bits on most cells: the
+                // default gate is 0.5, so almost every note had one.)
+                auto body = rect;
+                if (n.gate < 0.95f)
                 {
-                    auto tail = juce::Rectangle<int> (endRect.getRight() - tailW,
-                                                      endRect.getY(),
-                                                      tailW,
-                                                      endRect.getHeight());
-                    g.setColour (T.noteTail);
-                    g.fillRect (tail);
+                    const float tailCut = 1.0f - juce::jlimit (0.05f, 1.0f, n.gate);   // 0..0.95
+                    const int tailW = juce::jmin ((int) ((float) endRect.getWidth() * tailCut),
+                                                  rect.getWidth() - 4);
+                    if (tailW > 0)
+                    {
+                        g.setColour (col.withMultipliedAlpha (0.38f));
+                        g.fillRoundedRectangle (rect.toFloat(), nr);
+                        body = rect.withTrimmedRight (tailW);
+                    }
+                }
+
+                g.setColour (col);
+                g.fillRoundedRectangle (body.toFloat(), nr);
+
+                // Subtle top-edge highlight gives cells a touch of depth.
+                {
+                    auto hl = rect.toFloat();
+                    hl = hl.removeFromTop (juce::jmin (2.0f, hl.getHeight() * 0.25f));
+                    g.setColour (juce::Colours::white.withAlpha (0.10f));
+                    g.fillRoundedRectangle (hl, nr);
                 }
             }
             else if (T.noteStyle == ui::NoteStyle::Block)
@@ -1252,6 +1316,14 @@ void ActGridComponent::paint (juce::Graphics& g)
                 arrow.addTriangle (ax, ay - 3, ax, ay + 3, ax + 5, ay);
                 g.setColour (ui::theme().noteInk.withAlpha (0.9f));
                 g.fillPath (arrow);
+            }
+
+            // Inspector focus: a white outline round the note being inspected.
+            if (showFocus && step + p0 == focusStep
+                && (int) (&n - s.notes.data()) == getFocus().noteIdx)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.drawRoundedRectangle (rect.toFloat().reduced (0.5f), 2.0f, 1.5f);
             }
 
             // Per-note chance (< 100%): the percentage in the note's top-left
@@ -1411,6 +1483,69 @@ void ActGridComponent::paint (juce::Graphics& g)
         }
     }
 
+    // CC lane strip: one bar per step for the lane being shown.
+    if (const auto cs = ccStripArea(); ! cs.isEmpty() && clip.intersects (cs))
+    {
+        static const juce::Font ccCapFont (juce::FontOptions (10.0f, juce::Font::bold));
+        static const juce::Font ccSubFont (juce::FontOptions (9.0f));
+        static const juce::Colour laneCols[kNumCcLanes] = {
+            juce::Colour (0xFF4FC3F7), juce::Colour (0xFFE57CD8),
+            juce::Colour (0xFF9CCC65), juce::Colour (0xFFFFB74D) };
+        const auto& lane = act.ccLanes[(size_t) juce::jlimit (0, kNumCcLanes - 1, ccLaneShown)];
+        const bool oneBitCc = ui::theme().oneBit;
+        const auto lc = oneBitCc ? ui::theme().text : laneCols[juce::jlimit (0, kNumCcLanes - 1, ccLaneShown)];
+
+        g.setColour (oneBitCc ? ui::theme().gridBg : juce::Colour (0xFF121212));
+        g.fillRect (cs);
+        g.setColour (gridLine);
+        g.drawLine ((float) cs.getX(), (float) cs.getY() + 0.5f,
+                    (float) cs.getRight(), (float) cs.getY() + 0.5f, 1.0f);
+
+        auto lab = cs.withWidth (labelColumnWidth() - 4).reduced (0, 6);
+        g.setFont (ccCapFont);
+        g.setColour (lc);
+        g.drawText (lane.cc >= 0 ? "CC " + juce::String (lane.cc) : juce::String ("CC -"),
+                    lab.removeFromTop (14), juce::Justification::centredRight);
+        g.setFont (ccSubFont);
+        g.setColour (rowLabelColour);
+        g.drawText ("lane " + juce::String (ccLaneShown + 1), lab.removeFromTop (12),
+                    juce::Justification::centredRight);
+
+        const auto body = cs.withTrimmedLeft (labelColumnWidth()).reduced (0, 4);
+        const int al = actLength (act);
+        for (int c = 0; c < nSteps; ++c)
+        {
+            const int abs = c + p0;
+            const auto cell = cellBounds (c, 0);
+            const auto col = juce::Rectangle<int> (cell.getX(), body.getY(), cell.getWidth(), body.getHeight());
+            if (abs >= al)
+            {
+                if (oneBitCc) drawOneBitHatch (g, col, ui::theme().shade);
+                else { g.setColour (juce::Colours::black.withAlpha (0.35f)); g.fillRect (col); }
+                continue;
+            }
+            const int v = lane.values[(size_t) abs];
+            if (v < 0)
+            {
+                g.setColour (gridLine);
+                g.fillRect (col.getCentreX() - 1, col.getBottom() - 2, 2, 2);
+                continue;
+            }
+            const int h = juce::jmax (2, (int) std::lround ((double) (body.getHeight() - 2) * v / 127.0));
+            auto bar = col.reduced (juce::jmin (3, col.getWidth() / 5), 0).withTop (col.getBottom() - h);
+            if (oneBitCc)
+            {
+                g.setColour (lc);   // solid bar, no shading
+                g.fillRect (bar);
+                continue;
+            }
+            g.setColour (lc.withAlpha (0.75f));
+            g.fillRect (bar);
+            g.setColour (lc.brighter (0.3f));
+            g.fillRect (bar.withHeight (2));
+        }
+    }
+
     // Trig-condition strip. Each column with a condition gets a small pill
     // ("1:4", "50%", "PRE", "!PRE", "ONCE"), coloured by kind, so the
     // pattern's hidden variation is readable at a glance. Click to edit.
@@ -1425,10 +1560,22 @@ void ActGridComponent::paint (juce::Graphics& g)
         g.drawLine ((float) strip.getX(), (float) strip.getY() + 0.5f,
                     (float) strip.getRight(), (float) strip.getY() + 0.5f, 1.0f);
 
-        g.setColour (rowLabelColour);
+        // The label doubles as the Act's chance-lock button (click it):
+        // "COND" while rolls are free, "LOCK n" in the lock colour when the
+        // Act's chance repeats every n passes.
         g.setFont (stripCapFont);
-        g.drawText ("COND", strip.withWidth (labelColumnWidth() - 4),
-                    juce::Justification::centredRight);
+        if (act.chanceLoop > 0)
+        {
+            g.setColour (kChanceLockColour);
+            g.drawText ("LOCK " + juce::String (act.chanceLoop), strip.withWidth (labelColumnWidth() - 4),
+                        juce::Justification::centredRight);
+        }
+        else
+        {
+            g.setColour (rowLabelColour);
+            g.drawText ("COND", strip.withWidth (labelColumnWidth() - 4),
+                        juce::Justification::centredRight);
+        }
 
         const bool compact = cw < 26;
         g.setFont (stripFont);
@@ -1449,6 +1596,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 case TrigConditionType::NotFirst: pill = T.condFirst;  break;
                 case TrigConditionType::Fill:     pill = T.condFill;   break;
                 case TrigConditionType::NotFill:  pill = T.condNotFill; break;
+                case TrigConditionType::Recurrence: pill = T.condRecurrence; break;
                 case TrigConditionType::None:    break;
             }
 
@@ -1456,50 +1604,46 @@ void ActGridComponent::paint (juce::Graphics& g)
                                            cw, strip.getHeight()).reduced (1, 2).toFloat();
             // A condition on an empty column does nothing: show it, but faint.
             const bool live = ! st.notes.empty() && ! st.muted;
+            g.setColour (pill.withAlpha (live ? 0.9f : 0.3f));
             if (T.condOutlined)
             {
                 // Outline + coloured label: the strip reads as annotation,
                 // not as a second row of notes.
-                g.setColour (pill.withAlpha (live ? 0.9f : 0.3f));
                 g.drawRoundedRectangle (r.reduced (0.5f), T.cellRadius, 1.0f);
-                g.drawText (trigConditionLabel (st.trig, compact), r.toNearestInt(),
-                            juce::Justification::centred, false);
             }
             else
             {
-                g.setColour (pill.withAlpha (live ? 0.9f : 0.3f));
                 g.fillRoundedRectangle (r, T.cellRadius);
                 g.setColour (T.condText);
-                g.drawText (trigConditionLabel (st.trig, compact), r.toNearestInt(),
-                            juce::Justification::centred, false);
             }
+
+            // Recurrence draws its cycle as dots (filled = plays) when they
+            // fit, which reads faster than any text in a 20-odd px pill.
+            if (st.trig.type == TrigConditionType::Recurrence)
+            {
+                const int len = juce::jlimit (1, kRecurrenceMaxLength, st.trig.ratioM);
+                const float pitch = juce::jmin (5.0f, (r.getWidth() - 2.0f) / (float) len);
+                if (pitch >= 2.5f)
+                {
+                    const float d  = juce::jmax (1.5f, pitch - 1.0f);
+                    const float x0 = r.getCentreX() - pitch * (float) len * 0.5f + (pitch - d) * 0.5f;
+                    const float y0 = r.getCentreY() - d * 0.5f;
+                    for (int i = 0; i < len; ++i)
+                    {
+                        const juce::Rectangle<float> dot (x0 + (float) i * pitch, y0, d, d);
+                        if ((st.trig.ratioN >> i) & 1) g.fillEllipse (dot);
+                        else                           g.drawEllipse (dot.reduced (0.3f), 0.8f);
+                    }
+                    continue;
+                }
+            }
+            g.drawText (trigConditionLabel (st.trig, compact), r.toNearestInt(),
+                        juce::Justification::centred, false);
         }
     }
 
-    // First-run hint: if the user has never clicked anywhere in the plugin,
-    // render a semi-transparent banner explaining the basics. Disappears on
-    // first mouseDown (see mouseDown() — sets project.hasInteracted = true).
-    if (! project.hasInteracted)
-    {
-        auto hintArea = juce::Rectangle<int> (labelColumnWidth() + 20,
-                                              gridTop + (rc * rh / 2) - 36,
-                                              bounds.getWidth() - labelColumnWidth() - 40,
-                                              72);
-        g.setColour (ui::theme().windowBg.withAlpha (0.85f));
-        g.fillRoundedRectangle (hintArea.toFloat(), ui::theme().panelRadius);
-        g.setColour (accentColour);
-        g.drawRoundedRectangle (hintArea.toFloat().reduced (0.5f), ui::theme().panelRadius, 1.5f);
-        g.setColour (ui::theme().textStrong);
-        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-        g.drawText ("Click the grid to place notes.",
-                    hintArea.withTrimmedBottom (36),
-                    juce::Justification::centred);
-        g.setColour (ui::theme().textMuted);
-        g.setFont (juce::FontOptions (11.0f));
-        g.drawText ("Right-click for per-step options. Drag the right edge to extend a note.",
-                    hintArea.withTrimmedTop (32),
-                    juce::Justification::centred);
-    }
+    // (The old first-run hint banner lived here. The editor's StartCard now
+    // covers empty Acts, with the same "click the grid" advice.)
 
     // Page-tab strip — shown only when the Act spans more than one page
     // (length > 32). Each tab covers an equal share of the strip width and
@@ -1537,6 +1681,50 @@ void ActGridComponent::paint (juce::Graphics& g)
     // (incl. the playhead).
     paintSelectionOverlay (g);
     paintChordAssistGhost (g);
+    paintControllerWindow (g);
+}
+
+void ActGridComponent::paintControllerWindow (juce::Graphics& g)
+{
+    const auto& w = controllerWindow;
+    if (! w.valid || w.act != currentActIndex) return;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    if ((act.mode == Mode::Drum) != w.drum) return;   // mode just changed: wait for the next update
+
+    // Steps -> this page's columns.
+    const int c0 = juce::jmax (0, w.stepBegin - pageStep0());
+    const int c1 = juce::jmin (colCount() - 1, w.stepBegin + w.stepCount - 1 - pageStep0());
+    if (c1 < c0) return;
+
+    // Window rows -> grid rows. Pitched grid row r shows absolute scale row
+    // r + rowScrollOffset + baseOctave * (notes per octave).
+    int r0 = w.rowLo, r1 = w.rowLo + w.rowCount - 1;
+    if (w.columnsOnly) { r0 = 0; r1 = rowCount() - 1; }
+    else if (! w.drum)
+    {
+        const int shift = rowScrollOffset + baseOctave * scaleDefinition (act.scale).count;
+        r0 -= shift;
+        r1 -= shift;
+    }
+    const bool clippedLow = r0 < 0, clippedHigh = r1 > rowCount() - 1;
+    r0 = juce::jmax (0, r0);
+    r1 = juce::jmin (rowCount() - 1, r1);
+    if (r1 < r0) return;
+
+    const auto box = cellBounds (c0, r1).getUnion (cellBounds (c1, r0)).expanded (2).toFloat();
+    g.setColour (juce::Colours::white.withAlpha (0.55f));
+    const float dash[] = { 5.0f, 3.0f };
+    juce::Path outline;
+    outline.addRoundedRectangle (box, 3.0f);
+    juce::PathStrokeType stroke (1.5f);
+    if (clippedLow || clippedHigh)
+    {
+        juce::Path dashed;
+        stroke.createDashedStroke (dashed, outline, dash, 2);   // part of the window is scrolled off-screen
+        g.fillPath (dashed);
+    }
+    else
+        g.strokePath (outline, stroke);
 }
 
 void ActGridComponent::paintChordAssistGhost (juce::Graphics& g)
@@ -1699,6 +1887,26 @@ void ActGridComponent::shiftRows (int delta)
     repaint();
 }
 
+void ActGridComponent::scrollToShowNotes()
+{
+    using namespace gridtheory;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    if (! (act.mode == Mode::Mono || act.mode == Mode::Poly || act.mode == Mode::Arp)) return;
+    int lo = 100000, hi = -100000;
+    for (int s = 0; s < juce::jlimit (1, 64, act.length); ++s)
+        for (const auto& n : act.steps[(size_t) s].notes)
+        {
+            const int r = rowForPitch (act.scale, act.key, n.pitch, baseOctave);
+            lo = juce::jmin (lo, r);
+            hi = juce::jmax (hi, r);
+        }
+    if (lo > hi) return;
+    const int visible = rowCount();
+    if (lo >= rowScrollOffset && hi < rowScrollOffset + visible) return;   // already in view
+    const int target = (hi - lo + 1 <= visible) ? lo - (visible - (hi - lo + 1)) / 2 : lo;
+    shiftRows (target - rowScrollOffset);
+}
+
 void ActGridComponent::shiftOctave (int delta)
 {
     // Back-compat: an "octave" shift is just N row-shifts where N is the
@@ -1771,27 +1979,9 @@ void ActGridComponent::mouseWheelMove (const juce::MouseEvent& e,
 
 std::vector<int> ActGridComponent::chordAssistRowOffsets() const
 {
-    // Diatonic stacking in ROW space: rows are already scale degrees, so a
-    // triad is just +0/+2/+4 rows and the scale hands us the correct
-    // major/minor/diminished quality for free.
-    std::vector<int> offs;
-    switch (juce::jlimit (0, 4, project.chordAssistVoicing))
-    {
-        default:
-        case 0: offs = { 0, 2, 4 };          break;   // triad
-        case 1: offs = { 0, 2, 4, 6 };       break;   // seventh
-        case 2: offs = { 0, 2, 4, 6, 8 };    break;   // ninth
-        case 3: offs = { 0, 1, 4 };          break;   // sus2
-        case 4: offs = { 0, 3, 4 };          break;   // sus4
-    }
-    // Inversions rotate the lowest tone(s) up an octave (in scale rows).
-    const int degsPerOct = scaleDegreesPerOctave (project.acts[(size_t) currentActIndex].scale);
-    for (int inv = juce::jlimit (0, 2, project.chordAssistInversion); inv > 0; --inv)
-    {
-        offs.push_back (offs.front() + degsPerOct);
-        offs.erase (offs.begin());
-    }
-    return offs;
+    // Shared with the Launchpad (ScaleUtil.h) so both stamp the same chord.
+    return gridtheory::chordAssistRowOffsets (project.chordAssistVoicing, project.chordAssistInversion,
+                                              project.acts[(size_t) currentActIndex].scale);
 }
 
 void ActGridComponent::mouseDown (const juce::MouseEvent& e)
@@ -1813,12 +2003,29 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
         }
     }
 
+    // CC strip: the label opens the lane menu, the body paints values.
+    if (const auto cs = ccStripArea(); ! cs.isEmpty() && cs.contains (e.getPosition()))
+    {
+        if (e.x < labelColumnWidth()) { showCcLaneMenu (e.getScreenPosition()); return; }
+        if (onBeginEdit) onBeginEdit();   // one undo step per stroke, taken outside the lock
+        ccDrawing = true;
+        ccErasing = e.mods.isRightButtonDown() || e.mods.isAltDown();
+        ccLastCol = ccLastVal = -1;
+        ccPaintAt (e.getPosition());
+        return;
+    }
+
     // Condition strip under the grid: click a column to set its trig
     // condition. Either button, so it reads as a button row, not a lane.
     {
         const auto strip = conditionStripArea();
         if (strip.contains (e.getPosition()))
         {
+            if (e.x < labelColumnWidth())
+            {
+                showChanceMenu (e.getScreenPosition());
+                return;
+            }
             const int col = colAtX (e.x);
             if (col >= 0)
                 showConditionMenu (col + pageStep0(), e.getScreenPosition());
@@ -1872,6 +2079,16 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    // Shift+click: inspect the note under the cursor (or the bare step)
+    // without changing anything.
+    if (e.mods.isShiftDown() && ! e.mods.isRightButtonDown())
+    {
+        const auto c = findCoveringNote (col, row);
+        if (c.isValid()) setFocus (c.originStep + pageStep0(), c.noteIdx);
+        else             setFocus (col + pageStep0(), -1);
+        return;
+    }
+
     // Right-click: context menu — anchored at the click point so it pops under the cursor.
     // If the click is on an existing note, we open a NOTE-level menu (probability,
     // slide, length, clear). Otherwise we fall back to the STEP-level menu.
@@ -1890,6 +2107,8 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
         juce::Rectangle<int> anchor (screenPos.x, screenPos.y, 1, 1);
 
         auto covering = findCoveringNote (col, row);
+        if (covering.isValid()) setFocus (covering.originStep + pageStep0(), covering.noteIdx);
+        else                    setFocus (col + pageStep0(), -1);
         if (covering.isValid())
         {
             // Convert to GLOBAL act-step here so the lambdas below (which
@@ -2096,6 +2315,7 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
             dragMode              = DragMode::Resize;
             dragStartLengthSteps  = span;
             dragStartPos          = e.getPosition();
+            setFocus (covering.originStep + pageStep0(), covering.noteIdx);
             return;
         }
     }
@@ -2115,6 +2335,7 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
     // below the block holds a reference obtained under it; removedCovering is
     // a plain bool copied out before the scope closes.
     bool removedCovering = false;
+    bool placedFocus     = false;
 
     {
         ScopedStateLock sl (stateLock);
@@ -2221,15 +2442,22 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
                     dragStartGate        = placed.gate;
                     dragStartLengthSteps = 1;
                     dragStartPos         = e.getPosition();
+                    focusStep    = col + pageStep0();
+                    focusNoteIdx = dragNoteIdx;
+                    focusPitch   = placed.pitch;
+                    placedFocus  = true;
                 }
             }
         }
     }
 
+    if (placedFocus && onFocusChanged) onFocusChanged();
+
     if (removedCovering)
     {
         repaint();
         notifyGridChanged();
+        if (onFocusChanged) onFocusChanged();
         return;
     }
 
@@ -2256,6 +2484,8 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
 
 void ActGridComponent::mouseDrag (const juce::MouseEvent& e)
 {
+    if (ccDrawing) { ccPaintAt (e.getPosition()); return; }
+
     // Lane end-bar drag: sets the lane's loop length. The undo snapshot is
     // taken lazily on the first real change (outside the lock, as always), so
     // a click on the handle that moves nothing pushes nothing.
@@ -2459,6 +2689,8 @@ void ActGridComponent::mouseDrag (const juce::MouseEvent& e)
 
 void ActGridComponent::mouseUp (const juce::MouseEvent&)
 {
+    ccDrawing = false;
+
     // End the erase gesture. eraseDidSnapshot resets with it so the next rub
     // gets its own undo step (one Cmd-Z per stroke, not per note).
     eraseGestureActive = false;
@@ -2993,6 +3225,148 @@ void ActGridComponent::showLaneSwingMenu (juce::PopupMenu& parent, int laneIdx)
                        swingMenu);
 }
 
+void ActGridComponent::setCcStripVisible (bool shouldShow)
+{
+    if (ccStripVisible == shouldShow) return;
+    ccStripVisible = shouldShow;
+    ccDrawing = false;
+    repaint();
+    if (onCcStripVisibilityChanged) onCcStripVisibilityChanged();
+}
+
+void ActGridComponent::ccPaintAt (juce::Point<int> p)
+{
+    const auto cs = ccStripArea();
+    if (cs.isEmpty()) return;
+    const auto body = cs.withTrimmedLeft (labelColumnWidth()).reduced (0, 4);
+    const int cw = body.getWidth() / juce::jmax (1, colCount());
+    if (cw <= 0) return;
+    const int col = juce::jlimit (0, colCount() - 1, (p.x - body.getX()) / cw);
+    const int val = juce::jlimit (0, 127, (int) std::lround ((double) (body.getBottom() - p.y)
+                                                             / juce::jmax (1, body.getHeight() - 2) * 127.0));
+    const int actIdx = currentActIndex;
+    const int lane   = juce::jlimit (0, kNumCcLanes - 1, ccLaneShown);
+    {
+        ScopedStateLock sl (stateLock);
+        auto& act = project.acts[(size_t) actIdx];
+        auto& L   = act.ccLanes[(size_t) lane];
+        if (L.cc < 0 && ! ccErasing) L.cc = defaultCcForLane (lane);
+        const int al = actLength (act);
+        // Fill every column between the last point and this one, so a fast
+        // stroke leaves no gaps (a straight ramp between the two values).
+        const int from = ccLastCol < 0 ? col : ccLastCol;
+        const int v0   = ccLastVal < 0 ? val : ccLastVal;
+        const int n    = std::abs (col - from);
+        for (int k = 0; k <= n; ++k)
+        {
+            const int c   = from + (col > from ? k : -k);
+            const int abs = c + pageStep0();
+            if (abs < 0 || abs >= al) continue;
+            const int v = n == 0 ? val : (int) std::lround (v0 + (double) (val - v0) * k / n);
+            L.values[(size_t) abs] = (juce::int16) (ccErasing ? -1 : v);
+        }
+    }
+    ccLastCol = col;
+    ccLastVal = val;
+    repaint (cs);
+    notifyGridChanged();
+}
+
+void ActGridComponent::showCcLaneMenu (juce::Point<int> screenPos)
+{
+    static const std::pair<int, const char*> common[] = {
+        { 1, "Mod wheel" }, { 2, "Breath" }, { 7, "Volume" }, { 10, "Pan" }, { 11, "Expression" },
+        { 71, "Resonance" }, { 72, "Release" }, { 73, "Attack" }, { 74, "Cutoff" },
+        { 91, "Reverb" }, { 93, "Chorus" } };
+    const int actIdx = currentActIndex;
+    const auto& act  = project.acts[(size_t) actIdx];
+    const int lane   = juce::jlimit (0, kNumCcLanes - 1, ccLaneShown);
+    const int curCc  = act.ccLanes[(size_t) lane].cc;
+
+    juce::PopupMenu m;
+    m.addSectionHeader ("CC lanes");
+    for (int i = 0; i < kNumCcLanes; ++i)
+    {
+        const auto& L = act.ccLanes[(size_t) i];
+        juce::String t = "Lane " + juce::String (i + 1) + ": "
+                       + (L.cc >= 0 ? "CC " + juce::String (L.cc) : juce::String ("not set"));
+        if (L.hasAny()) t << "  *";
+        m.addItem (1 + i, t, true, i == lane);
+    }
+    m.addSeparator();
+    juce::PopupMenu ctl;
+    for (const auto& [num, name] : common)
+        ctl.addItem (1000 + num, juce::String (num) + "  " + name, true, num == curCc);
+    ctl.addSeparator();
+    for (int g = 0; g < 8; ++g)
+    {
+        juce::PopupMenu sub;
+        for (int c = g * 16; c < g * 16 + 16; ++c)
+            sub.addItem (1000 + c, "CC " + juce::String (c), true, c == curCc);
+        ctl.addSubMenu (juce::String (g * 16) + "-" + juce::String (g * 16 + 15), sub);
+    }
+    m.addSubMenu ("Controller for lane " + juce::String (lane + 1), ctl);
+    m.addItem (20, "Clear lane " + juce::String (lane + 1), act.ccLanes[(size_t) lane].hasAny());
+    m.addSeparator();
+    m.addItem (21, "Hide CC lanes");
+
+    juce::Component::SafePointer<ActGridComponent> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this)
+                         .withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 }),
+        [safe, actIdx, lane] (int r)
+        {
+            if (safe == nullptr || r == 0) return;
+            if (r >= 1 && r <= kNumCcLanes) { safe->ccLaneShown = r - 1; safe->repaint(); return; }
+            if (r == 21) { safe->setCcStripVisible (false); return; }
+            if (actIdx != safe->currentActIndex) return;   // focus moved while the menu was open
+            if (safe->onBeginEdit) safe->onBeginEdit();
+            {
+                ScopedStateLock sl (safe->stateLock);
+                auto& L = safe->project.acts[(size_t) actIdx].ccLanes[(size_t) lane];
+                if (r == 20) L.values.fill (-1);
+                else if (r >= 1000 && r < 1128) L.cc = r - 1000;
+            }
+            safe->repaint();
+            safe->notifyGridChanged();
+        });
+}
+
+ActGridComponent::Focus ActGridComponent::getFocus() const
+{
+    Focus f;
+    const auto& act = project.acts[(size_t) currentActIndex];
+    if (focusStep < 0 || focusStep >= juce::jlimit (1, kMaxCols, act.length)) return f;
+    f.step = focusStep;
+    if (focusNoteIdx < 0) return f;
+    const auto& notes = act.steps[(size_t) focusStep].notes;
+    if (focusNoteIdx < (int) notes.size() && notes[(size_t) focusNoteIdx].pitch == focusPitch)
+        f.noteIdx = focusNoteIdx;
+    else
+        for (int i = 0; i < (int) notes.size(); ++i)
+            if (notes[(size_t) i].pitch == focusPitch) { f.noteIdx = i; break; }
+    return f;
+}
+
+void ActGridComponent::setFocus (int absStep, int noteIdx)
+{
+    const auto& act = project.acts[(size_t) currentActIndex];
+    focusStep = (absStep >= 0 && absStep < kMaxCols) ? absStep : -1;
+    focusNoteIdx = -1;
+    focusPitch   = -1;
+    if (focusStep >= 0 && noteIdx >= 0 && noteIdx < (int) act.steps[(size_t) focusStep].notes.size())
+    {
+        focusNoteIdx = noteIdx;
+        focusPitch   = act.steps[(size_t) focusStep].notes[(size_t) noteIdx].pitch;
+    }
+    notifyFocus();
+}
+
+void ActGridComponent::clearFocus()
+{
+    focusStep = focusNoteIdx = focusPitch = -1;
+    notifyFocus();
+}
+
 void ActGridComponent::showConditionMenu (int absStep, juce::Point<int> screenPos)
 {
     const int actIdx = currentActIndex;
@@ -3016,6 +3390,55 @@ void ActGridComponent::showConditionMenu (int absStep, juce::Point<int> screenPo
             safe->notifyGridChanged();
         });
 
+    menu.addSeparator();
+    juce::PopupMenu chance;
+    addChanceItems (chance);
+    menu.addSubMenu ("Chance rolls for this Act", chance, true, nullptr,
+                     project.acts[(size_t) actIdx].chanceLoop > 0);
+
+    menu.showMenuAsync (juce::PopupMenu::Options()
+                        .withTargetComponent (this)
+                        .withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 }));
+}
+
+void ActGridComponent::addChanceItems (juce::PopupMenu& menu)
+{
+    const int actIdx = currentActIndex;
+    const auto& act  = project.acts[(size_t) actIdx];
+    juce::Component::SafePointer<ActGridComponent> safe (this);
+
+    // loop < 0 = re-roll (new seed, keep the loop length).
+    auto set = [safe, actIdx] (int loop)
+    {
+        if (safe == nullptr) return;
+        // The new seed is drawn here on the message thread, never in the
+        // engine (getSystemRandom is not thread-safe).
+        const auto seed = (juce::uint32) juce::Random::getSystemRandom().nextInt();
+        if (safe->onBeginEdit) safe->onBeginEdit();
+        {
+            ScopedStateLock sl (safe->stateLock);
+            auto& a = safe->project.acts[(size_t) actIdx];
+            if (loop < 0) a.chanceSeed = seed;
+            else          a.chanceLoop = loop;
+        }
+        safe->repaint();
+        safe->notifyGridChanged();
+    };
+
+    menu.addSectionHeader ("Chance trigs, note chance, velocity jitter");
+    menu.addItem ("Free: new rolls every pass", true, act.chanceLoop == 0, [set] { set (0); });
+    for (int n : kChanceLoopChoices)
+        menu.addItem (n == 1 ? juce::String ("Lock: same rolls every pass")
+                             : "Lock: repeat every " + juce::String (n) + " passes",
+                      true, act.chanceLoop == n, [set, n] { set (n); });
+    menu.addSeparator();
+    menu.addItem ("Re-roll (new seed)", act.chanceLoop > 0, false, [set] { set (-1); });
+}
+
+void ActGridComponent::showChanceMenu (juce::Point<int> screenPos)
+{
+    juce::PopupMenu menu;
+    addChanceItems (menu);
     menu.showMenuAsync (juce::PopupMenu::Options()
                         .withTargetComponent (this)
                         .withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 }));

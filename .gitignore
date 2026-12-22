@@ -21,3 +21,6 @@ compile_commands.json
 _local/
 # JUCE is a local symlink/clone, never committed — CI clones it fresh
 JUCE
+# Release packaging output (tools/package-macos.sh): never committed
+build_release/
+dist/

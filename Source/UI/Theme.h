@@ -143,6 +143,9 @@ struct Theme
     juce::Colour condFill      { 0xFFF0D24A };
     juce::Colour condNotFill   { 0xFFB0B0B0 };
     juce::Colour condText      { 0xFF141414 };
+    juce::Colour condRecurrence { 0xFF9B7BE0 };
+    juce::Colour chanceLock    { 0xFF9B7BE0 };  // seeded-chance lock mark
+    juce::Colour trigMark      { 0xFF85B7EB };
     bool         condOutlined  = false;         // pills as outlines + coloured text
 
     // ---- arrangement (Song / Block / Acts) --------------------------------

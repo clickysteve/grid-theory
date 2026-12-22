@@ -48,29 +48,51 @@ reopen the plugin window in Logic to pick up the change.
 
 ## Release (signed + notarized installer)
 
-The `_local/release.sh` script wraps the full ship pipeline: Release build →
-Developer ID signing → pkgbuild → productbuild → notary → staple.
+One installer, `Grid_Theory_<version>.pkg`, holds all four macOS plugins
+(AU MIDI FX, Capture AU, Capture VST3, Capture CLAP; universal), each an
+installer choice. `tools/package-macos.sh` does the whole pipeline: Release
+build, Developer ID signing (hardened runtime), one non-relocatable
+component pkg per plugin, productbuild, notarytool, staple. The AU pkgs run
+`Resources/pkg-scripts/postinstall` to restart AudioComponentRegistrar.
 
-Prerequisites:
+### From GitHub (beta builds for other people)
 
-- Developer ID Application certificate in login keychain
-- Developer ID Installer certificate in login keychain
-- A notarytool keychain profile (one-time:
-  `xcrun notarytool store-credentials GRIDTHEORY_NOTARY ...`)
+`.github/workflows/release.yml`. Push a tag whose numbers match
+`project(GridTheory VERSION x.y.z)`:
 
-Usage:
-
-```fish
-bash _local/release.sh                # full pipeline
-bash _local/release.sh --no-notarize  # skip notarization (dev smoke test)
-bash _local/release.sh --verify       # re-verify existing build without rebuilding
+```bash
+git tag v0.13.0-beta.1 && git push origin v0.13.0-beta.1
 ```
 
-Output lands at `build_release/release/Grid_Theory_<version>.pkg`.
+It builds the notarised pkg on a macOS runner plus Windows/Linux VST3+CLAP
+zips, and publishes a GitHub release (pre-release when the tag has a
+suffix). Actions > release > Run workflow with no tag builds the pkg as a
+workflow artifact without publishing. Repository secrets it needs are
+listed in the workflow's header: `MACOS_CERTS_P12` (base64 .p12 with BOTH
+Developer ID certificates and their keys), `MACOS_CERTS_PASSWORD`, and
+either an App Store Connect API key (`NOTARY_KEY_P8` base64, `NOTARY_KEY_ID`,
+`NOTARY_ISSUER_ID`) or an Apple ID (`NOTARY_APPLE_ID`, `NOTARY_APP_PASSWORD`,
+`NOTARY_TEAM_ID`).
 
-Version string is derived from `project(GridTheory VERSION x.y.z ...)` in
-CMakeLists plus an auto-incrementing build number stored in
-`.pkg_build_number`.
+Exporting the .p12: Keychain Access > My Certificates, select both
+"Developer ID Application" and "Developer ID Installer", File > Export
+Items, then `base64 -i certs.p12 | pbcopy` and paste into the secret.
+
+### On your Mac
+
+Prerequisites: both Developer ID certificates in the login keychain and a
+notarytool profile (one-time:
+`xcrun notarytool store-credentials GRIDTHEORY_NOTARY ...`). A profile is
+per team, not per app, so an existing one (e.g. `LOOPSAB_NOTARY`) works too.
+Current Xcode builds for macOS 12.0 and later only.
+
+```bash
+GT_NOTARY_PROFILE=GRIDTHEORY_NOTARY tools/package-macos.sh   # full pipeline
+tools/package-macos.sh --no-notarize                         # sign + package only
+tools/package-macos.sh --skip-build                          # repackage build_release/
+```
+
+Output lands in `dist/`. `GT_VERSION=0.13.0-beta.1` sets the name.
 
 ## Project layout
 
@@ -82,10 +104,16 @@ Grid-Theory/
 ├── README.md                    # Usage guide
 ├── BUILDING.md                  # This file
 ├── .gitignore
-├── _local/
-│   └── release.sh              # Signed + notarized installer pipeline
+├── _local/                     # Local build scripts + logs (gitignored)
+├── tools/
+│   ├── preflight.py            # Static checks run before every build
+│   └── package-macos.sh        # Signed + notarized installer pipeline
+├── .github/workflows/
+│   ├── build.yml               # CI: 3 platforms, tests, pluginval
+│   └── release.yml             # Tag -> notarized pkg + GitHub release
 ├── Resources/
 │   ├── GridTheory.entitlements # Hardened-runtime entitlements
+│   ├── pkg-scripts/postinstall # Restarts the AU registrar after install
 │   └── pkg/
 │       ├── Distribution.xml    # productbuild installer definition
 │       └── welcome.txt         # Installer welcome screen text

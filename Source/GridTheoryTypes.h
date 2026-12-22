@@ -17,6 +17,7 @@
 // unit-test target buildable — tests link only juce_core.
 #include <juce_core/juce_core.h>
 #include <array>
+#include <cmath>
 #include <optional>
 #include <vector>
 
@@ -71,14 +72,20 @@ enum class TrigConditionType
     Fill,     // fires only while Fill is engaged (FILL button / "fill" param)
     NotFill,  // fires only while Fill is NOT engaged
     First,    // fires only on the first pass of the current section
-    NotFirst  // fires on every pass except the first
+    NotFirst, // fires on every pass except the first
+    Recurrence // fires on the passes ticked in an 8-bit mask over a 1..8 pass cycle
 };
+
+// Recurrence reuses the Ratio fields so GridStep does not grow (a Project is
+// ~538 KB and every undo snapshot copies it): ratioM = cycle length (1..8),
+// ratioN = bitmask, bit i = pass i+1 of the cycle fires.
+constexpr int kRecurrenceMaxLength = 8;
 
 struct TrigCondition
 {
     TrigConditionType type = TrigConditionType::None;
-    int   ratioN  = 1;        // when type == Ratio
-    int   ratioM  = 1;
+    int   ratioN  = 1;        // when type == Ratio (Recurrence: pass bitmask)
+    int   ratioM  = 1;        //                    (Recurrence: cycle length)
     float percent = 100.0f;   // when type == Percent (0-100)
 };
 
@@ -144,8 +151,12 @@ enum class LFOShape
     Square,
     SampleHold,
     AHDEnvelope,
-    VelocityFollower
+    VelocityFollower,
+    Drawn             // appended (serialised as an int): LFOConfig::drawn, 16 points
 };
+
+// A hand-drawn LFO cycle: this many points, evenly spaced across one cycle.
+constexpr int kLfoDrawPoints = 16;
 
 struct LFOConfig
 {
@@ -163,7 +174,31 @@ struct LFOConfig
     juce::String internalTargetParamID;   // empty = no internal target (see lfo_target)
     int          midiCCNumber   = -1;     // -1 = no CC output, else 0..127
     int          midiCCChannel  = 1;      // 1..16
+
+    // Drawn shape: one value per point (-1..1), drawn in the MOD panel or on
+    // a Launchpad. Stepped by default (each point holds for 1/16 of the
+    // cycle); smooth glides linearly to the next point, wrapping round.
+    std::array<float, kLfoDrawPoints> drawn {};
+    bool         drawnSmooth    = false;
 };
+
+// Value of a drawn cycle at phase 0..1 (bipolar, before depth).
+inline float drawnLfoValue (const LFOConfig& cfg, double phase01)
+{
+    phase01 -= std::floor (phase01);
+    const double pos = phase01 * kLfoDrawPoints;
+    const int    i   = juce::jlimit (0, kLfoDrawPoints - 1, (int) pos);
+    const float  a   = juce::jlimit (-1.0f, 1.0f, cfg.drawn[(size_t) i]);
+    if (! cfg.drawnSmooth) return a;
+    const float  b   = juce::jlimit (-1.0f, 1.0f, cfg.drawn[(size_t) ((i + 1) % kLfoDrawPoints)]);
+    return a + (b - a) * (float) (pos - i);
+}
+
+inline bool drawnLfoIsEmpty (const LFOConfig& cfg)
+{
+    for (auto v : cfg.drawn) if (std::abs (v) > 1.0e-4f) return false;
+    return true;
+}
 
 // Well-known internal LFO destination IDs. The Sequencer consumes these at
 // step-fire time: velocity and gate are additive bipolar offsets on the final
@@ -333,6 +368,77 @@ struct GridStep
 // Act (one 16-step pattern in its chosen mode)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Generator settings (GEN panel). Kept per Act so reopening the panel shows
+// the knobs that made the pattern, and serialised with the session. The
+// generators are deterministic: the same settings, seed and generation always
+// write the same notes.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// CC lanes: a value per step for one MIDI controller, sent on the Act's
+// channel when the step plays (only when it differs from what the lane last
+// sent; re-sent after an Act switch or a transport restart). Act-level, not
+// part of the per-mode stash: a filter sweep survives a mode switch.
+// ---------------------------------------------------------------------------
+
+constexpr int kNumCcLanes = 4;
+
+struct CcLane
+{
+    int cc = -1;                              // 0..127, -1 = lane not set up
+    std::array<juce::int16, 64> values;       // 0..127, -1 = nothing on this step
+
+    CcLane() { values.fill (-1); }
+    bool hasAny() const { for (auto v : values) if (v >= 0) return true; return false; }
+};
+
+// Default controller for a lane the user starts drawing in before choosing
+// one: cutoff, resonance, mod wheel, expression.
+inline int defaultCcForLane (int lane)
+{
+    static const int d[kNumCcLanes] = { 74, 71, 1, 11 };
+    return d[juce::jlimit (0, kNumCcLanes - 1, lane)];
+}
+
+struct GenSettings
+{
+    juce::uint32 seed       = 1;
+    int          generation = 0;     // Turing passes since the seed (NEXT)
+
+    // Melody / bass (Mono + Poly): a Turing Machine style shift register.
+    int   melRole      = 0;          // 0 = melody, 1 = bass, 2 = chords (Poly)
+    int   melLength    = 8;          // register loop length, 2..16 steps
+    float melChange    = 0.2f;       // 0 = locked loop .. 1 = new note every step
+    float melDensity   = 0.65f;      // how many steps get a note
+    int   melRange     = 2;          // octaves spanned, 1..3
+    int   melOctave    = 4;          // lowest octave (pitchForRow base)
+    float melSmooth    = 0.5f;       // 0 = leaps allowed .. 1 = stepwise
+    int   melFollowAct = -1;         // Act whose chords to follow, -1 = none
+
+    // Beat (Drum)
+    int   drumStyle    = 0;          // index into the generator's style table
+    float drumDensity  = 0.5f;
+    float drumSync     = 0.5f;
+    float drumGhosts   = 0.4f;
+    float drumHats     = 0.5f;
+    float drumFills    = 0.4f;
+
+    // Drum engine: 0 = BEAT (above), 1 = BREAKERY (The Breakery's break
+    // generator, Breakery.h). Each keeps its own knobs, so switching back
+    // and forth loses nothing.
+    int   drumEngine    = 0;
+    int   brkRecipe     = 0;         // index into Breakery's recipe table
+    float brkDensity    = 0.6f;      // Funk's defaults
+    float brkComplexity = 0.45f;
+    float brkSync       = 0.55f;
+    float brkGhosts     = 0.65f;
+    float brkVariation  = 0.45f;
+    float brkFills      = 0.35f;
+    float brkToms       = 0.35f;
+    int   brkLayers     = 0x1F;      // BreakeryLayer bits: which drums it writes
+};
+
 struct Act
 {
     juce::String name    = "Act";
@@ -377,6 +483,18 @@ struct Act
     ArpSettings   arp;
     ChordSettings chord;
     DrumSettings  drum;
+    GenSettings   gen;
+    std::array<CcLane, kNumCcLanes> ccLanes;
+    // Follow the song-wide chord track (ChordTrack.h): 0 off, 1 transpose
+    // in key, 2 snap to chord tones. Applied at playback, the notes stay put.
+    int           chordFollow = 0;
+    // Seeded chance (ChanceHash.h). chanceLoop 0 = free: every Chance / note
+    // probability / velocity-jitter roll is fresh, as it always was. 1..16 =
+    // locked: rolls are a hash of (chanceSeed, Act, step, note, pass mod
+    // chanceLoop), so the variation repeats every chanceLoop passes. Act-level
+    // (not in modeStash): it is a property of the Act, not of one mode's notes.
+    juce::uint32  chanceSeed = 0;
+    int           chanceLoop = 0;
 
     // Runtime (not serialised)
     int  playCount      = 0;                      // Block counter for this Act
@@ -407,7 +525,7 @@ struct Block
     juce::String   name              = "Block";
     int            seqRateDivision   = 1;         // 1 = 1 bar, 2 = 1/2 bar, etc.
     TransportMode  transportMode     = TransportMode::Forward;
-    int            length            = 16;        // active cell count
+    int            length            = 1;         // active cell count = number of Acts in the sequence
     int            pageCount         = 1;         // 1..4
 
     std::array<BlockCell, 64> cells;              // 4 pages * 16 cells max
@@ -475,6 +593,9 @@ struct Project
     // false: counting carries on across passes, so a 1:8 step in a 4-bar
     // loop plays every other pass. Positions restart either way.
     bool  loopRestartsTrigs     = true;
+    // Song-wide chord track: the Poly Act whose chords other Acts follow
+    // (Act::chordFollow), -1 = none. Runs against the host timeline.
+    int   chordTrackAct         = -1;
     // UI-only — collapses the Block region in the editor. Doesn't affect
     // the sequencer; just hides the strip so the Act grid takes its room.
     bool  blockRegionVisible    = true;

@@ -9,6 +9,7 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Controllers/ControllerHub.h"
 
 using namespace gridtheory;
 
@@ -226,6 +227,9 @@ namespace
         xml->setAttribute ("velocityJitter",  act.velocityJitter);
         xml->setAttribute ("defaultGate",     act.defaultGate);
         xml->setAttribute ("microTiming",     act.microTiming);
+        if (act.chordFollow != 0) xml->setAttribute ("chordFollow", act.chordFollow);
+        if (act.chanceLoop != 0)  xml->setAttribute ("chanceLoop",  act.chanceLoop);
+        if (act.chanceSeed != 0)  xml->setAttribute ("chanceSeed",  juce::String ((juce::int64) act.chanceSeed));
         xml->setAttribute ("midiChannel",     act.midiChannel);
         xml->setAttribute ("seqRateDivision", act.seqRateDivision);
         xml->setAttribute ("length",          act.length);
@@ -262,6 +266,13 @@ namespace
             le->setAttribute ("internalTarget", L.internalTargetParamID);
             le->setAttribute ("ccNumber",       L.midiCCNumber);
             le->setAttribute ("ccChannel",      L.midiCCChannel);
+            if (! drawnLfoIsEmpty (L))
+            {
+                juce::StringArray pts;
+                for (auto v : L.drawn) pts.add (juce::String (v, 3));
+                le->setAttribute ("drawn", pts.joinIntoString (","));
+            }
+            if (L.drawnSmooth) le->setAttribute ("drawnSmooth", true);
             lfosXml->addChildElement (le);
         }
         xml->addChildElement (lfosXml);
@@ -295,6 +306,60 @@ namespace
         }
         xml->addChildElement (drumXml);
 
+        // GEN panel settings (seeded generators: the knobs that made it).
+        {
+            const auto& g = act.gen;
+            auto* genXml = new juce::XmlElement ("Gen");
+            genXml->setAttribute ("seed",       (int) g.seed);
+            genXml->setAttribute ("generation", g.generation);
+            genXml->setAttribute ("melRole",    g.melRole);
+            genXml->setAttribute ("melLength",  g.melLength);
+            genXml->setAttribute ("melChange",  g.melChange);
+            genXml->setAttribute ("melDensity", g.melDensity);
+            genXml->setAttribute ("melRange",   g.melRange);
+            genXml->setAttribute ("melOctave",  g.melOctave);
+            genXml->setAttribute ("melSmooth",  g.melSmooth);
+            genXml->setAttribute ("melFollow",  g.melFollowAct);
+            genXml->setAttribute ("drumStyle",  g.drumStyle);
+            genXml->setAttribute ("drumDensity", g.drumDensity);
+            genXml->setAttribute ("drumSync",   g.drumSync);
+            genXml->setAttribute ("drumGhosts", g.drumGhosts);
+            genXml->setAttribute ("drumHats",   g.drumHats);
+            genXml->setAttribute ("drumFills",  g.drumFills);
+            genXml->setAttribute ("drumEngine", g.drumEngine);
+            genXml->setAttribute ("brkRecipe",  g.brkRecipe);
+            genXml->setAttribute ("brkDensity", g.brkDensity);
+            genXml->setAttribute ("brkComplexity", g.brkComplexity);
+            genXml->setAttribute ("brkSync",    g.brkSync);
+            genXml->setAttribute ("brkGhosts",  g.brkGhosts);
+            genXml->setAttribute ("brkVariation", g.brkVariation);
+            genXml->setAttribute ("brkFills",   g.brkFills);
+            genXml->setAttribute ("brkToms",    g.brkToms);
+            genXml->setAttribute ("brkLayers",  g.brkLayers);
+            xml->addChildElement (genXml);
+        }
+
+        // CC lanes (sparse: only lanes in use, only steps with a value).
+        {
+            juce::XmlElement* ccXml = nullptr;
+            for (int li = 0; li < kNumCcLanes; ++li)
+            {
+                const auto& L = act.ccLanes[(size_t) li];
+                if (L.cc < 0 && ! L.hasAny()) continue;
+                if (ccXml == nullptr) ccXml = new juce::XmlElement ("CCLanes");
+                auto* le = new juce::XmlElement ("CC");
+                le->setAttribute ("lane", li);
+                le->setAttribute ("cc", L.cc);
+                juce::String vals;
+                for (int st = 0; st < 64; ++st)
+                    if (L.values[(size_t) st] >= 0)
+                        vals << (vals.isEmpty() ? "" : ",") << st << ":" << (int) L.values[(size_t) st];
+                le->setAttribute ("values", vals);
+                ccXml->addChildElement (le);
+            }
+            if (ccXml != nullptr) xml->addChildElement (ccXml);
+        }
+
         // Active steps (in the current mode).
         xml->addChildElement (stepsToXml (act.steps, "Steps", {}));
 
@@ -318,6 +383,9 @@ namespace
         act.velocityJitter  = (float) xml.getDoubleAttribute ("velocityJitter", 0.0);
         act.defaultGate     = (float) xml.getDoubleAttribute ("defaultGate", 0.5);
         act.microTiming     = (float) xml.getDoubleAttribute ("microTiming", 0.0);
+        act.chordFollow     = juce::jlimit (0, 2, xml.getIntAttribute ("chordFollow", 0));
+        act.chanceLoop      = juce::jlimit (0, kChanceLoopMax, xml.getIntAttribute ("chanceLoop", 0));
+        act.chanceSeed      = (juce::uint32) xml.getStringAttribute ("chanceSeed", "0").getLargeIntValue();
         act.midiChannel     = xml.getIntAttribute ("midiChannel", 1);
         // Clamped on READ, unlike before. This value becomes a loop bound in
         // the sequencer's boundary walk (blockCellPpq = 4.0 / division), so a
@@ -354,7 +422,7 @@ namespace
                 int li = le->getIntAttribute ("i", -1);
                 if (li < 0 || li >= 4) continue;
                 auto& L = act.lfos[li];
-                L.shape          = (LFOShape) juce::jlimit (0, (int) LFOShape::VelocityFollower,
+                L.shape          = (LFOShape) juce::jlimit (0, (int) LFOShape::Drawn,
                                                             le->getIntAttribute ("shape", 0));
                 L.synced         = le->getBoolAttribute   ("synced", true);
                 L.rateHz         = (float) le->getDoubleAttribute ("rateHz", 1.0);
@@ -373,6 +441,11 @@ namespace
                 // still emitted. Normalise a hand-edited 0 to off.
                 if (L.midiCCNumber == 0) L.midiCCNumber = -1;
                 L.midiCCChannel  = juce::jlimit (1, 16,   le->getIntAttribute ("ccChannel", 1));
+                L.drawn.fill (0.0f);
+                const auto pts = juce::StringArray::fromTokens (le->getStringAttribute ("drawn"), ",", {});
+                for (int pi = 0; pi < juce::jmin (kLfoDrawPoints, pts.size()); ++pi)
+                    L.drawn[(size_t) pi] = juce::jlimit (-1.0f, 1.0f, pts[pi].getFloatValue());
+                L.drawnSmooth    = le->getBoolAttribute ("drawnSmooth", false);
             }
         }
 
@@ -398,6 +471,58 @@ namespace
                 }
                 L.rateDen         = juce::jlimit (1, 4, le->getIntAttribute ("rateDen", 1));
                 act.drum.lanes.push_back (L);
+            }
+        }
+
+        if (auto* genXml = xml.getChildByName ("Gen"))
+        {
+            auto& g = act.gen;
+            auto f01 = [genXml] (const char* n, float d)
+            { return (float) juce::jlimit (0.0, 1.0, genXml->getDoubleAttribute (n, d)); };
+            g.seed         = (juce::uint32) genXml->getIntAttribute ("seed", 1);
+            g.generation   = juce::jlimit (0, 100000, genXml->getIntAttribute ("generation", 0));
+            g.melRole      = juce::jlimit (0, 2,  genXml->getIntAttribute ("melRole", 0));
+            g.melLength    = juce::jlimit (2, 16, genXml->getIntAttribute ("melLength", 8));
+            g.melChange    = f01 ("melChange", 0.2);
+            g.melDensity   = f01 ("melDensity", 0.65);
+            g.melRange     = juce::jlimit (1, 3,  genXml->getIntAttribute ("melRange", 2));
+            g.melOctave    = juce::jlimit (1, 7,  genXml->getIntAttribute ("melOctave", 4));
+            g.melSmooth    = f01 ("melSmooth", 0.5);
+            g.melFollowAct = juce::jlimit (-1, 15, genXml->getIntAttribute ("melFollow", -1));
+            g.drumStyle    = juce::jmax (0, genXml->getIntAttribute ("drumStyle", 0));
+            g.drumDensity  = f01 ("drumDensity", 0.5);
+            g.drumSync     = f01 ("drumSync", 0.5);
+            g.drumGhosts   = f01 ("drumGhosts", 0.4);
+            g.drumHats     = f01 ("drumHats", 0.5);
+            g.drumFills    = f01 ("drumFills", 0.4);
+            g.drumEngine    = juce::jlimit (0, 1, genXml->getIntAttribute ("drumEngine", 0));
+            g.brkRecipe     = juce::jmax (0, genXml->getIntAttribute ("brkRecipe", 0));
+            g.brkDensity    = f01 ("brkDensity", 0.6);
+            g.brkComplexity = f01 ("brkComplexity", 0.45);
+            g.brkSync       = f01 ("brkSync", 0.55);
+            g.brkGhosts     = f01 ("brkGhosts", 0.65);
+            g.brkVariation  = f01 ("brkVariation", 0.45);
+            g.brkFills      = f01 ("brkFills", 0.35);
+            g.brkToms       = f01 ("brkToms", 0.35);
+            g.brkLayers     = juce::jlimit (0, 0x1F, genXml->getIntAttribute ("brkLayers", 0x1F));
+        }
+
+        for (auto& L : act.ccLanes) L = CcLane{};
+        if (auto* ccXml = xml.getChildByName ("CCLanes"))
+        {
+            for (auto* le : ccXml->getChildWithTagNameIterator ("CC"))
+            {
+                const int li = le->getIntAttribute ("lane", -1);
+                if (li < 0 || li >= kNumCcLanes) continue;
+                auto& L = act.ccLanes[(size_t) li];
+                L.cc = juce::jlimit (-1, 127, le->getIntAttribute ("cc", -1));
+                for (const auto& tok : juce::StringArray::fromTokens (le->getStringAttribute ("values"), ",", ""))
+                {
+                    const int st = tok.upToFirstOccurrenceOf (":", false, false).getIntValue();
+                    const int v  = tok.fromFirstOccurrenceOf (":", false, false).getIntValue();
+                    if (st >= 0 && st < 64 && tok.containsChar (':'))
+                        L.values[(size_t) st] = (juce::int16) juce::jlimit (0, 127, v);
+                }
             }
         }
 
@@ -508,6 +633,7 @@ namespace
         // back looking correct but playing only the focused Act on loop.
         xml->setAttribute ("blockSequencerEnabled", p.blockSequencerEnabled);
         xml->setAttribute ("loopRestartsTrigs",     p.loopRestartsTrigs);
+        xml->setAttribute ("chordTrackAct",         p.chordTrackAct);
         xml->setAttribute ("blockRegionVisible",    p.blockRegionVisible);
         xml->setAttribute ("clockSource",   (int) p.clockSource);
         xml->setAttribute ("internalBPM",   p.internalBPM);
@@ -580,6 +706,7 @@ namespace
         // temporary here would construct half a megabyte just to read a bool.)
         p.blockSequencerEnabled = xml.getBoolAttribute ("blockSequencerEnabled", false);
         p.loopRestartsTrigs     = xml.getBoolAttribute ("loopRestartsTrigs", true);
+        p.chordTrackAct         = juce::jlimit (-1, 15, xml.getIntAttribute ("chordTrackAct", -1));
         p.blockRegionVisible    = xml.getBoolAttribute ("blockRegionVisible",    true);
         p.clockSource     = (Project::ClockSource) xml.getIntAttribute ("clockSource", 0);
         p.internalBPM     = (float) xml.getDoubleAttribute ("internalBPM", 120.0);
@@ -657,10 +784,16 @@ GridTheoryProcessor::GridTheoryProcessor()
       sequencer      (project)
 {
     initializeDefaultProject();
+    liveScratch.ensureSize (256 * 3);
+    controllers = std::make_unique<ControllerHub> (*this);
 }
 
 GridTheoryProcessor::~GridTheoryProcessor()
 {
+    // Devices first: closing the Launchpad input stops the MIDI thread that
+    // calls injectLiveNote, and the hub hands the surface back to the device.
+    controllers.reset();
+
     // Stop the MIDI output's background thread before the processor goes away.
     juce::ScopedLock mol (midiOutLock);
     if (externalMidiOut != nullptr)
@@ -687,7 +820,7 @@ void GridTheoryProcessor::initializeDefaultProject()
         auto& block = project.blocks[i];
         block.name = "Block " + juce::String (i + 1);
         block.seqRateDivision = 1;   // 1 bar
-        block.length = 16;
+        block.length = 1;            // one Act; grows as the user sequences more
     }
     project.blocks[0].cells[0].actIndex = 0;  // first Block starts on Act A
 }
@@ -778,6 +911,28 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     midiMessages.clear();
     auto& incoming = incomingScratch;
 
+    // Notes played on a controller surface (Launchpad KEYS) join the host's
+    // input at the top of the block, so recording, the Arp's held chord and
+    // the record-armed echo treat them exactly like keyboard notes. A copy
+    // goes in liveScratch for the unarmed echo below.
+    liveScratch.clear();
+    {
+        const auto scope = liveNoteFifo.read (liveNoteFifo.getNumReady());
+        auto take = [&] (int start, int size)
+        {
+            for (int i = start; i < start + size; ++i)
+            {
+                const auto& n = liveNoteBuf[(size_t) i];
+                const auto m = n.on ? juce::MidiMessage::noteOn (n.channel, n.pitch, n.velocity)
+                                    : juce::MidiMessage::noteOff (n.channel, n.pitch);
+                incoming.addEvent (m, 0);
+                liveScratch.addEvent (m, 0);
+            }
+        };
+        take (scope.startIndex1, scope.blockSize1);
+        take (scope.startIndex2, scope.blockSize2);
+    }
+
     // External-only buffer gets the MIDI clock / start / stop stream and is
     // merged with midiMessages for the external hardware ONLY (not the DAW).
     externalScratch.clear();
@@ -800,6 +955,13 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                 globalMute,
                                 incoming,
                                 haveExternal ? &externalOnly : nullptr);
+
+        // Controller notes are heard even when Rec is off. Armed, the
+        // Sequencer already echoes its input; in Arp mode the notes are the
+        // held chord, so they are not echoed either.
+        if (! liveScratch.isEmpty() && ! globalMute && ! sequencer.isRecordArmed()
+            && project.acts[(size_t) juce::jlimit (0, 15, sequencer.getActiveActIndex())].mode != gridtheory::Mode::Arp)
+            midiMessages.addEvents (liveScratch, 0, -1, 0);
     }
 
     // Flag for the editor's MIDI-activity LED — set if anything was emitted
@@ -958,6 +1120,21 @@ void GridTheoryProcessor::setActMode (int actIndex, gridtheory::Mode mode)
 void GridTheoryProcessor::auditionNote (int channel, int pitch, float velocity)
 {
     sequencer.queueAuditionNote (channel, pitch, velocity);
+}
+
+void GridTheoryProcessor::injectLiveNote (int channel, int pitch, float velocity, bool noteOn)
+{
+    // Two producers (the Launchpad's MIDI thread and the on-screen pads on
+    // the message thread); AbstractFifo is single-producer. Never the audio
+    // thread, which only reads, so a short spin here cannot glitch audio.
+    const juce::SpinLock::ScopedLockType pl (liveNoteProducerLock);
+    const auto scope = liveNoteFifo.write (1);
+    if (scope.blockSize1 + scope.blockSize2 == 0) return;   // full: drop rather than block
+    auto& n = liveNoteBuf[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)];
+    n.channel  = (juce::uint8) juce::jlimit (1, 16, channel);
+    n.pitch    = (juce::uint8) juce::jlimit (0, 127, pitch);
+    n.velocity = (juce::uint8) juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f));
+    n.on       = noteOn;
 }
 
 // ----------------------------------------------------------------------------

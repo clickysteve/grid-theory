@@ -1,0 +1,774 @@
+// LaunchpadTests.cpp: the hardware controller layer's pure parts (Launchpad
+// protocol + surface model, LinnStrument note lights). No devices involved.
+
+#include <juce_core/juce_core.h>
+#include "Controllers/LaunchpadProtocol.h"
+#include "Controllers/LaunchpadSurface.h"
+#include "Controllers/LinnStrumentLights.h"
+#include "ScaleUtil.h"
+#include "Palette.h"
+#include <iostream>
+#include <memory>
+
+using namespace gridtheory;
+using namespace gridtheory::launchpad;
+
+static int failures = 0;
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { std::cout << "FAIL: " << msg << "\n"; ++failures; } \
+} while (0)
+
+namespace
+{
+    // Heap, not by value: a Project is ~538 KB, and a Debug build gives every
+    // local in main() its own stack slot, so the Rigs by value overflowed the
+    // 8 MB main-thread stack (Release reuses slots, which is why CI passed).
+    std::unique_ptr<Project> freshProject()
+    {
+        auto p = std::make_unique<Project>();
+        for (auto& a : p->acts) { a.mode = Mode::Poly; a.length = 16; a.scale = Scale::Major; a.key = 0; }
+        return p;
+    }
+
+    void addDrumLanes (Act& a)
+    {
+        a.drum.lanes.clear();
+        for (int n : { 36, 38, 42, 46, 41, 45, 48, 39, 49, 51 })
+        {
+            DrumLane l; l.midiNote = n;
+            a.drum.lanes.push_back (l);
+        }
+    }
+
+    // Applies the note commands to the Project the way ControllerHub does,
+    // so press/release sequences can be checked end to end.
+    void applyCmds (Project& p, const std::vector<Command>& cmds)
+    {
+        for (const auto& c : cmds)
+        {
+            auto& a = p.acts[(size_t) c.act];
+            auto& st = a.steps[(size_t) juce::jlimit (0, 63, c.step)];
+            switch (c.type)
+            {
+                case Command::Type::AddNote:
+                {
+                    if (a.mode == Mode::Mono) st.notes.clear();
+                    Note n; n.pitch = c.pitch; n.velocity = c.velocity;
+                    st.notes.push_back (n);
+                    break;
+                }
+                case Command::Type::RemoveNote:
+                    for (size_t i = 0; i < st.notes.size(); ++i)
+                        if (st.notes[i].pitch == c.pitch) { st.notes.erase (st.notes.begin() + (long) i); break; }
+                    break;
+                case Command::Type::SetNoteLength:
+                {
+                    bool found = false;
+                    for (auto& n : st.notes) if (n.pitch == c.pitch) { n.lengthSteps = c.value; found = true; }
+                    if (! found) { Note n; n.pitch = c.pitch; n.lengthSteps = c.value; st.notes.push_back (n); }
+                    break;
+                }
+                default: break;
+            }
+        }
+    }
+
+    struct Rig
+    {
+        std::unique_ptr<Project> projStore = freshProject();
+        Project& proj = *projStore;
+        Context ctx;
+        Surface s { Model::X };
+        std::vector<Command> cmds;
+
+        void press (int id, float vel = 0.8f)   { cmds.clear(); s.sync (proj, ctx); s.handle (proj, ctx, id, true, vel, cmds); applyCmds (proj, cmds); }
+        void release (int id)                   { cmds.clear(); s.sync (proj, ctx); s.handle (proj, ctx, id, false, 0.0f, cmds); applyCmds (proj, cmds); }
+        void tap (int id, float vel = 0.8f)     { press (id, vel); auto keep = cmds; release (id); keep.insert (keep.end(), cmds.begin(), cmds.end()); cmds = keep; }
+        bool has (Command::Type t) const        { for (auto& c : cmds) if (c.type == t) return true; return false; }
+        const Command* first (Command::Type t) const { for (auto& c : cmds) if (c.type == t) return &c; return nullptr; }
+    };
+}
+
+int main()
+{
+    // --- Protocol bytes (quoted from the programmer's reference manuals) ---
+    {
+        const auto pro = programmerModeSysex (Model::ProMk3, true);
+        const std::vector<uint8_t> want { 0xF0, 0x00, 0x20, 0x29, 0x02, 0x0E, 0x0E, 0x01, 0xF7 };
+        CHECK (pro == want, "Pro MK3 programmer mode sysex");
+        CHECK (programmerModeSysex (Model::X, false)[5] == 0x0C && programmerModeSysex (Model::X, false)[7] == 0x00,
+               "X live mode sysex");
+        CHECK (programmerModeSysex (Model::MiniMk3, true)[5] == 0x0D, "Mini MK3 product byte");
+
+        CHECK (padId (0, 0) == 11 && padId (7, 7) == 88 && padId (7, 0) == 81, "pad numbering 11..88, row 0 at the bottom");
+        CHECK (isGridPad (11) && isGridPad (88) && ! isGridPad (19) && ! isGridPad (91) && ! isGridPad (10),
+               "grid pad test excludes the button rows");
+        CHECK (rightColumnId (7) == 89 && rightColumnId (0) == 19, "right column CC 89 (top) .. 19 (bottom)");
+
+        Frame a {}, b {};
+        b[11] = { 127, 0, 0 };
+        auto msgs = ledUpdateSysex (Model::X, a, b, false);
+        CHECK (msgs.size() == 1, "one LED message for one change");
+        const std::vector<uint8_t> led { 0xF0, 0x00, 0x20, 0x29, 0x02, 0x0C, 0x03, 0x03, 11, 127, 0, 0, 0xF7 };
+        CHECK (msgs[0] == led, "RGB colour spec: type 3, index, r, g, b");
+        CHECK (ledUpdateSysex (Model::X, b, b, false).empty(), "no change, no message");
+
+        // A full refresh splits at the per-message limit (81 on X, 106 on Pro).
+        auto full = ledUpdateSysex (Model::X, a, a, true);
+        CHECK (full.size() == 2 && (full[0].size() - 8) / 5 == 81, "X full refresh splits at 81 specs");
+        CHECK (ledUpdateSysex (Model::ProMk3, a, a, true).size() == 2, "Pro full refresh splits at 106 specs");
+
+        CHECK (modelForPortName ("LPProMK3 MIDI") == Model::ProMk3, "port name: Pro MIDI port");
+        CHECK (modelForPortName ("MIDIIN2 (LPProMK3 MIDI)") == Model::ProMk3, "port name: Windows wrapping");
+        CHECK (modelForPortName ("LPProMK3 DAW") == Model::None, "port name: DAW port rejected");
+        CHECK (modelForPortName ("LPProMK3 DIN") == Model::None, "port name: DIN port rejected");
+        CHECK (modelForPortName ("LPX MIDI") == Model::X && modelForPortName ("LPMiniMK3 MIDI") == Model::MiniMk3,
+               "port name: X and Mini");
+
+        CHECK (buttonForId (Model::X, 89).button == Button::Rec && buttonForId (Model::X, 19).button == Button::Mute,
+               "right column: REC on top, MUTE at the bottom");
+        CHECK (buttonForId (Model::X, 91).button == Button::Up && buttonForId (Model::ProMk3, 80).button == Button::Up,
+               "Up arrow per model");
+        CHECK (buttonForId (Model::ProMk3, 103).button == Button::ActSelect && buttonForId (Model::ProMk3, 103).arg == 2,
+               "Pro Track Select row (CC 101..108) picks Acts");
+        CHECK (buttonForId (Model::ProMk3, 1).button == Button::Rec && buttonForId (Model::ProMk3, 2).button == Button::Mute
+                && buttonForId (Model::ProMk3, 3).button == Button::None,
+               "Pro Record Arm (CC 1) = REC, Mute (CC 2) = MUTE, Solo unmapped");
+        CHECK (buttonForId (Model::ProMk3, 93).button == Button::ViewActs && buttonForId (Model::ProMk3, 94).button == Button::ViewKeys
+                && buttonForId (Model::ProMk3, 97).button == Button::ViewStep && buttonForId (Model::ProMk3, 90).button == Button::Shift
+                && buttonForId (Model::ProMk3, 60).button == Button::Clear && buttonForId (Model::ProMk3, 30).button == Button::Length,
+               "Pro: Session / Note / Sequencer / Shift / Clear / Fixed Length per the manual");
+        for (auto m : { Model::X, Model::MiniMk3, Model::ProMk3 })
+            for (auto b2 : { Button::Up, Button::Down, Button::Left, Button::Right, Button::ViewActs, Button::ViewStep,
+                             Button::ViewKeys, Button::Shift, Button::Rec, Button::Undo, Button::Clear,
+                             Button::Duplicate, Button::Length, Button::Follow, Button::Fill, Button::Mute })
+            {
+                const int id = idForButton (m, b2);
+                CHECK (id >= 0 && buttonForId (m, id).button == b2, "button map round trip " << modelName (m) << " " << (int) b2);
+            }
+    }
+
+    // --- STEP view: add, remove, length ------------------------------------
+    {
+        Rig r;
+        r.press (padId (0, 0), 0.5f);
+        const auto* add = r.first (Command::Type::AddNote);
+        CHECK (add != nullptr && add->step == 0, "tap an empty pad adds a note");
+        CHECK (add != nullptr && std::abs (add->velocity - 0.5f) < 1e-6f, "pad velocity becomes note velocity");
+        CHECK (r.has (Command::Type::Audition), "adding auditions the note");
+        const int pitch = add != nullptr ? add->pitch : -1;
+        CHECK (pitch == r.s.stepRowPitch (r.proj.acts[0], 0, 0), "added at the row's pitch");
+        r.release (padId (0, 0));
+        CHECK (r.cmds.empty(), "releasing a freshly added note does nothing");
+        CHECK (r.proj.acts[0].steps[0].notes.size() == 1, "note is in the Act");
+
+        r.tap (padId (0, 0));
+        CHECK (r.proj.acts[0].steps[0].notes.empty(), "tap a note removes it (on release)");
+
+        // Hold step 1, tap step 4 on the same row: length 4, and no removal.
+        r.press (padId (2, 1));
+        r.press (padId (2, 4));
+        const auto* len = r.first (Command::Type::SetNoteLength);
+        CHECK (len != nullptr && len->step == 1 && len->value == 4, "hold + tap to the right sets the length");
+        r.release (padId (2, 4));
+        r.release (padId (2, 1));
+        CHECK (r.proj.acts[0].steps[1].notes.size() == 1 && r.proj.acts[0].steps[1].notes[0].lengthSteps == 4,
+               "the held note survives with its new length");
+
+        // Holding an EXISTING note to re-length it must not delete it.
+        r.press (padId (2, 1));
+        r.press (padId (2, 2));
+        r.release (padId (2, 2));
+        r.release (padId (2, 1));
+        CHECK (r.proj.acts[0].steps[1].notes.size() == 1 && r.proj.acts[0].steps[1].notes[0].lengthSteps == 2,
+               "re-lengthening an existing note keeps it");
+
+        // Tapping inside a long note's tail removes the whole note.
+        r.tap (padId (2, 2));
+        CHECK (r.proj.acts[0].steps[1].notes.empty(), "tap a note's tail removes the note");
+
+        CHECK (coveringOrigin (r.proj.acts[0], 5, 60) == -1, "covering: empty cell");
+    }
+
+    // --- STEP view: Act length, pages, clear, Mono ---------------------------
+    {
+        Rig r;
+        r.press (rightColumnId (3));   // LENGTH is 5th from the top => row 3 from the bottom
+        r.press (padId (4, 5));
+        const auto* l = r.first (Command::Type::SetActLength);
+        CHECK (l != nullptr && l->value == 6, "hold LENGTH + pad sets the Act length to that step");
+        r.release (padId (4, 5));
+        r.release (rightColumnId (3));
+
+        // Steps past the Act's length do nothing.
+        r.proj.acts[0].length = 4;
+        r.press (padId (0, 6));
+        CHECK (r.cmds.empty(), "pads past the Act length are inert");
+        r.release (padId (0, 6));
+
+        // Pages: 32-step Act => 4 pages of 8.
+        r.proj.acts[0].length = 32;
+        r.tap (94);   // Right on X
+        CHECK (r.s.getPage() == 1, "Right pages forward");
+        r.press (padId (0, 0));
+        const auto* add = r.first (Command::Type::AddNote);
+        CHECK (add != nullptr && add->step == 8, "page 2 starts at step 8");
+        r.release (padId (0, 0));
+        r.tap (92);   // Down
+        r.tap (94); r.tap (94); r.tap (94);
+        CHECK (r.s.getPage() == 3, "Right stops at the last page");
+
+        // CLEAR held + pad clears that step.
+        r.press (rightColumnId (5));   // CLEAR is 3rd from the top
+        r.press (padId (3, 0));
+        const auto* c = r.first (Command::Type::ClearStep);
+        CHECK (c != nullptr && c->step == 24, "hold CLEAR + pad clears that step");
+        r.release (padId (3, 0));
+        r.release (rightColumnId (5));
+
+        // Shift + CLEAR clears the Act; Shift + UNDO is redo.
+        r.press (98);
+        r.press (rightColumnId (5));
+        CHECK (r.has (Command::Type::ClearAct), "Shift + CLEAR clears the Act");
+        r.release (rightColumnId (5));
+        r.press (rightColumnId (6));
+        CHECK (r.has (Command::Type::Redo), "Shift + UNDO redoes");
+        r.release (rightColumnId (6));
+        r.release (98);
+        r.tap (rightColumnId (6));
+        CHECK (r.has (Command::Type::Undo), "UNDO undoes");
+    }
+
+    // --- STEP view follows the playhead --------------------------------------
+    {
+        Rig r;
+        r.proj.acts[0].length = 32;
+        r.ctx.playing = true;
+        r.ctx.playStep = 19;
+        r.s.sync (r.proj, r.ctx);
+        CHECK (r.s.getPage() == 2, "follow: page shows the playing step");
+        r.tap (rightColumnId (2));   // FOLLOW off (6th from the top)
+        r.ctx.playStep = 3;
+        r.s.sync (r.proj, r.ctx);
+        CHECK (r.s.getPage() == 2, "follow off: page stays put");
+    }
+
+    // --- Rows: centring and scrolling ---------------------------------------
+    {
+        Rig r;
+        Note n; n.pitch = 72;   // C5
+        r.proj.acts[0].steps[0].notes.push_back (n);
+        r.s.sync (r.proj, r.ctx);
+        bool visible = false;
+        for (int row = 0; row < 8; ++row) visible |= r.s.stepRowPitch (r.proj.acts[0], 0, row) == 72;
+        CHECK (visible, "STEP view centres on the Act's notes");
+
+        const int before = r.s.stepRowPitch (r.proj.acts[0], 0, 0);
+        r.tap (91);   // Up
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 0) > before, "Up scrolls to higher pitches");
+        const int mid = r.s.stepRowPitch (r.proj.acts[0], 0, 0);
+        r.press (98); r.tap (92); r.release (98);   // Shift + Down = an octave
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 0) == mid - 12,
+               "Shift + Down drops an octave");
+
+        // Never scrolls outside MIDI range.
+        for (int i = 0; i < 40; ++i) r.tap (91);
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 7) >= 0 && r.s.stepRowPitch (r.proj.acts[0], 0, 7) <= 127,
+               "rows stay inside 0..127 at the top");
+    }
+
+    // --- Drum + Mono ---------------------------------------------------------
+    {
+        Rig r;
+        r.proj.acts[0].mode = Mode::Drum;
+        addDrumLanes (r.proj.acts[0]);
+        r.s.sync (r.proj, r.ctx);
+        r.press (padId (1, 0));
+        const auto* add = r.first (Command::Type::AddNote);
+        CHECK (add != nullptr && add->pitch == 38, "Drum STEP row 1 is the second lane (snare)");
+        r.release (padId (1, 0));
+        r.tap (91);   // Up scrolls lanes (10 lanes => lanes 2..9 visible max)
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 0) == 38, "Up scrolls drum lanes by one");
+        for (int i = 0; i < 5; ++i) r.tap (91);
+        CHECK (r.s.stepRowPitch (r.proj.acts[0], 0, 7) == 51, "drum scroll stops at the last lane");
+
+        Rig m;
+        m.proj.acts[0].mode = Mode::Mono;
+        m.tap (padId (0, 0));
+        m.tap (padId (3, 0));
+        CHECK (m.proj.acts[0].steps[0].notes.size() == 1, "Mono: a second pad in the column replaces the note");
+    }
+
+    // --- KEYS view -----------------------------------------------------------
+    {
+        Rig r;
+        r.tap (97);   // ViewKeys on X
+        CHECK (r.s.getView() == View::Keys, "KEYS view button");
+        const int p00 = r.s.keysPitch (r.proj, 0, 0, 0);
+        CHECK (p00 == 48, "KEYS: bottom-left is C3 (48) in C major");
+        CHECK (r.s.keysPitch (r.proj, 0, 0, 1) == 50, "KEYS: one pad right is the next scale note");
+        CHECK (r.s.keysPitch (r.proj, 0, 1, 0) == 53, "KEYS: one row up is a fourth (3 scale steps)");
+        r.tap (91);   // Up = octave
+        CHECK (r.s.keysPitch (r.proj, 0, 0, 0) == 60, "KEYS: Up is an octave");
+        r.proj.acts[0].mode = Mode::Drum;
+        addDrumLanes (r.proj.acts[0]);
+        CHECK (r.s.keysPitch (r.proj, 0, 0, 0) == 36 && r.s.keysPitch (r.proj, 0, 0, 1) == 38
+            && r.s.keysPitch (r.proj, 0, 1, 0) == 41 && r.s.keysPitch (r.proj, 0, 4, 0) == -1,
+               "KEYS: drum lanes on a 4x4 block");
+        r.press (padId (0, 0));
+        CHECK (r.cmds.empty(), "KEYS pads produce no UI commands (the hub plays them)");
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 0)] == (Rgb { 0, 127, 0 }), "KEYS: a held pad lights green");
+    }
+
+    // --- ACTS view -----------------------------------------------------------
+    {
+        Rig r;
+        r.tap (95);   // Session = ACTS on X
+        CHECK (r.s.getView() == View::Acts, "ACTS view button");
+        r.press (padId (7, 2));
+        const auto* sel = r.first (Command::Type::SelectAct);
+        CHECK (sel != nullptr && sel->value == 2, "ACTS: top row picks Act C");
+        r.press (padId (6, 1));
+        const auto* cp = r.first (Command::Type::CopyAct);
+        CHECK (cp != nullptr && cp->act == 2 && cp->value == 9, "ACTS: hold C + tap J copies C to J");
+        CHECK (! r.has (Command::Type::SelectAct), "ACTS: the copy target is not selected");
+        r.release (padId (6, 1));
+        r.release (padId (7, 2));
+        r.tap (padId (4, 3));
+        CHECK (r.first (Command::Type::SelectBlock) && r.first (Command::Type::SelectBlock)->value == 11,
+               "ACTS: block rows pick Block L");
+        r.tap (padId (3, 2));
+        CHECK (r.first (Command::Type::SetMode) && r.first (Command::Type::SetMode)->value == (int) Mode::Drum,
+               "ACTS: mode pads");
+        r.tap (padId (3, 6));
+        CHECK (r.first (Command::Type::SetActLength) && r.first (Command::Type::SetActLength)->value == 32,
+               "ACTS: length pads");
+    }
+
+    // --- Rendering -----------------------------------------------------------
+    {
+        Rig r;
+        Note n; n.pitch = r.s.stepRowPitch (r.proj.acts[0], 0, 0); n.velocity = 1.0f;
+        r.s.sync (r.proj, r.ctx);
+        n.pitch = r.s.stepRowPitch (r.proj.acts[0], 0, 0);
+        r.proj.acts[0].steps[2].notes.push_back (n);
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (0, 2)] == rgbFromARGB (palette::kPoly, 1.0f), "a full-velocity note lights in the mode colour");
+        CHECK (f[(size_t) padId (0, 3)] != f[(size_t) padId (0, 2)], "empty cells differ from notes");
+        r.ctx.playing = true; r.ctx.playStep = 5;
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (4, 5)] == (Rgb { 20, 20, 20 }), "the playhead column lights");
+        CHECK (f[90] == Rgb {} && f[101] == Rgb {} && f[10] == Rgb {}, "Pro-only LEDs stay dark on an X");
+        r.proj.acts[0].length = 4;
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (2, 6)] == Rgb {}, "steps past the Act length are dark");
+    }
+
+    // --- LinnStrument note lights ---------------------------------------------
+    {
+        using namespace gridtheory::linnstrument;
+        std::vector<Msg> out;
+        appendNrpn (out, 1, 203, 1);
+        CHECK (out.size() == 6, "NRPN is six CCs");
+        CHECK (out[0] == (Msg { 0xB0, 99, 1 }) && out[1] == (Msg { 0xB0, 98, 75 }), "NRPN 203 = MSB 1, LSB 75");
+        CHECK (out[2] == (Msg { 0xB0, 6, 0 }) && out[3] == (Msg { 0xB0, 38, 1 }), "NRPN value 1");
+        CHECK (out[4] == (Msg { 0xB0, 101, 127 }) && out[5] == (Msg { 0xB0, 100, 127 }), "NRPN deselect");
+
+        const auto cMaj = lightsFor (Scale::Major, 0, nullptr);
+        CHECK (cMaj.main[0] && cMaj.main[2] && cMaj.main[4] && ! cMaj.main[1] && ! cMaj.main[6], "C major main lights");
+        CHECK (cMaj.accent[0] && ! cMaj.accent[7], "root accent");
+        const auto aMin = lightsFor (Scale::NaturalMinor, 9, nullptr);
+        CHECK (aMin.main == cMaj.main && aMin.accent[9], "A minor shares C major's notes, accents A");
+
+        out.clear();
+        diffLights (cMaj, cMaj, false, 1, out);
+        CHECK (out.empty(), "unchanged lights send nothing");
+        diffLights (cMaj, aMin, false, 1, out);
+        CHECK (out.size() == 12, "C->A accent change: two NRPNs");
+        out.clear();
+        diffLights (cMaj, cMaj, true, 1, out);
+        CHECK (out.size() == 24 * 6, "forced refresh sends all 24");
+        std::array<bool, 12> g7 {}; g7[7] = g7[11] = g7[2] = g7[5] = true;
+        CHECK (lightsFor (Scale::Major, 0, &g7).accent == g7, "chord tones as accent");
+        CHECK (isLinnStrumentPort ("LinnStrument MIDI") && ! isLinnStrumentPort ("LPX MIDI"), "LinnStrument port name");
+    }
+
+    // ---- Older models: byte vectors from the manuals' own worked examples ----
+    {
+        // Port names.
+        CHECK (modelForPortName ("Launchpad MK2") == Model::Mk2, "port: Launchpad MK2");
+        CHECK (modelForPortName ("2- Launchpad MK2") == Model::Mk2, "port: MK2 with a device-id prefix");
+        CHECK (modelForPortName ("Launchpad Pro (Standalone Port)") == Model::ProMk1, "port: 2015 Pro");
+        CHECK (modelForPortName ("Launchpad S") == Model::Legacy && modelForPortName ("Launchpad Mini") == Model::Legacy
+                && modelForPortName ("Launchpad") == Model::Legacy && modelForPortName ("Launchpad Mini MK2") == Model::Legacy,
+               "port: Launchpad / S / Mini MK1-2 share the original protocol");
+        CHECK (modelForPortName ("Launchpad Pro MK3 LPProMK3 MIDI") == Model::ProMk3, "port: Linux-style MK3 name");
+        CHECK (modelForPortName ("Launchpad X LPX DAW In") == Model::None, "port: Linux-style DAW port still rejected");
+        CHECK (modelForPortName ("Launchpad Mini MK3 LPMiniMK3 MIDI") == Model::MiniMk3, "port: Linux-style Mini MK3");
+        CHECK (modelForPortName ("Keystep") == Model::None, "port: unrelated device");
+
+        // The 2015 Pro's Programmer layout is on the Standalone pair.
+        CHECK (preferredPortIndex (Model::ProMk1, { "Launchpad Pro (Live Port)", "Launchpad Pro (Standalone Port)",
+                                                    "Launchpad Pro (MIDI Port)" }) == 1, "Pro 2015: Standalone port by name");
+        CHECK (preferredPortIndex (Model::ProMk1, { "Launchpad Pro", "MIDIIN2 (Launchpad Pro)", "MIDIIN3 (Launchpad Pro)" }) == 1,
+               "Pro 2015: second port when none is named Standalone");
+        CHECK (preferredPortIndex (Model::X, { "LPX MIDI" }) == 0, "other models: first port");
+
+        // Launchpad / S (S reference p13): red = 0Fh, green = 3Ch, amber = 3Fh.
+        CHECK (legacyColourByte ({ 127, 0, 0 }) == 0x0F && legacyColourByte ({ 0, 127, 0 }) == 0x3C
+                && legacyColourByte ({ 127, 127, 0 }) == 0x3F && legacyColourByte ({}) == 0x0C,
+               "legacy colours match the manual (off = 0Ch, copy flags set)");
+        CHECK (legacyColourByte ({ 3, 3, 3 }) == 0x0C, "legacy: near-black empty pad stays dark");
+        // "second-from-bottom left grid LED red: 90h 60h 0Fh"
+        CHECK (legacyNoteForId (padId (1, 0)) == 0x60, "legacy X-Y: second row from bottom, left = 60h");
+        CHECK (legacyNoteForId (padId (7, 0)) == 0x00 && legacyNoteForId (rightColumnId (0)) == 0x78
+                && legacyNoteForId (rightColumnId (7)) == 0x08, "legacy X-Y: top-left 00h, round buttons col 8");
+        CHECK (idFromWire (Model::Legacy, false, 0x00) == padId (7, 0) && idFromWire (Model::Legacy, false, 0x78) == 19
+                && idFromWire (Model::Legacy, false, 0x60) == 21, "legacy input decodes X-Y notes");
+        CHECK (idFromWire (Model::Legacy, true, 104) == 91 && buttonForId (Model::Legacy, idFromWire (Model::Legacy, true, 106)).button
+                == Button::Left, "legacy: CC 104 = cursor up (leftmost), CC 106 = cursor left");
+        {
+            Frame prev {}, next {};
+            next[(size_t) padId (1, 0)] = { 127, 0, 0 };
+            next[93] = { 0, 127, 0 };
+            auto msgs = ledUpdateMessages (Model::Legacy, prev, next, false);
+            CHECK (msgs.size() == 2, "legacy diff sends only the two changed LEDs");
+            bool sawPad = false, sawCursor = false;
+            for (auto& m : msgs)
+            {
+                sawPad    |= m == std::vector<uint8_t> { 0x90, 0x60, 0x0F };   // manual example, verbatim
+                sawCursor |= m == std::vector<uint8_t> { 0xB0, 0x6A, 0x3C };   // "cursor left LED green"
+            }
+            CHECK (sawPad && sawCursor, "legacy LED bytes are the manual's examples");
+            CHECK (ledUpdateMessages (Model::Legacy, prev, next, true).size() == 80, "legacy full refresh = 64 + 8 + 8");
+            auto open = openMessages (Model::Legacy);
+            CHECK (open.size() == 2 && open[0] == (std::vector<uint8_t> { 0xB0, 0, 0 }) && open[1] == (std::vector<uint8_t> { 0xB0, 0, 1 }),
+                   "legacy open: reset then X-Y layout");
+        }
+
+        // MK2 (reference 1.03): Session layout select, RGB SysEx 0Bh, top row LEDs 104..111.
+        {
+            CHECK (openMessages (Model::Mk2)[0] == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x18, 0x22, 0x00, 0xF7 }),
+                   "MK2: select Session layout");
+            CHECK (idFromWire (Model::Mk2, false, 81) == 81 && idFromWire (Model::Mk2, false, 89) == 89
+                    && idFromWire (Model::Mk2, true, 106) == 93 && idFromWire (Model::Mk2, false, 90) == -1,
+                   "MK2: Session layout notes map straight through, top row is CC 104..111");
+            CHECK (buttonForId (Model::Mk2, 93).button == Button::Left && buttonForId (Model::Mk2, 98).button == Button::Shift,
+                   "MK2: cursor left, Mixer = Shift");
+            Frame prev {}, next {};
+            next[94] = { 127, 0, 127 };
+            auto msgs = ledUpdateMessages (Model::Mk2, prev, next, false);
+            CHECK (msgs.size() == 1 && msgs[0] == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x18, 0x0B, 107, 63, 0, 63, 0xF7 }),
+                   "MK2: RGB 0..63, top-row LED index 107 for cursor right");
+            CHECK (ledUpdateMessages (Model::Mk2, prev, next, true).size() == 1, "MK2: 80 LEDs fit one message (limit 80)");
+            CHECK (! padsSendVelocity (Model::Mk2) && ! padsSendVelocity (Model::Legacy) && padsSendVelocity (Model::ProMk1),
+                   "fixed-velocity families per their manuals");
+            CHECK (! padsSendVelocity (Model::MiniMk3) && padsSendVelocity (Model::X) && padsSendVelocity (Model::ProMk3),
+                   "Mini MK3 has no velocity (Novation comparison table); X and Pro MK3 do");
+        }
+
+        // Launchpad Pro 2015 (reference 1.01).
+        {
+            CHECK (openMessages (Model::ProMk1)[0] == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x10, 0x2C, 0x03, 0xF7 }),
+                   "Pro 2015: select Programmer layout");
+            // "light the cursor left LED pink, in Programmer layout: controller 5Dh (93)"
+            CHECK (buttonForId (Model::ProMk1, 93).button == Button::Left && buttonForId (Model::ProMk1, 91).button == Button::Up,
+                   "Pro 2015: top row is Up Down Left Right (CC 93 = left)");
+            CHECK (buttonForId (Model::ProMk1, 80).button == Button::Shift && buttonForId (Model::ProMk1, 60).button == Button::Undo
+                    && buttonForId (Model::ProMk1, 50).button == Button::Clear && buttonForId (Model::ProMk1, 1).button == Button::Rec
+                    && buttonForId (Model::ProMk1, 3).button == Button::Mute && buttonForId (Model::ProMk1, 2).button == Button::None,
+                   "Pro 2015: Shift / Undo / Delete / Record Arm / Mute; Track Select unmapped");
+            CHECK (idExists (Model::ProMk1, 99) && ! idExists (Model::ProMk1, 90) && ! idExists (Model::ProMk1, 101)
+                    && idExists (Model::ProMk1, 10) && idExists (Model::ProMk1, 8), "Pro 2015 LED set");
+            Frame prev {}, next {};
+            auto full = ledUpdateMessages (Model::ProMk1, prev, next, true);
+            CHECK (full.size() == 2, "Pro 2015 full refresh: 97 LEDs split at 78 per message");
+            CHECK (full[0][6] == 0x0B && (full[0].size() - 8) == 78 * 4, "Pro 2015: first message holds 78 RGB groups");
+        }
+
+        // Smaller models have no logo LED; the renderer blacks out missing ids.
+        CHECK (! idExists (Model::Mk2, 99) && ! idExists (Model::Legacy, 99) && idExists (Model::X, 99), "logo LED per model");
+        {
+            auto pStore = freshProject();
+            auto& p = *pStore;
+            Surface lp (Model::Legacy);
+            Context ctx;
+            Frame f {};
+            lp.sync (p, ctx);
+            lp.render (p, ctx, f);
+            CHECK (f[99] == Rgb {} && f[90] == Rgb {} && f[1] == Rgb {}, "legacy render leaves non-existent LEDs dark");
+        }
+    }
+
+
+    // --- v0.11 views: view buttons ---
+    {
+        Rig r;   // X: 95 ACTS (Session), 96 STEP, 97 KEYS, 98 SHIFT
+        CHECK (r.s.getView() == View::Step, "starts in STEP");
+        r.tap (96); CHECK (r.s.getView() == View::Note, "STEP again = NOTE");
+        r.tap (96); CHECK (r.s.getView() == View::Step, "and back to STEP");
+        r.press (98); r.tap (96); r.release (98);
+        CHECK (r.s.getView() == View::Mod, "SHIFT + STEP = MOD");
+        r.tap (95); CHECK (r.s.getView() == View::Acts, "ACTS");
+        r.tap (95); CHECK (r.s.getView() == View::Arrange, "ACTS again = ARRANGE");
+        r.press (98); r.tap (95); r.release (98);
+        CHECK (r.s.getView() == View::Gen, "SHIFT + ACTS = GEN");
+        r.tap (97); r.tap (97);
+        CHECK (r.s.getView() == View::Scale, "KEYS again = SCALE");
+
+        Rig pro; pro.s.setModel (Model::ProMk3);
+        pro.tap (95); CHECK (pro.s.getView() == View::Gen, "Pro MK3 Chord button = GEN");
+        pro.tap (96); CHECK (pro.s.getView() == View::Mod, "Pro MK3 Custom button = MOD");
+        pro.tap (98); CHECK (pro.s.getView() == View::Arrange, "Pro MK3 Projects button = ARRANGE");
+    }
+
+    // --- NOTE view: per-step levels, per-note targets, ramps ---
+    {
+        Rig r;
+        auto& a = r.proj.acts[0];
+        for (int s = 0; s < 5; ++s) { Note n; n.pitch = 60; a.steps[(size_t) s].notes.push_back (n); }
+        r.s.setView (View::Note);
+        r.tap (padId (7, 2));
+        auto* c = r.first (Command::Type::SetStepParam);
+        CHECK (c != nullptr && c->step == 2 && c->value == (int) NoteParam::Velocity && std::abs (c->f - 1.0f) < 1e-4f,
+               "NOTE: top row = full velocity on that step");
+        r.tap (padId (3, 6));
+        CHECK (! r.has (Command::Type::SetStepParam), "NOTE: velocity needs a note on the step");
+
+        r.tap (padId (0, 3));   // NUDGE
+        CHECK (r.s.getNoteParam() == NoteParam::Nudge, "bottom row picks the parameter");
+        r.tap (padId (4, 6));
+        c = r.first (Command::Type::SetStepParam);
+        CHECK (c != nullptr && c->step == 6 && std::abs (c->f) < 1e-4f, "NUDGE row 4 = centre, no note needed");
+
+        r.tap (padId (0, 0));   // back to VEL, then hold step 0 low and tap step 4 high
+        r.press (padId (1, 0));
+        r.press (padId (7, 4));
+        int n = 0; float lo = 2.0f, hi = -1.0f;
+        for (auto& cc : r.cmds)
+            if (cc.type == Command::Type::SetStepParam) { ++n; lo = juce::jmin (lo, cc.f); hi = juce::jmax (hi, cc.f); }
+        CHECK (n == 5 && std::abs (lo - 1.0f / 7.0f) < 1e-4f && std::abs (hi - 1.0f) < 1e-4f, "hold + tap ramps velocity across the steps");
+        r.release (padId (7, 4)); r.release (padId (1, 0));
+
+        r.tap (padId (0, 6));   // SLIDE is Mono only
+        CHECK (r.s.getNoteParam() != NoteParam::Slide, "SLIDE cannot be picked outside Mono");
+    }
+
+    // --- GEN view ---
+    {
+        Rig r;
+        auto& a = r.proj.acts[0];
+        a.mode = Mode::Drum;
+        addDrumLanes (a);
+        r.s.setView (View::Gen);
+        r.tap (padId (0, 0));
+        auto* c = r.first (Command::Type::Gen);
+        CHECK (c != nullptr && c->value == (int) GenAction::Dice, "GEN: bottom-left = DICE");
+        r.tap (padId (0, 2));
+        CHECK (r.first (Command::Type::Gen) && r.first (Command::Type::Gen)->value == (int) GenAction::Thin, "Drum: THIN");
+        r.tap (padId (5, 7));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Density && std::abs (c->f - 1.0f) < 1e-4f, "Drum: density fader");
+        r.tap (padId (7, 1));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Style && c->value == 1, "Drum: style pads");
+
+        a.mode = Mode::Arp;
+        r.tap (padId (0, 0));
+        CHECK (! r.has (Command::Type::Gen), "Arp: no generator");
+        r.tap (padId (0, 4));
+        CHECK (r.first (Command::Type::Gen) && r.first (Command::Type::Gen)->value == (int) GenAction::Mutate, "Arp: transforms still work");
+
+        a.mode = Mode::Mono;
+        r.tap (padId (7, 2));
+        CHECK (! r.has (Command::Type::SetGen), "Mono: no CHORDS role");
+        r.tap (padId (3, 7));
+        c = r.first (Command::Type::SetGen);
+        CHECK (c != nullptr && c->arg == (int) GenField::Length && c->value == 16, "pitched: register length row");
+    }
+
+    // --- MOD view: CC lane values, LFO settings, drawing ---
+    {
+        Rig r;
+        r.s.setView (View::Mod);
+        CHECK (r.s.getModTarget() == 4, "MOD starts on CC lane 1");
+        r.tap (padId (7, 2));
+        auto* c = r.first (Command::Type::SetCc);
+        CHECK (c != nullptr && c->step == 2 && c->value == 0 && c->arg == 127, "CC: top row = 127");
+
+        r.tap (padId (0, 0));
+        CHECK (r.s.getModTarget() == 0 && ! r.s.isLfoDrawing(), "LFO 1 settings");
+        r.tap (padId (7, 3));
+        c = r.first (Command::Type::SetLfo);
+        CHECK (c != nullptr && c->value == 0 && c->arg == (int) LfoField::Shape && c->step == 3, "LFO shape row");
+        r.tap (padId (4, 1));
+        c = r.first (Command::Type::SetLfo);
+        CHECK (c != nullptr && c->arg == (int) LfoField::Target && c->step == 1, "LFO target: velocity");
+
+        r.tap (padId (0, 0));   // again: draw
+        CHECK (r.s.isLfoDrawing() && r.has (Command::Type::SetLfo), "tap the LFO again to draw (turns the shape to Drawn)");
+        r.tap (padId (7, 5));
+        c = r.first (Command::Type::SetLfo);
+        CHECK (c != nullptr && c->arg == (int) LfoField::Point && c->step == 5 && std::abs (c->f - 1.0f) < 1e-4f,
+               "drawing: top row = +1 at that point");
+        r.tap (padId (1, 5));
+        CHECK (r.first (Command::Type::SetLfo) && std::abs (r.first (Command::Type::SetLfo)->f + 1.0f) < 1e-4f,
+               "drawing: bottom row = -1");
+        CHECK (std::abs (lfoLevelValue (4)) < 1e-6f, "row 4 is the centre line");
+    }
+
+    // --- SCALE view ---
+    {
+        Rig r;
+        r.s.setView (View::Scale);
+        r.tap (padId (6, 4));
+        CHECK (r.first (Command::Type::SetKey) && r.first (Command::Type::SetKey)->value == 7, "white keys: G");
+        r.tap (padId (7, 1));
+        CHECK (r.first (Command::Type::SetKey) && r.first (Command::Type::SetKey)->value == 1, "black keys: C#");
+        r.tap (padId (3, 0));
+        CHECK (r.first (Command::Type::SetScale) && r.first (Command::Type::SetScale)->value == (int) kScalePads[8],
+               "second scale row");
+        r.tap (padId (1, 0));
+        auto* c = r.first (Command::Type::SetAssist);
+        CHECK (c != nullptr && c->arg == (int) AssistField::On && c->value == 1, "chord assist on");
+    }
+
+    // --- STEP with chord assist: a tap stamps a chord and auditions it ---
+    {
+        Rig r;
+        r.proj.chordAssistOn = true;
+        r.tap (padId (0, 0));
+        int auditions = 0;
+        for (auto& c : r.cmds) auditions += c.type == Command::Type::Audition ? 1 : 0;
+        CHECK (r.has (Command::Type::StampChord) && auditions == 3, "chord assist stamps a triad");
+        CHECK (chordAssistRowOffsets (1, 0, Scale::Major) == std::vector<int> ({ 0, 2, 4, 6 }), "7th offsets");
+        CHECK (chordAssistRowOffsets (0, 1, Scale::Major) == std::vector<int> ({ 2, 4, 7 }), "first inversion lifts the root an octave");
+    }
+
+    // --- ARRANGE: paint Acts into Block cells ---
+    {
+        Rig r;
+        r.ctx.focusAct = 2;
+        r.s.setView (View::Arrange);
+        r.tap (padId (7, 0));
+        auto* c = r.first (Command::Type::SetBlockCell);
+        CHECK (c != nullptr && c->step == 0 && c->arg == 2, "the focused Act is the default brush");
+        // New Blocks hold one Act, so cell 9 is past the end: painting it
+        // grows the sequence to 10 cells.
+        CHECK (r.proj.blocks[0].length == 1, "new Blocks start with one cell");
+        r.tap (padId (0, 3));   // brush = Act L (row 0 = Acts I..P)
+        r.tap (padId (6, 1));
+        c = r.first (Command::Type::SetBlockCell);
+        CHECK (c != nullptr && c->step == 9 && c->arg == 11, "brush pads pick the Act");
+        auto* g = r.first (Command::Type::SetBlockLength);
+        CHECK (g != nullptr && g->arg == 10, "painting past the end grows the Block to that cell");
+        r.proj.blocks[0].length = 10;
+        r.proj.blocks[0].cells[9].actIndex = 11;
+        r.tap (padId (6, 1));
+        c = r.first (Command::Type::SetBlockCell);
+        CHECK (c != nullptr && c->arg == kBlockCellEmpty, "tapping the same Act again empties the cell");
+        CHECK (r.first (Command::Type::SetBlockLength) == nullptr, "a tap inside the Block does not resize it");
+        r.tap (padId (3, 0));   // BLANK brush
+        r.tap (padId (7, 2));
+        c = r.first (Command::Type::SetBlockCell);
+        CHECK (c != nullptr && c->arg == kBlockCellBlank, "BLANK brush");
+    }
+
+    // --- ACTS: START pads on an empty Act ---
+    {
+        Rig r;
+        r.s.setView (View::Acts);
+        r.tap (padId (2, 6));
+        auto* c = r.first (Command::Type::StartFrom);
+        CHECK (c != nullptr && c->value == (int) StartKind::Chords, "START: Beat / Bass / Chords / Melody");
+    }
+
+    // --- Text scrolling + brightness: the manuals' own byte examples ---
+    {
+        // Mini [MK3] reference p.20: "Hello World", looping, 7 pads/s, palette 25h.
+        const std::vector<uint8_t> hello { 0xF0, 0x00, 0x20, 0x29, 0x02, 0x0D, 0x07, 0x01, 0x07, 0x00, 0x25,
+                                           0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20, 0x57, 0x6F, 0x72, 0x6C, 0x64, 0xF7 };
+        CHECK (textScrollSysex (Model::MiniMk3, "Hello World", true, 7, paletteColourSpec (0x25)) == hello,
+               "Mini MK3 text scroll matches the reference example");
+        auto helloX = hello; helloX[5] = 0x0C;   // X reference p.23: same example, product 0Ch
+        CHECK (textScrollSysex (Model::X, "Hello World", true, 7, paletteColourSpec (0x25)) == helloX,
+               "X text scroll matches its reference example");
+        CHECK (stopTextScrollSysex (Model::MiniMk3) == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x07, 0xF7 }),
+               "empty 07h stops a scroll");
+        const auto rgb = textScrollSysex (Model::MiniMk3, "A", false, -2, rgbColourSpec ({ 127, 0, 64 }));
+        CHECK (rgb == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x07, 0x00, 0x7E, 0x01, 127, 0, 64, 'A', 0xF7 }),
+               "negative speed = value + 80h (scrolls left to right); RGB colourspec 01 r g b");
+        CHECK (textScrollSysex (Model::MiniMk3, "a\xc3\xa9" "b", false, 10, paletteColourSpec (3)).size() == 14,
+               "non-ASCII bytes are dropped (SysEx data stays below 80h)");
+        CHECK (textScrollSysex (Model::ProMk3, "X", false, 7, paletteColourSpec (3)).empty()
+                && stopTextScrollSysex (Model::Mk2).empty(),
+               "no text scroll where the reference has none (Pro MK3, older models)");
+
+        // Brightness p.22: header 08 <brightness> F7; readback header 08 F7.
+        CHECK (brightnessSysex (Model::MiniMk3, 127) == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x08, 127, 0xF7 }),
+               "Mini MK3 brightness");
+        CHECK (brightnessReadbackSysex (Model::X) == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0C, 0x08, 0xF7 }),
+               "X brightness readback request");
+        const uint8_t reply[] { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x08, 0x40, 0xF7 };
+        CHECK (parseBrightnessReply (Model::MiniMk3, reply, 9) == 0x40, "readback reply carries the value");
+        CHECK (parseBrightnessReply (Model::X, reply, 9) == -1, "a reply from another product is ignored");
+        const uint8_t other[] { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x0E, 0x01, 0xF7 };
+        CHECK (parseBrightnessReply (Model::MiniMk3, other, 9) == -1, "other replies are ignored");
+        CHECK (brightnessSysex (Model::ProMk3, 64).empty(), "no brightness message for the Pro MK3");
+        CHECK (brightnessForLevel (1) == 0 && brightnessForLevel (8) == 127, "8 levels span 0..127");
+    }
+
+    // --- Entry velocity picker (Shift + pad in STEP / KEYS) ---
+    {
+        Rig r;
+        r.s.setModel (Model::MiniMk3);
+        r.ctx.velocityPicker = true;
+        r.ctx.entryVelocity  = 100;
+        CHECK (entryVelocityLevel (100) == 5 && entryVelocityLevel (127) == 7 && entryVelocityLevel (1) == 0,
+               "nearest picker column");
+        r.press (98);   // User = Shift on the Mini MK3
+        CHECK (r.s.velocityPickerShown (r.ctx), "Shift in STEP shows the picker");
+        r.tap (padId (3, 2));
+        auto* c = r.first (Command::Type::SetEntryVelocity);
+        CHECK (c != nullptr && c->value == kEntryVelocities[2], "column picks the level");
+        CHECK (! r.has (Command::Type::AddNote) && r.proj.acts[0].steps[2].notes.empty(), "picking places no note");
+
+        Frame f {};
+        r.s.render (r.proj, r.ctx, f);
+        CHECK (f[(size_t) padId (5, 5)] == (Rgb { 127, 127, 127 }) && f[(size_t) padId (7, 0)] == Rgb(),
+               "staircase: chosen column topped white, nothing above column 0");
+        r.release (98);
+        CHECK (! r.s.velocityPickerShown (r.ctx), "releasing Shift hides it");
+        r.tap (padId (3, 2), 100.0f / 127.0f);
+        CHECK (r.has (Command::Type::AddNote), "after Shift, pads add notes again");
+
+        Rig x;   // a velocity-sensitive X: no picker, Shift + pad is unchanged
+        x.ctx.velocityPicker = false;
+        x.press (98);
+        x.tap (padId (3, 2));
+        CHECK (! x.has (Command::Type::SetEntryVelocity) && ! x.s.velocityPickerShown (x.ctx),
+               "no picker on a velocity-sensitive Launchpad");
+    }
+
+    // --- Announcements for text scrolling ---
+    {
+        Rig r;
+        r.ctx.focusAct = 1;
+        r.s.sync (r.proj, r.ctx);
+        (void) r.s.takeAnnouncement();
+        r.tap (96);   // STEP again: NOTE
+        CHECK (r.s.takeAnnouncement() == "NOTE B", "view change names the view and the Act");
+        CHECK (r.s.takeAnnouncement().empty(), "taking it clears it");
+        r.tap (padId (0, 1));
+        CHECK (r.s.takeAnnouncement() == "GATE", "NOTE parameter change");
+        r.tap (95);   // ACTS
+        CHECK (r.s.takeAnnouncement() == "ACTS", "Act-wide views carry no letter");
+    }
+
+    if (failures == 0) { std::cout << "all launchpad tests passed\n"; return 0; }
+    std::cout << failures << " failure(s)\n";
+    return 1;
+}

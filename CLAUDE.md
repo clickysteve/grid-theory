@@ -360,6 +360,386 @@ overshooting the cycle end by <= 1e-9 ppq is trimmed back to it. Tests
 loop counting in both modes and both host shapes).
 **Next:** check in Logic: swing a hat lane against a straight kick, and
 cycle a bar with a 1:2 step under both loop-counting settings.
+Generator batch (2026-12-20, v0.7.0): **GEN PANEL** (`UI/GeneratorPanel.h`)
+docks under the grid (78px, `layoutContent`), toggled by the rail's Gen
+button; right-click Gen or the panel's Tools button opens the old
+`showPatternToolsMenu`. Engine: `Source/Generators.h/.cpp`, pure + seeded
+(SplitMix64), settings per Act in `Act::gen` (`GenSettings`, serialised as
+`<Gen>`). MELODY = Turing Machine: 16-bit register, feedback bit L-1,
+flip probability 0.5*change^2 (peaks at fully random), 16 priming clocks
+(the upper bits hold the seed until flushed, so a locked loop would not yet
+repeat), NEXT = generation*len extra clocks. Pitch = low byte over the
+range in scale rows; gate = bit-reversed register byte vs density plus a
+metric bias and a downbeat anchor; SMOOTH = octave folding (keeps pitch
+class) then a hard step limit above 0.75; chord follow snaps on-beat notes
+to the chord's pitch classes (`ChordMap`, gaps inherit the last chord);
+BASS = root/fifth/octave on the chord root. BEAT = The Breakery's layered
+method (11 styles: kick weights/counts/sync ranges ported from its table,
+plus House/Techno/Electro): backbeat with displacement, 40 kick candidates
+scored against a target LHL syncopation, hats by mode (8/16/offbeat/
+shuffle), ghosts around backbeats, phrase form A / A2 / T with a fill.
+Writes only to lanes it owns by GM role (48 counts as a tom only when the
+lane is named Tom, because the default kit calls it FX); respects lane
+length. THIN / THICKEN (`thinDrums`/`fillDrums`) are DOWNBEAT's density
+moves. Editor: knob = `GenAction::Tweak` re-renders the showing version in
+place (coalesced undo "gen-tweak") when it is a generator version, else
+starts a run; DICE / NEXT add a version via `applyVariation`, whose
+`VariationRun` now carries per-version `gens` (browsing restores the
+knobs) and an `again` override (Again = Dice). `scrollToShowNotes` brings
+a generated line into view. Tests: `Tests/GeneratorTests.cpp` (new CI
+target GeneratorTests).
+Start / Inspector / CC / Rec / chord track batch (2026-12-20, v0.8.0):
+**CHORDS role**: `generateChords` (Poly): 4-chord diatonic progression
+(major/minor tables), stacked thirds, voice leading over inversions when
+smooth > 0.3, rhythm from density. `chordMapFromAct(src, targetRate)` maps
+by TIME across Acts of different rates. Chord roots come from
+`chordRootOf` (ChordTrack.h): the pc the most chord tones stack on, so
+inversions do not put the bass on the wrong note (the old code took the
+lowest note: Em/B gave a B bass). **START CARD** (`UI/StartCard.h`): over an
+empty Act (checked at ~6 Hz + refreshModeButtons); Beat/Bassline/Chords/
+Melody = `startFrom` (mode, role, follow the chord track first, match the
+chord Act's length in time, Chords 16 -> 64 steps, first Chords Act becomes
+the chord track, then Dice). The old `hasInteracted` banner is gone.
+**INSPECTOR** (`UI/InspectorPanel.h`, rail **Inspect**, docked right of the
+grid, 190px): grid owns the focus (`ActGridComponent::Focus`, stored as
+step/index/pitch and re-resolved by pitch), set by placing, edge-grab,
+right-click and **Shift-click** (plain click on a note REMOVES it, so it
+cannot select). `applyInspectorEdit` uses `pushUndoSnapshotCoalesced`
+per field+note (one undo per drag) or a plain snapshot for discrete edits.
+White outline on the focused note while open. **CC LANES**: `Act::ccLanes`
+(4 x `CcLane`: cc -1 = unset, int16 values[64], -1 = none), Act-level (NOT
+in modeStash), serialised sparsely as `<CCLanes><CC lane cc values="s:v,..">`.
+Sequencer `emitCcLanes` from the UNITY-clock branch of `onActStepAdvance`,
+once per raw (`ccLastRaw`, polymetric Acts have several unity groups),
+change-only per lane, re-sent on Act switch (`ccLastAct`) and after
+`resetPlayState`. Export: `renderCcLanes` (straight-grid time). UI: a 60px
+strip inside the grid (`ccStripHeight`/`ccStripArea`, carved in
+`gridArea()` between the page tabs and the condition strip), CC chip in the
+Act row, label click = lane/controller menu. **REC**: top-bar Rec arms
+`Sequencer::recordArmed`; processBlock captures note events into
+`recPending` (fixed array), then pushes `RecordEvent`s through a
+`juce::AbstractFifo` (512): live with the Act step position of each event's
+own sample at the publish point, or as step input from the stop branch /
+next block. Armed input is echoed to the output (not in Arp). The EDITOR
+writes notes in `drainRecording` (60 Hz): live = nearest step, overdub,
+note-off sets lengthSteps; stopped = step input at `stepRecCursor` (red
+column, `setRecordCursor`), advancing when all keys are released; one undo
+snapshot per take (take restarts when the playing flag flips). If the editor
+is closed, events are dropped when the FIFO fills. **CHORD TRACK**
+(`Source/ChordTrack.h`, shared by Sequencer + export, allocation-free):
+`Project::chordTrackAct` (Poly Act) + `Act::chordFollow` (0 off, 1
+transpose in key = shift by the root's scale degree, 2 snap to chord
+tones). Read at `fireBoundaryPpq` (host ppq of the boundary, unswung), so
+the progression runs on the host timeline across Act/Block switches; a gap
+holds the last chord. Act drag of a following Act exports the LCM of the
+Act and track durations. UI: Follow chip (hidden in Drum). Tests:
+GeneratorTests (chords, inversion roots, chord track helpers),
+SequencerSongTests 24-26, MidiExportTests 14-15.
+**Next:** check in Logic: start an empty Act from each card button; Rec a
+riff while playing and step-record a few chords while stopped; draw a CC 74
+ramp into a synth; make A the chord track and set a Mono riff to Transpose.
+Breakery batch (2026-12-21, v0.9.0): **BREAKERY** = second Drum engine in
+the GEN panel (`GenSettings::drumEngine` 1; 0 = BEAT). `Source/Breakery.h/
+.cpp` ports The Breakery's (MIT) groove engine from TS: foundation
+(backbeat displacement, kick generate-and-test vs LHL syncopation, floor
+kick), support (hat/ride timekeeper, accent cycles, open lifts, ghosts,
+32nd drags, perc), phrase plan A / A2 / B / T (chop recipes), fills (run,
+displace, drop, stutter, chop, roll), toms, velocity performance. Own RNG
+(Mulberry32 + FNV-named streams), so it is deterministic per seed. 11
+recipes (`brkRecipe`) with knobs brkDensity/Complexity/Sync/Ghosts/
+Variation/Fills/Toms, all in `<Gen>`. Recipe picks live in the Beat role
+box under a "Breakery" heading (ids 100+); picking one loads its default
+knobs. **Doesn't take over**: `brkLayers` bitmask (kick/snare/cymbals/
+toms/perc, Drums button menu, at least one stays on); writes only owned
+lanes the kit has, never lane 48 unless named Tom, never touches length,
+lane length/rate/swing or unknown lanes. Sub-step strokes become a ratchet
+(2..4) only when that drum is the step's only note, otherwise dropped
+(ratchet is per step, not per lane). Bars = (len+15)/16 clamped 1..4,
+laneLength respected. Tests in GeneratorTests (determinism, every recipe x
+24 seeds, phrase plans, fills, layers, ratchet rule, short lanes).
+Grid Theory stays MIDI only; drum SOUNDS = a separate Breakery/Clatter
+instrument plugin later (Steve, 2026-12-21).
+**Next:** check in Logic: pick a Breakery recipe on a Drum Act, Dice a few,
+turn Drums to cymbals only over a hand-played kick, try Breakcore rolls.
+
+Hardware controllers batch (2026-12-20, v0.9.0): **LAUNCHPAD** (Pro MK3,
+X, Mini MK3) driven directly in programmer mode, no DAW routing. Layers:
+`Source/Controllers/LaunchpadProtocol.h` (pure bytes: SysEx header
+F0 00 20 29 02 <0E Pro|0C X|0D Mini>, cmd 0E = programmer/live, cmd 03 type
+3 = RGB LED specs, diffed per frame and split at 106/81 specs per message;
+port-name detection rejects the DAW/DIN ports; per-model button tables),
+`LaunchpadSurface.h/.cpp` (pure model: STEP / KEYS / ACTS views, `handle()`
+turns pad events into `Command`s, `render()` builds a 110-LED frame; no
+JUCE devices, fully unit-tested in `Tests/LaunchpadTests.cpp`, CI target
+LaunchpadTests), `ControllerHub.h/.cpp` (owned by the processor: 30 Hz
+message-thread timer, hot-plug scan every ~1.5 s, MIDI-thread input pushes
+into an AbstractFifo; commands applied OUTSIDE the state lock with the
+usual undo snapshot first, frame rendered under it). KEYS pads are played
+straight from the MIDI thread through `processor.injectLiveNote` (lock-free
+fifo drained at the top of processBlock into `incoming`, so Rec and Arp see
+them exactly like keyboard input; echoed to the output unless muted, armed
+or in Arp). One instance owns the hardware at a time (process-wide
+registry; the editor that opens last claims it; Settings > Controllers
+moves it). Device prefs are machine-level (PropertiesFile "Grid Theory
+Controllers"), not project state. Editor polls
+`getControllerEditVersion()` to refresh after hardware edits and draws the
+pad window on the grid (`ActGridComponent::setControllerWindow`). Mode
+colours moved to `Source/Palette.h` so grid and pads match.
+**LINNSTRUMENT**: optional scale lights via NRPN 203..226 (main / accent
+note lights per pitch class) on channel 1, diffed, accent = root or the
+chord track's chord while playing. Off by default (overwrites the user's
+LinnStrument note-light preset).
+Untested on real hardware at the time of writing.
+Older Launchpads + Pro MK3 map fix (2026-12-21, v0.10.0): **RULE: every
+controller byte and button label comes from the vendor's manual, never
+from memory.** The v0.9.0 Pro MK3 map was written from memory and had its
+two bottom rows swapped (Track Select is CC 101..108, the row touching the
+grid; Record Arm..Stop Clip is CC 1..8 below it), so Track Select 1 toggled
+Rec and Record Arm picked Act A. Fixed by pairing each user guide's hardware
+photo with the programmer's reference layout figure; the per-model sources
+are listed in the LaunchpadProtocol.h header and button-map comment.
+**NEW MODELS**: `Model::ProMk1` (2015 Pro: header 02 10, Programmer layout
+2C 03, RGB 0B groups 0..63 x78, side LED 99, Standalone port preferred via
+`preferredPortIndex`), `Model::Mk2` (header 02 18, Session layout 22 00,
+grid/right column are notes 11..89, top row CC 104..111, RGB 0B x80),
+`Model::Legacy` (original Launchpad, S, Mini MK1/MK2: no SysEx; reset
+B0 00 00, X-Y layout B0 00 01, note = 16*row + col with row 0 at the top,
+colour byte 16*green + red + 12). Internal ids stay the MK3 programmer
+numbering; `idFromWire` / `legacyNoteForId` / the MK2 104..111 offset
+translate at the edge. `openMessages` / `closeMessages` /
+`ledUpdateMessages` return raw messages (SysEx or 3-byte), sent by
+`ControllerHub::sendRaw`. `buttonTable(model)` is the single per-model
+button map; every labelled duplicate lights with its function. MK2 and
+Legacy pads always send velocity 127 per their manuals, so the hub
+substitutes `kFixedPadVelocity` (100). Settings device menu labels each
+port with its detected model. Tests use the manuals' worked examples as
+byte vectors (e.g. S: `90 60 0F`, `B0 6A 3C`; MK2 Session select; Pro 2015
+Programmer select, "cursor left = CC 93").
+**PLINKY** (researched, nothing built): its firmware (plinky_public) has no
+host-controlled LED or grid mode; touches always go out as notes on the
+MIDI Out channel plus poly aftertouch and CC 32+string (position) / CC
+40+string (pressure). Incoming notes light the pads where they land and are
+dropped when all 8 strings are busy. So it works today as a sound module
+or as a note source for Rec; a Launchpad-style integration is not possible.
+**Next:** plug in a Launchpad in Logic; untick it in Settings > MIDI >
+Inputs; check programmer mode engages, STEP entry, KEYS + Rec, ACTS copy.
+Controller views batch (2026-12-21, v0.11.0): the Launchpad grew from 3
+views to 8, plus on-screen pads. **VIEWS** (`LaunchpadSurface`): view
+buttons cycle (STEP -> NOTE, Shift+STEP = MOD; ACTS -> ARRANGE, Shift+ACTS
+= GEN; KEYS -> SCALE); Pro MK3 Chord/Custom/Projects (95/96/98) and 2015
+Pro User (98) are direct GEN/MOD/ARRANGE buttons (`Button::ViewGen` etc.,
+labels from the manuals' layout figures as before). NOTE = per-step
+VEL/GATE/CHANCE/NUDGE/RATCHET/COND/SLIDE/MUTE bars (levels 1..7 via
+`noteLevelValue`, hold+tap ramps, Drum edits `noteLane`). MOD = CC lanes
+(7 levels, ramps at full res) and LFO settings + a 16-point DRAW page.
+GEN = generator faders/styles/roles + DICE/NEXT/THIN/THICKEN/OCT/MUTATE/
+HUMANIZE/ROTATE. SCALE = key/scale/chord assist/follow/chord track/octave.
+ACTS gained START pads, a view launcher and the step rate. ARRANGE paints
+Act brushes into Block cells (BLANK/ERASE brushes, lengths, playhead from
+`Context::playBlockCell`). STEP + chord assist stamps chords
+(`chordAssistRowOffsets` moved to ScaleUtil.h, shared with the grid).
+**HUB** (`ControllerHub::apply`): every new Command goes through the usual
+snapshot-outside / mutate-inside discipline; tags `lp-note` / `lp-cc` /
+`lp-lfo` / `lp-gen` / `lp-scale` / `lp-block` coalesce drags.
+`transformSteps` = the editor's transformAct (heap Act, steps swapped back,
+gen stored with the result); `regenerate` / `startFrom` / `chordSourceFor`
+port the editor's generator + START logic. Hardware generation does NOT
+join the editor's KEEP/REVERT run (the run just ends when the steps change);
+UNDO steps back through takes. **DRAWN LFO**: `LFOShape::Drawn` (appended),
+`LFOConfig::drawn[16]` + `drawnSmooth` (serialised as `drawn` / `drawnSmooth`
+on `<LFO>` when set), `LFOEngine::evaluateShape` / `seedDrawnFrom` (picking
+Drawn starts from the old shape). LfoPanel previews are drawable with the
+mouse (crosshair; right-click menu: Smooth, Draw from, Clear).
+**PADS** (`UI/VirtualLaunchpad.h`, rail Pads button, 250px dock right of the
+grid, mutually exclusive with the Inspector): drives the same Surface via
+`ControllerHub::virtualPad` / `setVirtualActive`; the hub renders whenever
+hardware OR the panel is active (any instance, not just the owner).
+Right/Cmd-click latches a pad (hold gestures with a mouse). Layout
+(Mini MK3 / X / Pro MK3) is a machine-level pref (`virtualModel`); with
+hardware connected it mirrors that model. `injectLiveNote` now has a
+producer SpinLock (two producers: MIDI thread + message thread). Rail TOOLS
+buttons shrank to 20px so five fit in the old 128px. Grid outline gained
+`columnsOnly` (NOTE / MOD outline the steps, every row).
+Headless render tip: `createComponentSnapshot` of the whole editor crashes
+in JUCE text shaping in the cloud container; snapshotting a child component
+(e.g. the pads panel) works.
+**Next:** check in Logic with the Pads panel before buying hardware: GEN
+DICE/faders on a Drum and a Mono Act, NOTE ramps, MOD drawing an LFO into a
+CC, ARRANGE painting a Block with SEQ on.
+Mini MK3 batch (2026-12-21, v0.12.0): **NO VELOCITY ON THE MINI MK3**,
+from the documents (not memory): novationmusic.com/launchpad's comparison
+table lists "Expressive Grid Control" as none for the Mini vs "Velocity &
+Pressure Sensitive" for X / Pro MK3; the Mini programmer's reference has no
+velocity-curve or aftertouch command (the X's has both); the Mini user
+guide documents no Velocity / Aftertouch settings page (its one sentence
+listing four Settings pages is copied word for word from the X guide). No
+document says what velocity a Mini press carries, so it is ignored:
+`padsSendVelocity(MiniMk3) = false`. **ENTRY VELOCITY**: pads without
+dynamics (Mini MK3, MK2, Legacy, the on-screen pads) use a machine-level
+entry velocity (`ControllerHub::get/setEntryVelocity`, prefs key
+`entryVelocity`, default 100, atomic: the MIDI thread reads it). Shift +
+grid pad in STEP / KEYS (unused before) shows a picker: 8 columns =
+`kEntryVelocities` {16,32,48,64,80,100,112,127} drawn as a staircase,
+`Command::SetEntryVelocity` (no undo: a pref). Only when
+`Context::velocityPicker` (no hardware, or hardware without velocity). The
+KEYS fast path on the MIDI thread skips playing while Shift is down
+(`hwShiftDown`, `virtualShiftDown`) and the picker is enabled.
+**TEXT SCROLL** (X + Mini MK3 only: both references p.20/p.23 document 07h
+identically; the Pro MK3's has none): `Surface::takeAnnouncement()` names
+view changes ("NOTE B": view + Act letter for Act views), NOTE params and
+MOD targets; the hub scrolls it once, white, 20 pads/s, and sends the empty
+07h stop on the next press (`scrollingUntil` estimate only avoids needless
+stops; the font width is not documented). Settings > Controllers toggle,
+prefs `scrollNames`. **BRIGHTNESS** 08h (X + Mini MK3): Settings level
+0 = device, 1..8 (`brightnessForLevel` spreads 0..127; the Setup menu has
+8 levels). On open the hub sends the readback request (header 08 F7; reply
+header 08 <b> F7 per the references' general readback rule, parsed on the
+MIDI thread by `parseBrightnessReply`, allocation-free) and restores that
+value on close. Tests use the manuals' "Hello World" example bytes for
+both models.
+LinnStrument grid batch (2026-12-21, v0.13.0): **GRID SURFACE** for the
+LinnStrument (built for the 128), using User Firmware Mode (UFM).
+Settings > Controllers > LinnStrument has three modes: Off, Scale lights
+(the old NRPN 203/215 note lights; the old `linnLights` pref migrates) and
+Grid surface. Size is set in Settings (128 or 200). Prefs `linnMode` and
+`linnSize`.
+SOURCES: rogerlinndesign/linnstrument-firmware tag 2.3.4 (the release).
+Facts taken from `user_firmware_mode.md`, `midi.md` and the source
+(`ls_midi.ino`, `ls_settings.ino`, `ls_handleTouches.ino`):
+- NRPN 245 = 1/0 enters and leaves UFM. Every change is announced as NRPN
+  245 on channel 9. Re-sending the current state is a no-op.
+- Entering clears the LEDs and turns X/Y/Z/slide off.
+- CC 9 per row channel turns slide on.
+- CC 20 / 21 / 22 set an LED on LED_LAYER_CUSTOM2, which is cleared when
+  UFM ends. They work only while no settings panel is showing, and they
+  lose to CC fader assignments that use those numbers.
+- Switches 1-7 report as note 0 on their row's channel. Global Settings
+  keeps its job.
+- A release is a Note Off carrying the strike velocity.
+- A slide is CC 119 (from column), then Note On (to column), then a Note
+  Off of the from column whose velocity is the to column.
+- NUMCOLS is 17 on the 128 and 26 on the 200.
+- NRPN 272 (model) is queryable only in the unreleased 2.4.0. We ask
+  anyway, and a reply sets the size.
+CODE:
+- `Source/Controllers/LinnStrumentGrid.h/.cpp`, all pure:
+  - message builders;
+  - `LedWriter`, which diffs frames, tracks the CC 20/21 cursor
+    (re-sent every update), never writes (0,0), caps cells per update and
+    has `invalidateColumn`;
+  - `InputDecoder`: NRPN state per channel, slide pairing (the slide's
+    Note Off is swallowed), runs on the MIDI thread without allocating;
+  - `GridSurface`, which reuses `launchpad::Command` / `Context`.
+- Views:
+  - STEP: 16 steps x 8 rows. Press = add at the strike velocity.
+    Press-and-slide = length.
+  - NOTE: rows 0-6 = levels, row 7 = parameter.
+  - KEYS: chromatic, +5 per row. The base is C2 + key, which is OUR
+    choice, not the firmware's. Drum = lane per row.
+- Switch column:
+  - Split = REC;
+  - Switch 2 = UNDO (held + cell = REDO);
+  - Switch 1 = CLEAR;
+  - Octave/Transpose = NAV hold overlay (pages / follow / scroll /
+    recentre / length);
+  - Volume = MENU (tap latches, hold is momentary);
+  - Preset = KEYS;
+  - Per-Split = STEP/NOTE.
+  The MENU overlay holds everything else.
+- rowBase recentres when an Act's MODE changes. A test caught Drum
+  inheriting a Poly row offset.
+- LEDs have 10 colours and no brightness, so a note's start and its tail
+  are different colours (`tailFor`). The guide is blue and the playhead
+  white.
+- HUB:
+  - Opens the Linn input too. `handleIncomingMidiMessage` routes by
+    `linnInPtr`.
+  - The MIDI thread tracks held switches (`linnSwitchMask`) so a KEYS
+    press under a modifier never sounds. It plays KEYS through
+    `injectLiveNote` (slides = off + on) and queues events.
+  - `updateLinnGrid` runs at 30 Hz. ModeChanged 0 means the player left
+    UFM, so we go hands off. ModeChanged 1 re-runs the setup. The model
+    reply sets the size.
+  - Render: at most 100 cells per tick, plus a rolling one-column refresh
+    every 4th tick. The refresh repairs LEDs dropped while a panel was
+    open, because nothing reports panels.
+  - `closeLinn` ends held notes and sends 245 = 0.
+  - The editor outline uses the Linn window when the Launchpad has none.
+- Tests: `Tests/LinnStrumentTests.cpp` (CI target LinnStrumentTests) uses
+  the docs' bytes as vectors, including the slide example from
+  user_firmware_mode.md.
+- Untested on hardware.
+**Next:** in Logic, set LinnStrument to Grid surface, untick its port, draw
+a riff with slides, try NOTE > VEL, play KEYS into Rec, then hold OS Update
+in Global Settings and check that Grid Theory lets go.
+
+Steve's UX fixes batch (2026-12-21, v0.14.0): **START CARD REMOVED** — an
+empty Act opens to a blank grid (StartCard.h deleted; the Launchpad's own
+START pads are untouched). This also retires "Poly + Start Melody switched
+the Act to Mono". **VARIATION BAR REMOVED** — no Keep/Revert/Again overlay
+(VariationBar.h deleted); the `VariationRun` stays, UI-less, only so a GEN
+knob turn re-renders a generator take in place (coalesced undo). Cmd+Z is
+the way back. **Block length -> "acts #"**: chip label and menu header
+("Number of Acts"); new Blocks default to 1 cell (struct + fresh-project
+init; the XML fallback stays 16 for old sessions). **Gate tail** is drawn
+as a soft same-colour tail, not a near-black block over the note (generated
+notes use gate 0.4-0.85, so they all had one). **Mode buttons** light in
+their palette colour (Mono cyan, Poly yellow, Drum red, Arp orange) instead
+of the accent orange. **GEN Range** hidden in the Bass role (bass is pinned
+to one octave, so it was a dead control). **Playhead** only drawn when the
+open Act is the one playing (`seq.getActiveActIndex()`), lane playheads too.
+Steve dislikes overlays that appear uninvited: keep the grid clean.
+Seeded chance + Recurrence batch (2026-12-22, v0.15.0): first quick win
+from the generative research (`reports/Generative sequencing ideas.md`,
+notes in `research_notes/`). **RECURRENCE** trig
+(`TrigConditionType::Recurrence`, appended): tick any passes of a 1..8 pass
+cycle (Bitwig's Recurrence). Stored in the Ratio fields so GridStep does not
+grow: `ratioM` = cycle length, `ratioN` = pass bitmask (bit i = pass i+1);
+`recurrenceFires()` in ChanceHash.h, same play counter as Ratio (per lane in
+polymeter, Block/Song cells too). Menu: "Recurrence (pick passes)" = an
+in-menu editor (`RecurrenceEditor`, a non-auto-triggered
+`PopupMenu::CustomComponent`: Length row + Plays-on row, applies per click,
+menu stays open) + presets. Strip pill is purple with one dot per pass
+(filled = plays), text "1,3/4" elsewhere. **SEEDED CHANCE**: `Act::chanceSeed`
+/ `Act::chanceLoop` (Act-level, not in modeStash; serialised as
+`chanceSeed` / `chanceLoop` on `<Act>` when non-zero). 0 = free (exactly the
+old `random` draws). 1/2/4/8/16 = locked: the Chance trig, per-note
+probability (per ratchet sub-fire) and velocity jitter roll from
+`chanceKey(seed, act, step, sub, pass mod loop, salt)` (SplitMix64,
+`Source/ChanceHash.h`), so the variation repeats every N passes; pass = the
+step's play counter, so a locked Act plays the same each time its section
+starts. `Sequencer::lockRandom` is re-seeded per roll (setSeed only, no
+allocation). Polymetric groups key on the step only (no lane bit) with the
+lowest lane's pass: keying by lane made a hat roll differently on visits
+where it shared the column with the kick. UI: click the COND strip label
+(reads "LOCK n" when locked) or the condition menu's "Chance rolls for this
+Act": Free / Lock N / Re-roll (new seed, drawn on the message thread). Not
+done: MIDI export still ignores trigs + probability (baking them needs
+multi-pass rendering: render N passes using the same keys), no "will play
+this pass" preview, Block/Song cell Chance stays free. Tests 27-32 in
+SequencerSongTests.
+**Fixes in the same batch:** (1) PAINTING PAST THE END GROWS A BLOCK. v0.14.0
+made new Blocks 1 cell long ("number of Acts"), and the Launchpad ARRANGE
+view ignored every pad past the end, so with a fresh Block it could paint
+exactly one cell (3 LaunchpadTests failed). Now an Act / BLANK / empty brush
+painted past the end emits `SetBlockLength(cell + 1)` before the cell (drag
+ranges grow to their far end; CLEAR past the end does nothing; a stale
+stamp past the end is replaced, not toggled off). The on-screen Block strip
+does the same (it used to stamp a dead cell that never played) and bumps
+`pageCount` to fit. (2) DEBUG TEST CRASHES: SequencerSongTests,
+MidiExportTests and LaunchpadTests all segfaulted in a local Debug build:
+a Debug build gives every local in main() its own stack slot, and dozens of
+~538 KB Projects by value blew the 8 MB main-thread stack (Release reuses
+slots, so CI never saw it). Harness / Rig / per-test Projects are now heap
+allocated (`freshProject()` returns a unique_ptr). RULE: test code never
+holds a Project by value either. (3) BUILD PIPELINE: `_local/clean-build.sh`
+was gitignored, so this checkout had none and `./go.sh` died with exit 127.
+It now lives in `tools/clean-build.sh` (copied from the Dropbox
+`Grid-Theory/_local/` original, only paths changed); logs still go to
+`_local/build.log`.
+**Next:** check in Logic: tick "last of 4" on a fill step, lock a 50% hat
+lane to 4 passes and hear it repeat, Re-roll; on the Pads panel's ARRANGE
+view paint Acts across a fresh Block and watch it grow.
 
 UI themes batch (2026-12-20, v0.7.0): a real theme layer
 (`Source/UI/Theme.h/.cpp`): ~100 colour tokens + geometry (radii, NoteStyle
@@ -439,6 +819,32 @@ editor window (so it cannot outlive the plugin UI); "from" copies a preset;
 an ink-on-paper contrast note (WCAG ratio, aim 4.5:1). Editing switches to
 Custom. UISnapshot gained a `settings` scene (Display tab).
 **Next:** try it in Logic; pick a default.
+Stage default + theme merge (2026-12-22, v0.16.0): the theme work above
+(v0.7.0 to v0.9.0) was built on a branch cut at v0.6.0, in parallel with the
+generator / controller batches, so its version numbers overlap theirs; this
+batch merges main (v0.15.0) into it. **STAGE** is a named built-in palette
+(desktop #000000, paper #111111, ink #F2F2F2, dim #5A5A5A, activity
+#00E05A, selection #FF3B5C: white pads on near-black, green playhead, red
+selection) and the DEFAULT theme for a fresh install (`currentIndex` =
+`stageThemeIndex()`). It also seeds the Custom palette and is what
+`paletteColour(Classic)` returns. Theme table order: Classic, the nine Slop
+palettes, Stage, Custom (saved by name, so order is free); the Settings menu
+lists Stage first, then Classic, the Slop Factory section, Custom. Steve:
+keep the 1-bit playhead STEPPED (lit column, no sweep). MERGE NOTES: main's
+Palette.h mode colours lost to the theme proxies on screen (Launchpad LEDs
+still use Palette.h); main's soft gate tail lives in the Gloss branch,
+Block keeps the stem; new theme tokens `condRecurrence` / `chanceLock` /
+`trigMark`; the Recurrence pill honours `condOutlined`. Main's new UI got
+1-bit treatment: GEN / Inspector / Pads docks (panel ground, 2px frame,
+pixel fonts; the Pads keep real LED colours because they mirror hardware),
+the CC strip (solid ink bars, hatch past the end), the step-record cursor
+(2px selection frame, no tint), inactive Block cells (dim frame + dim
+letter, no fades) and inert Block tabs. GEN faders (LinearBar) draw an ink
+fill with the value text inverted over it (`drawLinearSlider` /
+`drawLabel` in SimpleButtonLF). UISnapshot scenes `gen` (GEN + Inspector)
+and `pads`. Classic matches main's look.
+**Next:** check Stage in Logic, then Launchpad / LinnStrument with the
+Pads panel.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
@@ -485,6 +891,17 @@ Custom. UISnapshot gained a `settings` scene (Display tab).
 - CI = `.github/workflows/build.yml`: 3 platforms, tests on mac+linux,
   pluginval strictness 5. JUCE_REF pinned 8.0.4 (matches local checkout).
 - `JUCE` (local symlink) is gitignored — CI clones it fresh.
+- RELEASE = `.github/workflows/release.yml` (2026-12-21): tag `vX.Y.Z[-beta.N]`
+  (numbers must match CMake VERSION) -> notarised universal
+  `Grid_Theory_<ver>.pkg` (all four plugins, one installer choice each) +
+  Windows/Linux VST3/CLAP zips -> GitHub (pre-)release. Manual run with no
+  tag = pkg artifact only. Pipeline lives in `tools/package-macos.sh` (same
+  script runs locally with `GT_NOTARY_PROFILE=GRIDTHEORY_NOTARY`). Secrets
+  are listed in the workflow header. Component pkgs are forced
+  non-relocatable (else Installer "upgrades" a dev copy in ~/Library).
+- CI was red on every push until 2026-12-21: `macos-14` runners are gone
+  (now `macos-15`) and Linux `--parallel` with no N = unlimited make jobs =
+  OOM kill (now `--parallel 2`).
 
 ### Performance invariants (established 2026-07-31 — do not regress)
 - **A Project is ~538 KB.** Never copy one under `stateLock`, never put one on
@@ -543,7 +960,7 @@ Dual AU from one source:
 ## Build
 ```bash
 ./go.sh --logic       # configure + build + install both components + bounce Logic
-_local/clean-build.sh # purge both bundles, run preflight, build, install, auval
+tools/clean-build.sh  # purge both bundles, run preflight, build, install, auval
 ```
 Preflight (`tools/preflight.py`) runs automatically before build — catches common issues (see below).
 
@@ -551,8 +968,9 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Grid:** 16 Acts × 64 steps (paginated at 32 steps/page)
 - **Sequencer layers:** Song > Block > Act
 - **Modes:** Mono / Poly / Drum / Arp / Chord
-- **Settings modal tabs:** Presets / MIDI / Clock / Display
-- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, MOD)
+- **Settings modal tabs:** Presets / MIDI / Clock / Display / Controllers
+- **Controllers:** Launchpad (8 views + on-screen Pads), LinnStrument (scale lights or 16x8 UFM grid)
+- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Inspect, MOD, Pads)
 - **LFOs:** rail MOD button, not a Settings tab (moved out 2026-07-30)
 - **LFOs:** 4 per Act
 
@@ -587,7 +1005,7 @@ No UI entry point creates new Chord acts (button hidden, shortcut removed).
 ## Preflight Script (`tools/preflight.py`)
 Moved from `_local/` so CI can run it (`_local/` is gitignored). The copy at
 `_local/preflight.py` is now redundant — safe to delete. `clean-build.sh`
-already points at the new path.
+moved to `tools/` too (2026-12-22) and calls this one.
 Catches before build:
 - Ambiguous `\x` hex escapes (3+ hex digits)
 - Brace imbalance
@@ -597,10 +1015,10 @@ Catches before build:
 ## Release Checklist (when ready)
 1. Create git repo: `git init && git remote add origin <url>`
 2. Bump version in `CMakeLists.txt`
-3. Run `_local/clean-build.sh` — verify both AU components load cleanly in Logic
+3. Run `tools/clean-build.sh` — verify both AU components load cleanly in Logic
 4. `auval` on aumu: failures on aumi are cosmetic, ignore them
 5. Set up GitHub Actions workflows for Windows + Linux CI (copy from Loop-Saboteur)
-6. Run `_local/release.sh` for macOS pkg (signs + notarises, uses LOOPSAB_NOTARY)
+6. Push the tag: `release.yml` builds + notarises the macOS pkg and publishes the release (or locally: `tools/package-macos.sh`)
 7. Test on clean macOS — check both aumi (MIDI FX) and aumu (Instrument) slots in Logic
 8. Tag: `git tag vX.Y.Z && git push origin vX.Y.Z`
 9. Download Windows/Linux artefacts, attach to GitHub Release
@@ -612,10 +1030,9 @@ Catches before build:
 Source/          — plugin source
 Source/UI/       — all UI components
 Tests/           — unit tests (SeqHelpersTests.cpp)
-_local/          — local build scripts + logs
-  clean-build.sh — full clean build pipeline
-  preflight.py   — static checks
-  release.sh     — release build
+tools/           — clean-build.sh (full build pipeline), preflight.py,
+                   package-macos.sh (notarised pkg)
+_local/          — gitignored: build logs (+ old release.sh in the Dropbox copy)
 Resources/       — entitlements, pkg resources
 build/           — cmake build output (gitignored)
 go.sh            — top-level convenience build entry point

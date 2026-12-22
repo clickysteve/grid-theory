@@ -47,6 +47,9 @@ public:
     int  getBaseOctave() const { return baseOctave; }
     void shiftOctave (int delta);
     void shiftRows (int delta);
+    // Pitched modes: scroll so the Act's notes are in view (centred when they
+    // fit). Used after the generator writes a line that may sit off-screen.
+    void scrollToShowNotes();
     void setBaseOctave (int newBase);
 
     void setCurrentActIndex (int idx);
@@ -79,6 +82,56 @@ public:
     // so the escape hatches stay available.
     void setEraserArmed (bool shouldBeArmed);
     bool isEraserArmed() const { return eraserArmed; }
+
+    // ---- Inspector focus --------------------------------------------------
+    // The note (or bare step, noteIdx -1) the inspector shows. Set by placing
+    // a note, grabbing its edge, right-clicking it or Shift-clicking it (the
+    // plain click on a note removes it, so it cannot double as select).
+    // Stored as (step, index, pitch) and re-resolved on read: when the index
+    // no longer holds that pitch the note is looked up by pitch in the step,
+    // and when it is gone the focus falls back to the step alone.
+    struct Focus { int step = -1; int noteIdx = -1; };
+    Focus getFocus() const;
+    void  setFocus (int absStep, int noteIdx);
+    void  clearFocus();
+    void  setShowFocus (bool shouldShow) { if (showFocus != shouldShow) { showFocus = shouldShow; repaint(); } }
+    std::function<void()> onFocusChanged;
+
+    // ---- CC lanes strip ---------------------------------------------------
+    // A strip under the condition strip where one of the Act's CC lanes is
+    // drawn: drag to paint values, right-click or Alt-drag to clear, click
+    // the label for the lane / controller menu.
+    void setCcStripVisible (bool shouldShow);
+    bool isCcStripVisible() const { return ccStripVisible; }
+    std::function<void()> onCcStripVisibilityChanged;
+
+    // Step-record cursor: the column the next recorded note lands on while
+    // the transport is stopped and Rec is armed (-1 = none).
+    void setRecordCursor (int absStep) { if (recCursor != absStep) { recCursor = absStep; repaint(); } }
+
+    // The Launchpad STEP view's 8x8 window, outlined on the grid so you can
+    // see which steps and rows the pads are showing. Rows are absolute scale
+    // rows from octave 0 (pitched) or drum lanes. valid = false hides it.
+    struct ControllerWindow
+    {
+        bool valid = false;
+        int  act = 0, stepBegin = 0, stepCount = 8, rowLo = 0, rowCount = 8;
+        bool drum = false;
+        bool columnsOnly = false;   // NOTE / MOD views: the steps, every row
+        bool operator== (const ControllerWindow& o) const
+        {
+            return valid == o.valid && act == o.act && stepBegin == o.stepBegin && stepCount == o.stepCount
+                && rowLo == o.rowLo && rowCount == o.rowCount && drum == o.drum && columnsOnly == o.columnsOnly;
+        }
+    };
+    void setControllerWindow (const ControllerWindow& w) { if (! (w == controllerWindow)) { controllerWindow = w; repaint(); } }
+
+    // Opens the step-condition menu (the condition strip and the inspector).
+    void showConditionMenu (int absStep, juce::Point<int> screenPos);
+    // The Act's chance lock (free / repeat every N passes / re-roll):
+    // the condition strip's label opens it, and the condition menu nests it.
+    void showChanceMenu (juce::Point<int> screenPos);
+    void addChanceItems (juce::PopupMenu& menu);
 
     std::function<void()> onGridChanged;
     // Fired once, BEFORE a user mutation actually happens. Wired to the
@@ -146,6 +199,8 @@ private:
     void clearSelection();
     void showSelectionMenu (juce::Point<int> screenPos, int clickAbsStep);
     void paintSelectionOverlay (juce::Graphics& g);
+    ControllerWindow controllerWindow;
+    void paintControllerWindow (juce::Graphics& g);
 
     // ---- Eraser state ----
     bool eraserArmed        = false;   // tool selected in the rail
@@ -170,6 +225,18 @@ private:
     // Drag state
     int dragStep  = -1;
     int dragNoteIdx = -1;
+    int  focusStep = -1, focusNoteIdx = -1, focusPitch = -1;
+    bool ccStripVisible = false;
+    int  recCursor = -1;
+    int  ccLaneShown = 0;
+    bool ccDrawing = false, ccErasing = false;
+    int  ccLastCol = -1, ccLastVal = -1;
+    int  ccStripHeight() const;
+    juce::Rectangle<int> ccStripArea() const;
+    void ccPaintAt (juce::Point<int> p);
+    void showCcLaneMenu (juce::Point<int> screenPos);
+    bool showFocus = false;
+    void notifyFocus() { repaint(); if (onFocusChanged) onFocusChanged(); }
     float dragStartVelocity = 0.0f;
     float dragStartGate     = 0.0f;
     int   dragStartLengthSteps = 1;
@@ -207,7 +274,6 @@ private:
     // Strip under the grid showing each step's trig condition ("1:4", "50%",
     // "PRE", ...). Click a column to set it. Sits above the page tabs.
     juce::Rectangle<int> conditionStripArea() const;
-    void showConditionMenu (int absStep, juce::Point<int> screenPos);
     void showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx);
     void showLaneRateMenu   (juce::PopupMenu& parent, int laneIdx);
     void showLaneSwingMenu  (juce::PopupMenu& parent, int laneIdx);

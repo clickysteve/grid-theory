@@ -80,6 +80,7 @@ namespace
         t.condRatio = ink; t.condPercent = ink; t.condPrev = ink; t.condNotPrev = ink;
         t.condOnce = ink; t.condFirst = ink; t.condFill = ink; t.condNotFill = ink;
         t.condText = ink; t.condOutlined = true;
+        t.condRecurrence = ink; t.chanceLock = sel; t.trigMark = ink;
 
         t.blockStamp = ink; t.blockStampText = paper;
         t.songStamp  = ink; t.songStampText  = paper;
