@@ -487,7 +487,7 @@ namespace
             juce::PopupMenu menu;
             juce::Component::SafePointer<GridTheoryEditor> ed (&editor);
             juce::Component::SafePointer<PaletteRow> self (this);
-            for (int i = 1; i < ui::customThemeIndex(); ++i)
+            for (int i = 1; i < ui::customThemeIndex(); ++i)   // palettes + Stage
                 menu.addItem (ui::themeName (i), [ed, self, i]
                 {
                     if (ed == nullptr) return;
@@ -515,8 +515,8 @@ namespace
             paletteRow.onChanged = [this] { refresh(); };
             themeRow.onClick = [this]
             {
-                // Per machine, not per project. Classic first, then the Slop
-                // Factory palettes (all share the 1-bit look).
+                // Per machine, not per project. Stage (default) and Classic, then the Slop
+                // Factory palettes, then Custom.
                 juce::PopupMenu menu;
                 juce::Component::SafePointer<DisplayTab> safe (this);
                 auto add = [&] (int i)
@@ -529,9 +529,10 @@ namespace
                         if (safe != nullptr) safe->refresh();
                     });
                 };
+                add (ui::stageThemeIndex());
                 add (0);
                 menu.addSectionHeader ("Slop Factory");
-                for (int i = 1; i < ui::customThemeIndex(); ++i)
+                for (int i = 1; i < ui::stageThemeIndex(); ++i)
                     add (i);
                 menu.addSeparator();
                 add (ui::customThemeIndex());
@@ -586,7 +587,7 @@ namespace
         ClickRow pageRow     { "Block page follows playhead","Off" };
         ClickRow actRow      { "Grid follows active Act",    "Off" };
         ClickRow scaleRow    { "UI scale (click to cycle)",  "100%" };
-        ClickRow themeRow    { "Theme",                      "Classic" };
+        ClickRow themeRow    { "Theme",                      "Stage" };
         PaletteRow paletteRow { editor };
     };
 

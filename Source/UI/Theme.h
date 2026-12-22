@@ -234,14 +234,15 @@ juce::Colour laneColour (juce::uint32 storedArgb, int laneIndex);
 
 // ---- Slop Factory palettes ------------------------------------------------
 // The six shared roles of slopfactory-core's palette model. The last theme,
-// "Custom", is built from a user palette that is edited live and saved per
+// "Custom", is built from a user palette (Stage by default) that is edited live and saved per
 // machine beside the theme choice (ui-custom-palette.txt).
 enum class PaletteRole { Desktop, Paper, Ink, Dim, Activity, Selection };
 constexpr int kNumPaletteRoles = 6;
 const char*  paletteRoleName (PaletteRole);
 int          customThemeIndex();
-// A Slop theme's role colour (any index but Classic's; Classic returns the
-// Atari palette, so "start from" always has something sensible).
+int          stageThemeIndex();     // the default theme
+// A 1-bit theme's role colour (Classic returns the Stage palette, so "start
+// from" always has something sensible).
 juce::Colour paletteColour (int themeIndex, PaletteRole);
 // Rebuilds the Custom theme in place and saves it. Callers re-apply the
 // theme (GridTheoryEditor::applyTheme) to repaint.

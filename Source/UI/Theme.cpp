@@ -117,8 +117,18 @@ namespace
         { "Rave",         0xFF05010A, 0xFF0D0716, 0xFF3FF3FF, 0xFF7A3F9E, 0xFFFF2BD6, 0xFFFF2BD6 },
         { "Paper",        0xFF8C8170, 0xFFF4ECD8, 0xFF2B2622, 0xFF8F846F, 0xFFB8431F, 0xFF2B2622 },
     };
+
+    // Grid Theory's own palette and the DEFAULT theme: white pads on
+    // near-black, a green playhead, red selection. Built for contrast and
+    // to read like a lit pad controller. Not a slopfactory-core preset.
+    constexpr SlopPalette kStagePalette =
+        { "Stage",        0xFF000000, 0xFF111111, 0xFFF2F2F2, 0xFF5A5A5A, 0xFF00E05A, 0xFFFF3B5C };
     constexpr size_t kNumSlop   = std::size (kSlopPalettes);
-    constexpr size_t kNumThemes = 1 + kNumSlop + 1;   // Classic, palettes, Custom
+    // Index order (menu order is separate, see SettingsPanel): Classic,
+    // the Slop palettes, Stage, Custom. The choice is saved by NAME, so the
+    // order can change freely.
+    constexpr size_t kNumThemes = 1 + kNumSlop + 2;
+    constexpr size_t kStage     = kNumThemes - 2;
     constexpr size_t kCustom    = kNumThemes - 1;
 
     juce::File customPaletteFile()
@@ -132,7 +142,7 @@ namespace
     {
         static SlopPalette p = []
         {
-            SlopPalette c = kSlopPalettes[0];
+            SlopPalette c = kStagePalette;
             c.name = "Custom";
             const auto f = customPaletteFile();
             if (f.existsAsFile())
@@ -160,6 +170,7 @@ namespace
             a[0] = makeClassic();
             for (size_t i = 0; i < kNumSlop; ++i)
                 a[i + 1] = makeSlop (kSlopPalettes[i]);
+            a[kStage]  = makeSlop (kStagePalette);
             a[kCustom] = makeSlop (customPalette());
             return a;
         }();
@@ -196,7 +207,7 @@ namespace
         f.replaceWithText (text);
     }
 
-    int  currentIndex = 0;
+    int  currentIndex = (int) kStage;   // Stage is the default look
     bool themeChosen  = false;
 
     juce::File themeSettingsFile()
@@ -261,13 +272,15 @@ const char* paletteRoleName (PaletteRole r)
 }
 
 int customThemeIndex() { return (int) kCustom; }
+int stageThemeIndex()  { return (int) kStage; }
 
 juce::Colour paletteColour (int themeIndex, PaletteRole r)
 {
     if (themeIndex == (int) kCustom)
         return juce::Colour (roleSlot (customPalette(), r));
-    const int i = juce::jlimit (1, (int) kNumSlop, themeIndex) - 1;   // Classic -> Atari
-    auto p = kSlopPalettes[(size_t) i];
+    auto p = (themeIndex == (int) kStage || themeIndex <= 0)
+                 ? kStagePalette                                        // Classic -> Stage
+                 : kSlopPalettes[(size_t) juce::jlimit (1, (int) kNumSlop, themeIndex) - 1];
     return juce::Colour (roleSlot (p, r));
 }
 
