@@ -6,7 +6,7 @@
 // with actual JUCE output instead of hand-drawn mockups.
 //
 //   UISnapshot <out.png> <scene> [theme] [scale]
-//     scene: poly | mono (every gate length + slides) | voices | stepfx (long, skipped and listening steps) | drum | mod | arp | settings | midi | state (saves and reloads, no picture) | clicks (mouse and keys, no picture) | values | drumvalues | gen (GEN + Inspector docks) | pads | padsdrum
+//     scene: poly | mono (every gate length + slides) | voices | develop | path | stepfx (long, skipped and listening steps) | drum | mod | arp | settings | midi | state (saves and reloads, no picture) | clicks (mouse and keys, no picture) | values | drumvalues | gen (GEN + Inspector docks) | pads | padsdrum
 //     theme: index into gridtheory::ui::themeName() (default 0)
 //     scale: render scale, 1 or 2 (default 2)
 
@@ -361,9 +361,9 @@ int runClicks()
         juce::MidiBuffer midi;
         struct Head : juce::AudioPlayHead
         {
-            double ppq = 0;
+            double ppq = 0; bool playing = true;
             juce::Optional<PositionInfo> getPosition() const override
-            { PositionInfo i; i.setIsPlaying (true); i.setPpqPosition (ppq); i.setBpm (120.0); i.setTimeSignature (TimeSignature { 4, 4 }); return i; }
+            { PositionInfo i; i.setIsPlaying (playing); i.setPpqPosition (ppq); i.setBpm (120.0); i.setTimeSignature (TimeSignature { 4, 4 }); return i; }
         } head;
         proc->setPlayHead (&head);
         proc->prepareToPlay (44100.0, 512);
@@ -373,10 +373,40 @@ int runClicks()
         check (noteCount (3) == 16 && p.acts[3].length == 32 && noteCount (0) == 8, "the last two bars, in Act D");
         check (grid.getMessage() == "Last 2 bars kept in " + p.acts[3].name, "and it says so");
         check (takeFromMidiFile (ed->dragFileForTest (2, 4), {}, t) && notesOf (t).size() == 32, "or dragged out");
+        head.playing = false;
+        proc->setPlayHead (&head);
+        midi.clear(); proc->processBlock (audio, midi);       // stopped again
+        proc->setPlayHead (nullptr);
         ed->dragFileForTest (0, 1);
         while (proc->canUndo()) undo();
         p = *before;
         ed->refreshForTest();
+    }
+
+    // --- Develop: Keep, and holding a few steps ---
+    {
+        while (proc->canUndo()) undo();
+        auto& act = p.acts[0];
+        for (auto& st : act.steps) st = {};
+        Note n; n.pitch = 60; act.steps[0].notes = { n };
+        act.motion.turn = 2; act.passBase = 1;
+        ed->showDevelopForSnapshot (false);
+        ed->keepForTest();
+        check (act.steps[0].notes.empty() && act.steps[2].notes.size() == 1 && act.motion.turn == 0, "Keep writes what is heard and settles");
+        undo();
+        check (act.steps[0].notes.size() == 1 && act.motion.turn == 2 && ! proc->canUndo(), "in one undo step");
+        act.passBase = 0; act.motion = {};
+        key ('L');
+        check (act.holdFrom == 0 && act.holdLen == 4, "L holds the beat");
+        ed->timerCallback();
+        check (act.holdLen == 0, "until the key is up");
+        drag (grid.cellCentre (2, 5), grid.cellCentre (4, 5), cmd);
+        key ('L');
+        check (act.holdFrom == 2 && act.holdLen == 3, "or the selected steps");
+        ed->timerCallback();
+        key (juce::KeyPress::escapeKey);
+        act.steps[0].notes.clear();
+        ed->showDevelopForSnapshot (false);       // closes it
     }
 
     // --- Making a step longer, and menu edits ---
@@ -505,11 +535,21 @@ int main (int argc, char* argv[])
         fa.ccLanes[1].cc = 74; fa.ccLanes[1].glide = true; fa.ccLanes[1].values[3] = 9;
         fa.steps[5].pLocks = { { plock_id::ticks, 3.0f }, { plock_id::orn, 2.0f }, { plock_id::accVel, -0.1f }, { plock_id::shapeDest, 174.0f } };
         fa.steps[5].trig.type = TrigConditionType::NotPlayed; fa.steps[5].trig.ratioN = -1; fa.steps[5].trig.ratioM = 4;
+        fa.motion.drift = 0.4f; fa.motion.driftSeed = 4000000000u; fa.motion.density = -0.25f; fa.motion.turn = -3;
+        fa.motion.pathOn = true; fa.motion.path[0] = 7; fa.motion.path[9] = 2;
+        fa.motion.rules[2] = { 8, PassAction::FifthUp, PassWhere::Eighth };
+        while (fa.drum.lanes.size() < 2) fa.drum.lanes.push_back ({});
+        fa.transportMode = TransportMode::RandomPages; fa.drum.lanes[1].turn = 2;
+        fa.passBase = 9; fa.holdLen = 3; fa.driftLive = 0.5f;            // of the moment: never saved
         juce::MemoryBlock mb;
         from->getStateInformation (mb);
         to->setStateInformation (mb.getData(), (int) mb.getSize());
         const auto got = to->activeLiveMods().joinIntoString (", ");
-        const bool saved = to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
+        const auto& ta = to->getProject().acts[2];
+        const bool motion = ta.motion == fa.motion && ta.transportMode == fa.transportMode && ta.drum.lanes.size() == fa.drum.lanes.size() && ta.drum.lanes[1].turn == 2
+                         && ta.passBase == 0 && ta.holdLen == 0 && ta.driftLive == 0.0f && to->getProject().acts[1].motion == ActMotion();
+        if (! motion) std::printf ("FAIL: how the Act develops is not saved\n");
+        const bool saved = motion && to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
                         && [&] { const auto& x = fa.steps[5]; const auto& y = to->getProject().acts[2].steps[5];
                                  bool same = x.pLocks.size() == y.pLocks.size() && x.trig.type == y.trig.type && x.trig.ratioN == y.trig.ratioN && x.trig.ratioM == y.trig.ratioM;
                                  for (size_t i = 0; same && i < x.pLocks.size(); ++i)
@@ -574,6 +614,15 @@ int main (int argc, char* argv[])
             grid.setFocus (scene == "values" ? 8 : 4, 0);
         }
         if (scene == "voices")   gte->showVoicesForSnapshot();
+        if (scene == "develop" || scene == "path")
+        {
+            auto& a = proc->getProject().acts[0];
+            a.motion.drift = 0.35f; a.motion.density = -0.2f; a.motion.turn = 1;
+            a.motion.rules[0] = { 4, PassAction::Backwards, PassWhere::Quarter };
+            a.motion.rules[1] = { 8, PassAction::DoubleHits, PassWhere::Eighth };
+            if (scene == "path") { a.motion.pathOn = true; for (int i = 0; i < 16; ++i) a.motion.path[(size_t) i] = (juce::int8) (i < 8 ? i : i < 12 ? 8 : 23 - i); }
+            gte->showDevelopForSnapshot (scene == "path");
+        }
         if (scene == "drop")     { gte->dragFileForTest (1, 4); gte->fileDragMove ({}, 400, 400); }
         if (scene == "message")  { gte->dragFileForTest (2, 4); }
         gte->setSnapshotPlayhead (scene.contains ("drum") ? 6 : 9);

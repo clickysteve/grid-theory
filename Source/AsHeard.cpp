@@ -2,6 +2,7 @@
 
 #include "AsHeard.h"
 #include "Sequencer.h"
+#include "Develop.h"
 
 namespace gridtheory
 {
@@ -33,6 +34,7 @@ namespace
 Take renderAsHeard (const Project& source, const AsHeard& how)
 {
     auto p = std::make_unique<Project> (source);
+    clearRuntime (*p);
     p->clockSource           = Project::ClockSource::HostSync;
     p->noteInput             = Project::NoteInput::Ignore;
     p->songModeEnabled       = how.scope == AsHeard::Song;

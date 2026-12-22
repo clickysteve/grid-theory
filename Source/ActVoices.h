@@ -156,7 +156,7 @@ inline int onsetCount (const Act& act, int length)
 // How often the transport visits a step in one pass.
 inline int visitsPerPass (const Act& act, int length, int step)
 {
-    if (act.transportMode != TransportMode::PingPong) return 1;
+    if (timingMode (act) != TransportMode::PingPong) return 1;
     const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
     return step / g > 0 && step / g < length / g - 1 ? 2 : 1;
 }
@@ -200,7 +200,9 @@ inline RhythmTurn rhythmTurn (const Act& act, int len, const StepTimes& t)
     return r;
 }
 
-// How many onsets the rhythm has played before `raw`.
+// How many onsets the rhythm has played before `raw`. Passes that are over
+// count as written, whatever a rule or a path did in them (Motion.h): the
+// pitch loop carries on after a stutter as if it had not happened.
 inline int onsetsBefore (const Act& act, int raw, bool reverse = false)
 {
     if (raw <= 0) return 0;
@@ -475,14 +477,20 @@ inline int ccGlideSteps (const Act& act, const CcLane& lane, int raw, int& targe
     if (! lane.glide) return 0;
     const int len = actLength (act);
     const auto t = stepTimes (act, len);
-    for (int i = 1; i <= 256; ++i)
-    {
-        const auto p = stepPosAt (act, raw + i, len, t);
-        if (p.offset > 0) continue;
-        const int v = lane.values[(size_t) juce::jlimit (0, 63, p.step)];
-        if (v >= 0) { target = v; return i; }
-    }
-    return 0;
+    const int from = stepPosAt (act, raw, len, t).pass;
+    // Raw count where that pass began.
+    int at = floorDiv (from, t.cycle) * t.total;
+    for (int p = 0; p < wrapInto (from, t.cycle); ++p) at += t.passLen[(size_t) p];
+    int found = 0;
+    for (int pass = from; found == 0 && at <= raw + 256; ++pass)
+        walkPass (act, len, t, pass, false, [&] (int s, int ticks)
+        {
+            const int v = lane.values[(size_t) juce::jlimit (0, 63, s)];
+            if (at > raw && v >= 0) { target = v; found = at - raw; return false; }
+            at += ticks;
+            return true;
+        });
+    return found <= 256 ? found : 0;
 }
 
 } // namespace gridtheory

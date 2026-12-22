@@ -226,7 +226,7 @@ int lanePlayStep (const Act& a, int lane, const Context& c)
         const int raw = (int) std::floor (c.playPos * clk.num / clk.den + 1.0e-6);
         return laneStepAt (a, l, raw);
     }
-    if (len != actLength (a) && c.playRaw >= 0)
+    if ((len != actLength (a) || l.turn != 0) && c.playRaw >= 0)
         return laneStepAt (a, l, c.playRaw);
     return c.playStep;
 }

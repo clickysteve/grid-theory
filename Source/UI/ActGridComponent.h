@@ -374,6 +374,7 @@ private:
     juce::Rectangle<int> conditionStripArea() const;
     void showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx);
     void showLaneRateMenu   (juce::PopupMenu& parent, int laneIdx);
+    void showLaneTurnMenu (juce::PopupMenu& parent, int laneIdx);
     void showLaneSwingMenu  (juce::PopupMenu& parent, int laneIdx);
     static void drawOneBitHatch (juce::Graphics&, juce::Rectangle<int>, juce::Colour ink);
     juce::Rectangle<int> cellBounds (int col, int row) const;

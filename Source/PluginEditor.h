@@ -13,6 +13,7 @@
 #include "UI/GlyphButton.h"
 #include "UI/GeneratorPanel.h"
 #include "UI/VoicesPanel.h"
+#include "UI/DevelopPanel.h"
 #include "UI/InspectorPanel.h"
 #include "UI/VirtualLaunchpad.h"
 
@@ -60,6 +61,8 @@ public:
         if (pads) togglePads();
     }
     void showVoicesForSnapshot() { toggleVoicesPanel(); }
+    void keepForTest() { keepDeveloped(); }
+    void showDevelopForSnapshot (bool withPath) { toggleDevelopPanel(); if (withPath) developPanel.openPath(); }
     // Headless renders: no timers run, so light the pads once by hand.
     void renderPadsForSnapshot()
     {
@@ -290,6 +293,18 @@ private:
     gridtheory::VoicesPanel voicesPanel;
     void toggleVoicesPanel();
     void refreshVoicesPanel();
+
+    // Develop: how the Act changes from pass to pass (Motion.h, Develop.h).
+    gridtheory::DevelopPanel developPanel;
+    void toggleDevelopPanel();
+    void refreshDevelopPanel();
+    void keepDeveloped();
+    void closeDock();            // GEN, Voices and Develop share one place
+
+    // L: go round the selected steps, or the beat being played, while it is down.
+    int  holdKeyAct = -1;        // the Act being held, -1 = none
+    void beginHold();
+    void endHold();
     void runGenerator (GenAction how);
     void runBeatDensity (bool thin);
     void storeGenSettings (int actIdx, const gridtheory::GenSettings& g);

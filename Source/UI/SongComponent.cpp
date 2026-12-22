@@ -1,6 +1,7 @@
 // SongComponent.cpp
 
 #include "SongComponent.h"
+#include "../Motion.h"
 #include "Theme.h"
 #include "ContextMenus.h"
 
@@ -412,26 +413,18 @@ void SongComponent::showCellMenu (int globalIdx, juce::Point<int> screenPos)
 
     // Song-wide transport mode (not per-cell, but this is the Song's only menu).
     {
-        using TM = gridtheory::TransportMode;
         juce::PopupMenu transport;
-        struct TMItem { TM m; const char* label; };
-        static constexpr TMItem items[] = {
-            { TM::Forward,  "Forward"   },
-            { TM::Reverse,  "Reverse"   },
-            { TM::PingPong, "Ping-pong" },
-            { TM::Random,   "Random"    },
-        };
-        for (const auto& it : items)
+        for (const auto& it : gridtheory::kDirections)
         {
-            transport.addItem (it.label, true, project.song.transportMode == it.m,
-                               [this, m = it.m]
+            transport.addItem (it.label, true, project.song.transportMode == it.mode,
+                               [this, m = it.mode]
                                {
                                    if (onBeginEdit) onBeginEdit();
                                    { ScopedStateLock sl (stateLock); project.song.transportMode = m; }
                                    repaint(); if (onSongChanged) onSongChanged();
                                });
         }
-        menu.addSubMenu ("Song transport", transport);
+        menu.addSubMenu ("Song direction", transport);
     }
 
     // Loop region controls — set loopStart / loopEnd from this cell.

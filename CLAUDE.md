@@ -1131,7 +1131,6 @@ back in, compared by ear-time), UISnapshot `clicks` (drops, undo, capture throug
 the processor), scenes `drop`, `message`.
 **Next:** in Logic: drag a REGION straight onto the grid (Finder files work; not
 known whether Logic hands plugins a file for a region), drag "Last 4" out.
-Then report items 33-36, 38-40.
 
 Readable text batch (2026-12-22, v0.24.1): Steve found the text too small and
 hard to read. Tiny5 capitals are only 5/8 of the em, so "14.5" drew 7.5px
@@ -1148,7 +1147,42 @@ Hover text is drawn by our own `drawTooltip`.
 Rows under 10px (smallest window) name only the Cs; the Pads hint moves to the
 hover text in a short panel. Check text changes with `GT_SMALL=1` too.
 UISnapshot scenes added: `presets`, `clock`, `ctrl`, `tip`.
-**Next:** look at it in Logic, then report items 33-36, 38-40.
+**Next:** look at it in Logic.
+
+Patterns that develop batch (2026-12-22, v0.25.0; items 33-36, 38-40 of the
+report). One new docked panel, **Develop** (rail Move menu, `UI/DevelopPanel.h`,
+shares the dock with GEN and Voices via `closeDock`); no new buttons.
+**TIMING vs CONTENT**: the plain transport decides how long each step lasts;
+`Source/Motion.h` only decides WHICH step's notes are heard there. `StepPos.step`
+= the step heard. Order in `movePass`: rule -> path or direction -> canon reverse
+-> turn -> drift swap -> held loop. All of it counts ORIGINAL steps (gridSplit).
+**`Source/Develop.h`** changes notes at fire time (drift, density, the rules that
+do not move steps) through `developStep`, called by Sequencer AND MidiExport.
+**PASS NUMBER** = `StepPos.pass + Act::passBase`. The Sequencer banks passes into
+`passBase` when a section restarts (Block cell, song, key, host cycle wrap), so a
+one-bar cycle still develops; a hard reset zeroes it. Pass 0 is as written.
+`passBase`, `driftLive`, `holdFrom/Len` are RUNTIME fields in the Act: never
+saved, `clearRuntime` for offline renders, `keepRuntime` on undo / paste.
+**DIRECTIONS**: one shared table `kDirections` for Act, Block and Song menus.
+Picking one turns the drawn path off. Drum lanes turn on their own
+(`DrumLane::turn`, lane menu, label tag `T+1`).
+**HOLD L** = loop the selected steps, or the beat playing, until it comes up.
+**KEEP** = `developedSteps` for the pass heard, then `settleMotion`. Direction,
+path and rules stay settings. Host parameter "Drift" (adds to the knob).
+**EXPORT** runs until path, turns and rules come round (`motionCycle`), at most
+1024 steps; drift never does, so it gets one cycle.
+**FIXES**: a slid ratchet's last repeat due after the note it slides to played
+for one sample and cut that note short (found by Linux CI: GCC evaluates
+arguments in another order, so its random Acts differ; RULE: in tests, never
+draw two random numbers in one argument list). An echo due within 2 samples of a
+new note on its key no longer takes it over.
+**TESTS**: SequencerSongTests 65-70. `SequencerSongTests <part> <parts> [times]`
+splits the random tests over processes and runs more seeds (0..5 6 8 = 2400
+random Acts). UISnapshot scenes `develop`, `path`; `clicks` and `state` extended.
+NOT checked in Logic, and pluginval was not run locally.
+**Next:** in Logic: Drift 40% on a bassline, then Keep; Turn +1 on a hat lane;
+"every 4 passes, backwards, last quarter"; hold L while it plays. Then items
+41-47 and 49.
 
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.

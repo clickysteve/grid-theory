@@ -1,6 +1,7 @@
 // BlockComponent.cpp
 
 #include "BlockComponent.h"
+#include "../Motion.h"
 #include "Theme.h"
 #include "ContextMenus.h"
 
@@ -445,18 +446,11 @@ void BlockComponent::mouseDown (const juce::MouseEvent& e)
                       [this] { promptRenameBlock(); });
 
         menu.addSeparator();
-        menu.addSectionHeader ("Transport");
-        struct TM { gridtheory::TransportMode m; const char* label; };
-        static constexpr TM trs[] = {
-            { gridtheory::TransportMode::Forward,  "Forward"  },
-            { gridtheory::TransportMode::Reverse,  "Reverse"  },
-            { gridtheory::TransportMode::PingPong, "Ping-pong"},
-            { gridtheory::TransportMode::Random,   "Random"   },
-        };
-        for (const auto& t : trs)
+        menu.addSectionHeader ("Direction");
+        for (const auto& t : gridtheory::kDirections)
         {
-            menu.addItem (t.label, true, block.transportMode == t.m,
-                [this, tm = t.m] {
+            menu.addItem (t.label, true, block.transportMode == t.mode,
+                [this, tm = t.mode] {
                     if (onBeginEdit) onBeginEdit();
                     { ScopedStateLock sl (stateLock);
                       project.blocks[currentBlockIndex].transportMode = tm; }

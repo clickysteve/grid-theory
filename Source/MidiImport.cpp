@@ -215,6 +215,7 @@ ImportResult importTake (Act& act, const Take& take, const ImportPlan& plan, int
     act.velocityJitter  = 0.0f;
     act.transportMode   = TransportMode::Forward;
     act.loops           = ParamLoops();
+    act.motion          = ActMotion();
     act.chordFollow     = 0;
     for (auto& v : act.canon) v = CanonVoice();
 
@@ -222,7 +223,7 @@ ImportResult importTake (Act& act, const Take& take, const ImportPlan& plan, int
     if (drum)
         for (auto& l : act.drum.lanes)
         {
-            l.length = 0; l.rateNum = l.rateDen = 1; l.swing = -1.0f; l.velocityScale = 1.0f;
+            l.length = 0; l.rateNum = l.rateDen = 1; l.turn = 0; l.swing = -1.0f; l.velocityScale = 1.0f;
         }
     else
         chooseScale (act, notes);

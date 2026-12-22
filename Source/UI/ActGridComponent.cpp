@@ -256,7 +256,7 @@ void ActGridComponent::setPlayheadRaw (int raw, double actStepPos)
                     step = laneStepAt (act, lane, laneRaw);
                 }
             }
-            else if (len != al)
+            else if (len != al || lane.turn != 0)
                 step = laneStepAt (act, lane, raw);
         }
         const int old = lanePlayheadStep[(size_t) i];
@@ -1028,7 +1028,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 const int  laneLen = laneLength (act, lane);
                 const auto laneClk = laneRate (lane);
                 const bool ownSwing = laneHasOwnSwing (act, lane);
-                if (laneLen != actLength (act) || ! laneClk.isUnity() || ownSwing || lane.genLocked)
+                if (laneLen != actLength (act) || ! laneClk.isUnity() || ownSwing || lane.genLocked || lane.turn != 0)
                 {
                     const auto& laneLenFont = ui::font (ui::Role::Mono, rh < 14 ? 9.5f : 12.0f);
                     juce::String tag;
@@ -1036,6 +1036,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                     if (! laneClk.isUnity())
                         tag << (tag.isEmpty() ? "" : " ") << laneRateLabel (laneClk);
                     if (lane.genLocked) tag << (tag.isEmpty() ? "" : " ") << "K";
+                    if (lane.turn != 0) tag << (tag.isEmpty() ? "" : " ") << "T" << (lane.turn > 0 ? "+" : "") << lane.turn;
                     if (ownSwing)
                         tag << (tag.isEmpty() ? "" : " ") << "S"
                             << juce::roundToInt (laneSwing (act, lane) * 100.0f);
@@ -3515,6 +3516,7 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
     showLaneLengthMenu (menu, laneIdx);
     showLaneRateMenu   (menu, laneIdx);
     showLaneSwingMenu  (menu, laneIdx);
+    showLaneTurnMenu   (menu, laneIdx);
 
     menu.addSeparator();
     menu.addSectionHeader ("MIDI note (currently " + chromaticNoteName (lane.midiNote)
@@ -3685,6 +3687,35 @@ void ActGridComponent::showLaneSwingMenu (juce::PopupMenu& parent, int laneIdx)
     parent.addSubMenu ("Swing" + (cur < 0.0f ? juce::String()
                                              : " (" + juce::String (juce::roundToInt (cur * 100.0f)) + "%)"),
                        swingMenu);
+}
+
+void ActGridComponent::showLaneTurnMenu (juce::PopupMenu& parent, int laneIdx)
+{
+    const int actIdx = currentActIndex;
+    const auto& act  = project.acts[(size_t) actIdx];
+    if (laneIdx < 0 || laneIdx >= (int) act.drum.lanes.size()) return;
+    const int cur = act.drum.lanes[(size_t) laneIdx].turn;
+    auto text = [] (int t) { return (t > 0 ? "+" : "") + juce::String (t) + (std::abs (t) == 1 ? " step" : " steps"); };
+
+    juce::Component::SafePointer<ActGridComponent> safe (this);
+    juce::PopupMenu turnMenu;
+    for (int t : { 0, 1, 2, 3, 4, -1, -2, -3, -4 })
+    {
+        turnMenu.addItem (t == 0 ? juce::String ("Off") : text (t), true, cur == t, [safe, actIdx, laneIdx, t]
+        {
+            if (safe == nullptr) return;
+            if (safe->onBeginEdit) safe->onBeginEdit();
+            {
+                ScopedStateLock sl (safe->stateLock);
+                auto& a = safe->project.acts[(size_t) actIdx];
+                if (laneIdx < (int) a.drum.lanes.size()) a.drum.lanes[(size_t) laneIdx].turn = t;
+            }
+            safe->repaint();
+            safe->notifyGridChanged();
+        });
+        if (t == 0 || t == 4) turnMenu.addSeparator();
+    }
+    parent.addSubMenu ("Turn every pass" + (cur == 0 ? juce::String() : " (" + text (cur) + ")"), turnMenu);
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 // PluginEditor.cpp
 
 #include "PluginEditor.h"
+#include "Develop.h"
 #include "ActVoices.h"
 #include "GridSplit.h"
 #include "Palette.h"
@@ -960,11 +961,12 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         else if (voicesPanel.isVisible())                       toggleVoicesPanel();
         else                                                    showMakeMenu();
     };
-    moveBtn.setTooltip ("Move: LFOs and CC lanes, for changes that happen while the Act plays");
+    moveBtn.setTooltip ("Move: patterns that develop from pass to pass, LFOs and CC lanes");
     moveBtn.onClick = [this]
     {
-        if (isModPageVisible()) setModPageVisible (false);
-        else                    showMoveMenu();
+        if (isModPageVisible())            setModPageVisible (false);
+        else if (developPanel.isVisible()) toggleDevelopPanel();
+        else                               showMoveMenu();
     };
     playBtn.setTooltip ("Play: an on-screen Launchpad. Mirrors a connected one, or stands in "
                         "for it so every view works with a mouse. Right-click a pad to hold it.");
@@ -1009,6 +1011,24 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
             a.canon = c;
         }
         processor.markStateDirty();
+        actGrid.repaint();
+    };
+
+    addChildComponent (developPanel);
+    developPanel.onClose  = [this] { toggleDevelopPanel(); };
+    developPanel.onKeep   = [this] { keepDeveloped(); };
+    developPanel.onChange = [this] (const gridtheory::ActMotion& m, gridtheory::TransportMode d)
+    {
+        const int ai = processor.getCurrentActIndex();
+        processor.pushUndoSnapshotCoalesced ("motion-" + juce::String (ai));
+        {
+            ScopedStateLock sl (processor.getStateLock());
+            auto& a = processor.getProject().acts[(size_t) ai];
+            a.motion = m;
+            a.transportMode = d;
+        }
+        processor.markStateDirty();
+        refreshDevelopPanel();
         actGrid.repaint();
     };
 
@@ -1152,6 +1172,9 @@ bool GridTheoryEditor::keyPressed (const juce::KeyPress& k, juce::Component*)
             case 'E':
                 if (! isModPageVisible()) { eraseKeyHeld = true; actGrid.setEraserArmed (true); }
                 return true;
+
+            // Hold to go round a few steps.
+            case 'L': beginHold();                       return true;
             default: break;
         }
 
@@ -1222,6 +1245,7 @@ bool GridTheoryEditor::keyPressed (const juce::KeyPress& k, juce::Component*)
 
 GridTheoryEditor::~GridTheoryEditor()
 {
+    endHold();
     processor.getControllers().setScreenState (-1, -1, -1, -1);
     for (auto* b : { &panicButton, &muteButton, &freezeButton,
                      static_cast<juce::TextButton*> (&fillButton),
@@ -1442,25 +1466,25 @@ void GridTheoryEditor::showFeelMenu()
     }
 
     menu.addSeparator();
-    menu.addSectionHeader ("Transport (Act)");
-    struct TM { TransportMode m; const char* label; };
-    static constexpr TM transports[] = {
-        { TransportMode::Forward,  "Forward"  },
-        { TransportMode::Reverse,  "Reverse"  },
-        { TransportMode::PingPong, "Ping-pong"},
-        { TransportMode::Random,   "Random"   },
-    };
-    for (auto& t : transports)
+    menu.addSectionHeader ("Direction");
+    for (const auto& t : gridtheory::kDirections)
     {
-        menu.addItem (t.label, true, act.transportMode == t.m,
-            [this, tm = t.m] {
+        menu.addItem (t.label, true, ! act.motion.pathOn && act.transportMode == t.mode,
+            [this, tm = t.mode] {
                 processor.pushUndoSnapshot();
                 { ScopedStateLock sl (processor.getStateLock());
-                  processor.getProject().acts[processor.getCurrentActIndex()].transportMode = tm; }
+                  auto& a = processor.getProject().acts[(size_t) processor.getCurrentActIndex()];
+                  a.transportMode = tm;
+                  a.motion.pathOn = false; }
                 actGrid.repaint();
                 processor.markStateDirty();
             });
     }
+    menu.addItem ("Drawn path...", true, act.motion.pathOn, [this]
+    {
+        if (! developPanel.isVisible()) toggleDevelopPanel();
+        developPanel.openPath();
+    });
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&feelBtn));
 }
@@ -1992,6 +2016,7 @@ void GridTheoryEditor::showMoveMenu()
     juce::Component::SafePointer<GridTheoryEditor> safe (this);
     const bool ccShown = actGrid.isValueStripVisible() && actGrid.getStripTab() == ActGridComponent::kStripCc;
     juce::PopupMenu m;
+    m.addItem ("Develop: drift, density, turns, rules", [safe] { if (safe != nullptr) safe->toggleDevelopPanel(); });
     m.addItem ("LFOs", [safe] { if (safe != nullptr) safe->setModPageVisible (true); });
     m.addItem ("CC lanes", true, ccShown, [safe, ccShown]
     {
@@ -2005,7 +2030,7 @@ void GridTheoryEditor::showMoveMenu()
 void GridTheoryEditor::refreshRailTools()
 {
     makeBtn.setToggleState (genPanel.isVisible() || voicesPanel.isVisible(), juce::dontSendNotification);
-    moveBtn.setToggleState (isModPageVisible(), juce::dontSendNotification);
+    moveBtn.setToggleState (isModPageVisible() || developPanel.isVisible(), juce::dontSendNotification);
     playBtn.setToggleState (padsPanel.isVisible(), juce::dontSendNotification);
 }
 
@@ -2349,7 +2374,7 @@ void GridTheoryEditor::checkVariationStillValid()
 void GridTheoryEditor::toggleGenPanel()
 {
     const bool show = ! genPanel.isVisible();
-    if (show && voicesPanel.isVisible()) toggleVoicesPanel();   // one dock, one panel
+    if (show) closeDock();
     genPanel.setVisible (show);
     refreshRailTools();
     if (show) refreshGenPanel();
@@ -2360,12 +2385,97 @@ void GridTheoryEditor::toggleGenPanel()
 void GridTheoryEditor::toggleVoicesPanel()
 {
     const bool show = ! voicesPanel.isVisible();
-    if (show && genPanel.isVisible()) toggleGenPanel();
+    if (show) closeDock();
     voicesPanel.setVisible (show);
     refreshRailTools();
     if (show) refreshVoicesPanel();
     layoutContent();
     content.repaint();
+}
+
+void GridTheoryEditor::closeDock()
+{
+    if (genPanel.isVisible())     toggleGenPanel();
+    if (voicesPanel.isVisible())  toggleVoicesPanel();
+    if (developPanel.isVisible()) toggleDevelopPanel();
+}
+
+void GridTheoryEditor::toggleDevelopPanel()
+{
+    const bool show = ! developPanel.isVisible();
+    if (show) closeDock();
+    developPanel.setVisible (show);
+    refreshRailTools();
+    if (show) refreshDevelopPanel();
+    layoutContent();
+    content.repaint();
+}
+
+void GridTheoryEditor::refreshDevelopPanel()
+{
+    if (! developPanel.isVisible()) return;
+    const auto& acts = processor.getProject().acts;
+    const auto& a = acts[(size_t) juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex())];
+    bool canKeep = gridtheory::driftOf (a) > 0.0f || std::abs (a.motion.density) > 0.0f || a.motion.turn != 0;
+    if (a.mode == gridtheory::Mode::Drum) for (const auto& l : a.drum.lanes) canKeep = canKeep || l.turn != 0;
+    const int len = gridtheory::rhythmLength (a), g = gridtheory::gridSplitOf (a);
+    developPanel.setData (len % g == 0 ? len / g : len, a.motion, a.transportMode, canKeep);
+}
+
+// Writes the pass being heard into the grid.
+void GridTheoryEditor::keepDeveloped()
+{
+    using namespace gridtheory;
+    const int ai = processor.getCurrentActIndex();
+    auto& seq = processor.getSequencer();
+    // Worked out on a copy, outside the lock: the message thread is the only
+    // one that changes steps.
+    auto copy = std::make_unique<Act> (processor.getProject().acts[(size_t) ai]);
+    const bool live = seq.isPlaying() && seq.getActiveActIndex() == ai;
+    auto steps = developedSteps (*copy, live ? juce::jmax (0, seq.getHeardPass()) : copy->passBase);
+    processor.pushUndoSnapshot();
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        auto& a = processor.getProject().acts[(size_t) ai];
+        std::swap (a.steps, *steps);
+        settleMotion (a);
+    }
+    processor.markStateDirty();
+    refreshDevelopPanel();
+    actGrid.repaint();
+}
+
+void GridTheoryEditor::beginHold()
+{
+    using namespace gridtheory;
+    if (holdKeyAct >= 0 || isModPageVisible()) return;      // the key repeats while it is down
+    const int ai = processor.getCurrentActIndex();
+    auto& seq = processor.getSequencer();
+    ScopedStateLock sl (processor.getStateLock());
+    auto& a = processor.getProject().acts[(size_t) ai];
+    const int len = rhythmLength (a);
+    const int g = len % gridSplitOf (a) == 0 ? gridSplitOf (a) : 1;
+    int from = 0, to = 0;
+    if (! actGrid.getSelectedSteps (from, to))
+    {
+        const int beat = juce::jmax (1, a.seqRateDivision / 4);
+        const int now  = seq.isPlaying() && seq.getActiveActIndex() == ai ? juce::jmax (0, seq.getCurrentActStep()) : 0;
+        from = now / beat * beat;
+        to   = from + beat - 1;
+    }
+    from = juce::jlimit (0, len - 1, from) / g;
+    to   = juce::jlimit (0, len - 1, to) / g;
+    a.holdFrom = from;
+    a.holdLen  = to - from + 1;
+    holdKeyAct = ai;
+}
+
+void GridTheoryEditor::endHold()
+{
+    if (holdKeyAct < 0) return;
+    ScopedStateLock sl (processor.getStateLock());
+    processor.getProject().acts[(size_t) holdKeyAct].holdLen = 0;
+    holdKeyAct = -1;
 }
 
 void GridTheoryEditor::refreshVoicesPanel()
@@ -3132,6 +3242,7 @@ void GridTheoryEditor::timerCallback()
         eraseKeyHeld = false;
         actGrid.setEraserArmed (false);
     }
+    if (holdKeyAct >= 0 && ! juce::KeyPress::isKeyCurrentlyDown ('L')) endHold();
     if (actMenuFlashTicks > 0 && --actMenuFlashTicks == 0) refreshScaleAndKeyButtons();
 
     auto& seq = processor.getSequencer();
@@ -3161,6 +3272,7 @@ void GridTheoryEditor::timerCallback()
         }
         actGrid.setVoiceMarks (m);
     }
+    refreshDevelopPanel();
     refreshVoicesPanel();   // a no-op unless the Act, its length or a pad changed it
     if (genPanel.isVisible())
     {
@@ -3713,6 +3825,9 @@ void GridTheoryEditor::layoutContent()
 
     if (voicesPanel.isVisible())
         voicesPanel.setBounds (mainArea.removeFromBottom (gridtheory::VoicesPanel::kHeight).reduced (6, 2));
+
+    if (developPanel.isVisible())
+        developPanel.setBounds (mainArea.removeFromBottom (gridtheory::DevelopPanel::kHeight).reduced (6, 2));
 
     // Inspector docks to the right of the grid when open.
     if (inspector.isVisible())

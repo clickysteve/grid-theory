@@ -137,6 +137,7 @@ public:
     {
         const int before = mods.act;
         mods = m;
+        for (auto& a : project.acts) a.driftLive = m.drift;
         if (m.act != before && m.act >= 0 && m.act != activeActIndex.load())
             forceSwitchToAct (m.act);
     }
@@ -149,6 +150,8 @@ public:
     // lock.
     const PlayedLog& getPlayedLog() const { return played; }
     const LiveMods&  getLiveMods() const  { return mods; }
+    // The pass the playing Act is on, counted from the start of playback.
+    int getHeardPass() const { return heardPass.load (std::memory_order_relaxed); }
     // Where the Song came to the end of its loop for the first time since
     // playback started, or -1 (offline rendering).
     double getSongPassEnd() const { return songPassEnd; }
@@ -324,6 +327,12 @@ private:
     std::atomic<int> tsNum { 4 }, tsDen { 4 };
 
     LiveMods mods;
+    // Act::motion counts passes for as long as playback runs, while positions
+    // start over with every Block cell and host cycle: these carry the count.
+    std::atomic<int> heardPass { 0 };
+    bool sectionPlayed = false;
+    void bankPasses (double atPpq);
+    void wrapSoftly (double loopStart, double loopEnd);
 
     // ---- Notes that control the sequencer (Project::noteInput) ------------
     // This block's keys, applied at their own sample by renderStretch.
@@ -372,7 +381,8 @@ private:
     // Scheduled note-offs (both sequencer and audition contribute)
     // slide: the note was held over to slide into the next one, so the same
     // pitch arriving while it sounds is a tie, not a retrigger.
-    struct PendingNoteOff { int64_t sampleTimestamp; int channel; int note; bool slide = false; };
+    struct PendingNoteOff { int64_t sampleTimestamp; int channel; int note; bool slide = false;
+                            int64_t since = -1; int fireId = 0; };      // when it started, and which step sent it
     std::vector<PendingNoteOff> pendingNoteOffs;
 
     // Events still to come: ratchet and arp repeats and pitch-bend sweeps are
@@ -469,7 +479,8 @@ private:
     // own grid; per-lane rate adds one walk per distinct clock).
     // lead: how much earlier than its beat it starts, for grace notes.
     struct Boundary { double eff; double base; double lead; int raw; juce::uint32 laneMask;
-                      LaneClock clock; int voice = -1; };   // voice >= 0 = a canon voice
+                      LaneClock clock; int voice = -1;     // voice >= 0 = a canon voice
+                      int ahead = 0; };                    // passes to count before it (see renderWindow)
     std::vector<Boundary> boundaries;
 
     // Scratch for fireStep's per-note pitch resolution. It used to return a
@@ -495,6 +506,8 @@ private:
 
     // Separate loops: the step assembled from them (ActVoices.h).
     GridStep loopScratch;
+    // The step as drift, density and rules make it (Develop.h).
+    GridStep devScratch;
     // Canon voices: PRE history, and where each one is for the UI (-1 = not
     // playing). loopPitchStep / loopVelStep likewise for the separate loops.
     std::array<std::array<bool, 64>, kNumCanonVoices> canonPrevFired {};
@@ -511,6 +524,8 @@ private:
         int raw  = 0;
         bool reverse = false;
         bool otherwise = false;              // the condition failed: play the step's Otherwise
+        int ticks = 0;                       // grid steps it lasts, 0 = look it up
+        int semis = 0;                       // from a rule
     };
 
     juce::Random random;
@@ -557,7 +572,7 @@ private:
                              int sampleOffset, juce::MidiBuffer& midi);
     // Polymeter path of onActStepAdvance: one trig evaluation per lane group.
     // stepScale = lane step length in Act steps (gates and ratchets scale).
-    void fireLaneGroup      (const Act& act, int stepIdx, juce::uint32 laneMask,
+    void fireLaneGroup      (const Act& act, int stepIdx, int rawStep, juce::uint32 laneMask,
                              double stepScale, int sampleOffset, juce::MidiBuffer& midi);
     void clearStepPrevFired();
     void clearStepPlayCounts();

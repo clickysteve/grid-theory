@@ -10,6 +10,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Controllers/ControllerHub.h"
+#include "Develop.h"
 
 using namespace gridtheory;
 
@@ -243,6 +244,32 @@ namespace
         if (act.loops.pitchLen > 0)  xml->setAttribute ("loopPitch",  act.loops.pitchLen);
         if (act.loops.velLen > 0)    xml->setAttribute ("loopVel",    act.loops.velLen);
         if (act.loops.perStep)       xml->setAttribute ("loopPerStep", true);
+        if (! (act.motion == ActMotion()))
+        {
+            const auto& m = act.motion;
+            auto* me = new juce::XmlElement ("Motion");
+            me->setAttribute ("drift", m.drift);
+            me->setAttribute ("seed", juce::String ((juce::int64) m.driftSeed));
+            me->setAttribute ("density", m.density);
+            me->setAttribute ("turn", m.turn);
+            me->setAttribute ("pathOn", m.pathOn);
+            juce::StringArray path;
+            for (auto v : m.path) path.add (juce::String ((int) v));
+            while (path.size() > 0 && path[path.size() - 1] == "-1") path.remove (path.size() - 1);
+            if (path.size() > 0) me->setAttribute ("path", path.joinIntoString (","));
+            for (int i = 0; i < kNumPassRules; ++i)
+            {
+                const auto& r = m.rules[(size_t) i];
+                if (r == PassRule()) continue;
+                auto* re = new juce::XmlElement ("Rule");
+                re->setAttribute ("i", i);
+                re->setAttribute ("every", r.every);
+                re->setAttribute ("action", (int) r.action);
+                re->setAttribute ("where", (int) r.where);
+                me->addChildElement (re);
+            }
+            xml->addChildElement (me);
+        }
         for (int vi = 0; vi < kNumCanonVoices; ++vi)
         {
             // Written once a voice has been touched, on or off, so switching
@@ -333,6 +360,7 @@ namespace
             if (L.swing >= 0.0f)          // per-lane swing; absent = follow the Act
                 le->setAttribute ("swing", L.swing);
             if (L.genLocked) le->setAttribute ("genLocked", true);
+            if (L.turn != 0) le->setAttribute ("turn", L.turn);
             if (L.rateNum != L.rateDen)   // per-lane rate; absent = 1/1
             {
                 le->setAttribute ("rateNum", L.rateNum);
@@ -438,6 +466,28 @@ namespace
         act.loops.pitchLen  = juce::jlimit (0, 64, xml.getIntAttribute ("loopPitch", 0));
         act.loops.velLen    = juce::jlimit (0, 64, xml.getIntAttribute ("loopVel", 0));
         act.loops.perStep   = xml.getBoolAttribute ("loopPerStep", false);
+        act.motion = {};
+        if (const auto* me = xml.getChildByName ("Motion"))
+        {
+            auto& m = act.motion;
+            m.drift     = (float) juce::jlimit (0.0, 1.0, me->getDoubleAttribute ("drift", 0.0));
+            m.driftSeed = (juce::uint32) me->getStringAttribute ("seed", "1").getLargeIntValue();
+            m.density   = (float) juce::jlimit (-1.0, 1.0, me->getDoubleAttribute ("density", 0.0));
+            m.turn      = juce::jlimit (-8, 8, me->getIntAttribute ("turn", 0));
+            m.pathOn    = me->getBoolAttribute ("pathOn", false);
+            const auto path = juce::StringArray::fromTokens (me->getStringAttribute ("path"), ",", {});
+            for (int i = 0; i < juce::jmin (64, path.size()); ++i)
+                m.path[(size_t) i] = (juce::int8) juce::jlimit (-1, 63, path[i].getIntValue());
+            for (auto* re : me->getChildWithTagNameIterator ("Rule"))
+            {
+                const int i = re->getIntAttribute ("i", -1);
+                if (i < 0 || i >= kNumPassRules) continue;
+                auto& r = m.rules[(size_t) i];
+                r.every  = juce::jlimit (0, 16, re->getIntAttribute ("every", 0));
+                r.action = (PassAction) juce::jlimit (0, (int) PassAction::FifthUp, re->getIntAttribute ("action", 0));
+                r.where  = (PassWhere)  juce::jlimit (0, (int) PassWhere::Eighth, re->getIntAttribute ("where", 2));
+            }
+        }
         act.canon.fill ({});
         for (auto* ve : xml.getChildWithTagNameIterator ("Canon"))
         {
@@ -465,7 +515,7 @@ namespace
                                   xml.getIntAttribute ("seqRateDivision", 16));
         act.length          = juce::jlimit (1, 64, xml.getIntAttribute ("length", 16));
         act.gridSplit       = juce::jlimit (1, 8, xml.getIntAttribute ("gridSplit", 1));
-        act.transportMode   = (TransportMode) xml.getIntAttribute ("transportMode", 0);
+        act.transportMode   = (TransportMode) juce::jlimit (0, (int) TransportMode::RandomFree, xml.getIntAttribute ("transportMode", 0));
 
         // Arp + Chord settings (absent in older saves -> struct defaults).
         // Enum reads are clamped so a corrupt / hand-edited file can't hand
@@ -540,6 +590,7 @@ namespace
                 }
                 L.rateDen         = juce::jlimit (1, 4, le->getIntAttribute ("rateDen", 1));
                 L.genLocked       = le->getBoolAttribute ("genLocked", false);
+                L.turn            = juce::jlimit (-8, 8, le->getIntAttribute ("turn", 0));
                 act.drum.lanes.push_back (L);
             }
         }
@@ -674,7 +725,7 @@ namespace
         b.name            = xml.getStringAttribute ("name", b.name);
         b.seqRateDivision = juce::jlimit (1, 128,
                                 xml.getIntAttribute ("seqRateDivision", 1));
-        b.transportMode   = (TransportMode) xml.getIntAttribute ("transportMode", 0);
+        b.transportMode   = (TransportMode) juce::jlimit (0, (int) TransportMode::RandomFree, xml.getIntAttribute ("transportMode", 0));
         // Clamped like Act::length. Block::length was the one length never
         // clamped on read, and applyTransportMode's fixed 64-entry scratch
         // returns 0 rather than a shuffled index for anything past it.
@@ -830,7 +881,7 @@ namespace
             p.song.length        = songXml->getIntAttribute ("length", 16);
             p.song.loopStart     = songXml->getIntAttribute ("loopStart", 0);
             p.song.loopEnd       = songXml->getIntAttribute ("loopEnd", 15);
-            p.song.transportMode = (TransportMode) songXml->getIntAttribute ("transportMode", 0);
+            p.song.transportMode = (TransportMode) juce::jlimit (0, (int) TransportMode::RandomFree, songXml->getIntAttribute ("transportMode", 0));
             for (auto& c : p.song.cells) c = SongCell{};
             for (auto* ce : songXml->getChildWithTagNameIterator ("Cell"))
             {
@@ -854,7 +905,7 @@ namespace
 
 // Host automation, in the order readLiveMods takes them.
 static const char* const kLiveModIDs[] = { "transpose", "transposeInKey", "density", "chance",
-                                           "velocity", "noteLength", "swing", "playAct" };
+                                           "velocity", "noteLength", "swing", "playAct", "drift" };
 
 GridTheoryProcessor::GridTheoryProcessor()
     : AudioProcessor (
@@ -931,6 +982,7 @@ gridtheory::LiveMods GridTheoryProcessor::readLiveMods() const
     m.length   = v (5) * 0.01f;
     m.swing    = v (6) * 0.01f;
     m.act      = juce::roundToInt (v (7)) - 1;
+    m.drift    = v (8) * 0.01f;
     return m;
 }
 
@@ -1440,6 +1492,9 @@ void GridTheoryProcessor::swapInKeepingView (gridtheory::Project& incoming)
         // lock; a swap is pointer exchange and hands the outgoing buffers to
         // `incoming`, which is destroyed (or recycled) after the lock is
         // released.
+        for (size_t i = 0; i < project.acts.size(); ++i)
+            gridtheory::keepRuntime (incoming.acts[i], project.acts[i]);
+
         swapProjectsViaHeap (project, incoming, swapScratch);
 
         project.uiScale              = viewScale;
@@ -1576,6 +1631,7 @@ void GridTheoryProcessor::pasteActFromClipboard (int actIndex)
         // only the pattern + behaviour transfers. If the user wants a full
         // clone including name, they can rename after pasting.
         auto savedName = project.acts[actIndex].name;
+        gridtheory::keepRuntime (actClipboard, project.acts[actIndex]);
         project.acts[actIndex] = actClipboard;
         project.acts[actIndex].name = savedName;
     }
@@ -1745,10 +1801,10 @@ GridTheoryProcessor::createParameterLayout()
     // its default changes nothing. Append only, and give later additions a
     // higher version hint: Audio Unit hosts number parameters in that order.
     using FloatAttr = juce::AudioParameterFloatAttributes;
-    auto percent = [&params] (const char* id, const char* name, float lo, float hi, float def)
+    auto percent = [&params] (const char* id, const char* name, float lo, float hi, float def, int since = 2)
     {
         params.push_back (std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID { id, 2 }, name, juce::NormalisableRange<float> (lo, hi, 1.0f), def,
+            juce::ParameterID { id, since }, name, juce::NormalisableRange<float> (lo, hi, 1.0f), def,
             FloatAttr().withLabel ("%")
                        .withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v)); })));
     };
@@ -1769,6 +1825,7 @@ GridTheoryProcessor::createParameterLayout()
         params.push_back (std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID { "playAct", 2 }, "Play Act", names, 0));
     }
+    percent ("drift",      "Drift",          0.0f, 100.0f,   0.0f, 3);
 
     return { params.begin(), params.end() };
 }
