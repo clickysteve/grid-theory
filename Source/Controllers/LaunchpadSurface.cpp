@@ -168,7 +168,7 @@ const char* viewHint (View v)
         case View::Mod:     return "Bottom row: LFO 1-4, CC 1-4. Draw CC values per step, or set an LFO (tap its pad again to draw its shape).";
         case View::Gen:     return "Style / role and faders up top, DICE, NEXT and transforms on the bottom row. Undo / Redo step through takes.";
         case View::Scale:   return "Key on the piano rows, scale below, then chord assist voicing / inversion, follow, chord track, octave.";
-        case View::Arrange: return "Paint Acts (bottom two rows) into the Block's cells (top four rows). Row 3: BLANK, ERASE, Block length.";
+        case View::Arrange: return "Paint Acts (bottom two rows) into the Block's cells (top four rows); painting past the end adds cells. Row 3: BLANK, ERASE, number of Acts.";
     }
     return "";
 }
@@ -233,7 +233,8 @@ int levelForCond (const TrigCondition& t)
         case TrigConditionType::Prev:
         case TrigConditionType::NotPrev:
         case TrigConditionType::Once:
-        case TrigConditionType::NotFirst: return 0;
+        case TrigConditionType::NotFirst:
+        case TrigConditionType::Recurrence: return 0;
     }
     return 0;
 }
@@ -992,18 +993,35 @@ void Surface::handleArrange (const Project& proj, const Context& ctx, int id, bo
             out.push_back ({ Command::Type::SetBlockLength, 0, 0, 0, blk, 0.8f, false, juce::jlimit (1, 64, cell + 1) });
             return;
         }
-        if (cell >= len) return;
-        if (clearHeld) { setCell (cell, kBlockCellEmpty); return; }
+        // A Block's length is the number of Acts in its sequence, and new
+        // Blocks start at 1. Painting past the end therefore GROWS the
+        // sequence to include that cell; clearing past the end does nothing.
+        auto growTo = [&] (int lastCell)
+        {
+            if (lastCell >= len)
+                out.push_back ({ Command::Type::SetBlockLength, 0, 0, 0, blk, 0.8f, false,
+                                 juce::jlimit (1, 64, lastCell + 1) });
+        };
+        if (clearHeld) { if (cell < len) setCell (cell, kBlockCellEmpty); return; }
         const int paint = brushFor (ctx);
         for (auto& h : holds)
         {
             if (h.step < 0 || h.step == cell) continue;
+            growTo (juce::jmax (h.step, cell));
             for (int c = juce::jmin (h.step, cell); c <= juce::jmax (h.step, cell); ++c)
                 setCell (c, paint);
             h.used = true;
             return;
         }
-        setCell (cell, b.cells[(size_t) cell].actIndex == paint ? kBlockCellEmpty : paint);
+        if (cell >= len)
+        {
+            growTo (cell);
+            setCell (cell, paint);   // a stale stamp past the end is replaced, not toggled
+        }
+        else
+        {
+            setCell (cell, b.cells[(size_t) cell].actIndex == paint ? kBlockCellEmpty : paint);
+        }
         Hold h;
         h.id = id;
         h.step = cell;

@@ -336,13 +336,17 @@ private:
         const Spec* specs = kind == Kind::Melody ? mel : breakery() ? brk : beat;
 
         // CHORDS uses only Density (rhythm), Octave and Smooth (voice leading).
+        // BASS is pinned to one octave (root / fifth / octave), so Range does
+        // nothing there and is hidden rather than left as a dead control.
         const bool chordsRole = (kind == Kind::Melody && current.melRole == 2);
+        const bool bassRole   = (kind == Kind::Melody && current.melRole == 1);
         for (int i = 0; i < kNumSliders; ++i)
         {
             auto& s = sliders[(size_t) i];
             const Spec& sp = specs[i];
             const bool show = kind != Kind::Unavailable && sp.label != nullptr
-                           && ! (chordsRole && (i == 0 || i == 1 || i == 3));
+                           && ! (chordsRole && (i == 0 || i == 1 || i == 3))
+                           && ! (bassRole && i == 3);
             s.setVisible (show);
             if (! show) continue;
             s.setRange (sp.lo, sp.hi, sp.step);

@@ -6,6 +6,7 @@
 #include "../ChordUtil.h"
 #include "../SeqHelpers.h"
 #include "../Palette.h"
+#include "../ChanceHash.h"
 
 using namespace gridtheory;
 
@@ -63,6 +64,7 @@ namespace
     }
     const juce::Colour rowLabelStrong { 0xFF999999 };
     const juce::Colour accentColour   { 0xFFFF5A3C };
+    const juce::Colour kChanceLockColour { 0xFF9B7BE0 };
     const juce::Colour trigColour     { 0xFF85B7EB };
     const juce::Colour ratchetColour  { 0xFFFAC775 };
 }
@@ -1126,8 +1128,28 @@ void ActGridComponent::paint (juce::Graphics& g)
             }
 
             auto col = base.withAlpha (juce::jlimit (0.35f, 1.0f, n.velocity));
+
+            // Gate: the part of the FINAL step the note does not sound for is
+            // drawn as a soft tail in the note's own colour, so the note keeps
+            // one clean shape. (It used to be a near-black block painted over
+            // the note, which read as random dark bits on most cells: the
+            // default gate is 0.5, so almost every note had one.)
+            auto body = rect;
+            if (n.gate < 0.95f)
+            {
+                const float tailCut = 1.0f - juce::jlimit (0.05f, 1.0f, n.gate);   // 0..0.95
+                const int tailW = juce::jmin ((int) ((float) endRect.getWidth() * tailCut),
+                                              rect.getWidth() - 4);
+                if (tailW > 0)
+                {
+                    g.setColour (col.withMultipliedAlpha (0.38f));
+                    g.fillRoundedRectangle (rect.toFloat(), 2.0f);
+                    body = rect.withTrimmedRight (tailW);
+                }
+            }
+
             g.setColour (col);
-            g.fillRoundedRectangle (rect.toFloat(), 2.0f);
+            g.fillRoundedRectangle (body.toFloat(), 2.0f);
 
             // Subtle top-edge highlight gives cells a touch of depth.
             {
@@ -1135,23 +1157,6 @@ void ActGridComponent::paint (juce::Graphics& g)
                 hl = hl.removeFromTop (juce::jmin (2.0f, hl.getHeight() * 0.25f));
                 g.setColour (juce::Colours::white.withAlpha (0.10f));
                 g.fillRoundedRectangle (hl, 2.0f);
-            }
-
-            // Gate tail (only meaningful on the FINAL step the note covers — a
-            // short gate on a 3-step note shrinks the tail of step 3, not the middle).
-            if (n.gate < 0.95f)
-            {
-                float tailCut = 1.0f - juce::jlimit (0.05f, 1.0f, n.gate);  // 0..0.95
-                int tailW = (int) ((float) endRect.getWidth() * tailCut);
-                if (tailW > 0)
-                {
-                    auto tail = juce::Rectangle<int> (endRect.getRight() - tailW,
-                                                      endRect.getY(),
-                                                      tailW,
-                                                      endRect.getHeight());
-                    g.setColour (juce::Colour (0xFF1A1A1A).withAlpha (0.7f));
-                    g.fillRect (tail);
-                }
             }
 
             // Visual cue for the right-edge resize handle — a thin brighter stripe
@@ -1378,10 +1383,22 @@ void ActGridComponent::paint (juce::Graphics& g)
         g.drawLine ((float) strip.getX(), (float) strip.getY() + 0.5f,
                     (float) strip.getRight(), (float) strip.getY() + 0.5f, 1.0f);
 
-        g.setColour (rowLabelColour);
+        // The label doubles as the Act's chance-lock button (click it):
+        // "COND" while rolls are free, "LOCK n" in the lock colour when the
+        // Act's chance repeats every n passes.
         g.setFont (stripCapFont);
-        g.drawText ("COND", strip.withWidth (labelColumnWidth() - 4),
-                    juce::Justification::centredRight);
+        if (act.chanceLoop > 0)
+        {
+            g.setColour (kChanceLockColour);
+            g.drawText ("LOCK " + juce::String (act.chanceLoop), strip.withWidth (labelColumnWidth() - 4),
+                        juce::Justification::centredRight);
+        }
+        else
+        {
+            g.setColour (rowLabelColour);
+            g.drawText ("COND", strip.withWidth (labelColumnWidth() - 4),
+                        juce::Justification::centredRight);
+        }
 
         const bool compact = cw < 26;
         g.setFont (stripFont);
@@ -1402,6 +1419,7 @@ void ActGridComponent::paint (juce::Graphics& g)
                 case TrigConditionType::NotFirst: pill = juce::Colour (0xFF4FC1B5); break;
                 case TrigConditionType::Fill:     pill = juce::Colour (0xFFF0D24A); break;
                 case TrigConditionType::NotFill:  pill = juce::Colour (0xFFB0B0B0); break;
+                case TrigConditionType::Recurrence: pill = juce::Colour (0xFF9B7BE0); break;
                 case TrigConditionType::None:    break;
             }
 
@@ -1412,6 +1430,27 @@ void ActGridComponent::paint (juce::Graphics& g)
             g.setColour (pill.withAlpha (live ? 0.9f : 0.3f));
             g.fillRoundedRectangle (r, 3.0f);
             g.setColour (juce::Colour (0xFF141414));
+
+            // Recurrence draws its cycle as dots (filled = plays) when they
+            // fit, which reads faster than any text in a 20-odd px pill.
+            if (st.trig.type == TrigConditionType::Recurrence)
+            {
+                const int len = juce::jlimit (1, kRecurrenceMaxLength, st.trig.ratioM);
+                const float pitch = juce::jmin (5.0f, (r.getWidth() - 2.0f) / (float) len);
+                if (pitch >= 2.5f)
+                {
+                    const float d  = juce::jmax (1.5f, pitch - 1.0f);
+                    const float x0 = r.getCentreX() - pitch * (float) len * 0.5f + (pitch - d) * 0.5f;
+                    const float y0 = r.getCentreY() - d * 0.5f;
+                    for (int i = 0; i < len; ++i)
+                    {
+                        const juce::Rectangle<float> dot (x0 + (float) i * pitch, y0, d, d);
+                        if ((st.trig.ratioN >> i) & 1) g.fillEllipse (dot);
+                        else                           g.drawEllipse (dot.reduced (0.3f), 0.8f);
+                    }
+                    continue;
+                }
+            }
             g.drawText (trigConditionLabel (st.trig, compact), r.toNearestInt(),
                         juce::Justification::centred, false);
         }
@@ -1795,6 +1834,11 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
         const auto strip = conditionStripArea();
         if (strip.contains (e.getPosition()))
         {
+            if (e.x < labelColumnWidth())
+            {
+                showChanceMenu (e.getScreenPosition());
+                return;
+            }
             const int col = colAtX (e.x);
             if (col >= 0)
                 showConditionMenu (col + pageStep0(), e.getScreenPosition());
@@ -3159,6 +3203,55 @@ void ActGridComponent::showConditionMenu (int absStep, juce::Point<int> screenPo
             safe->notifyGridChanged();
         });
 
+    menu.addSeparator();
+    juce::PopupMenu chance;
+    addChanceItems (chance);
+    menu.addSubMenu ("Chance rolls for this Act", chance, true, nullptr,
+                     project.acts[(size_t) actIdx].chanceLoop > 0);
+
+    menu.showMenuAsync (juce::PopupMenu::Options()
+                        .withTargetComponent (this)
+                        .withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 }));
+}
+
+void ActGridComponent::addChanceItems (juce::PopupMenu& menu)
+{
+    const int actIdx = currentActIndex;
+    const auto& act  = project.acts[(size_t) actIdx];
+    juce::Component::SafePointer<ActGridComponent> safe (this);
+
+    // loop < 0 = re-roll (new seed, keep the loop length).
+    auto set = [safe, actIdx] (int loop)
+    {
+        if (safe == nullptr) return;
+        // The new seed is drawn here on the message thread, never in the
+        // engine (getSystemRandom is not thread-safe).
+        const auto seed = (juce::uint32) juce::Random::getSystemRandom().nextInt();
+        if (safe->onBeginEdit) safe->onBeginEdit();
+        {
+            ScopedStateLock sl (safe->stateLock);
+            auto& a = safe->project.acts[(size_t) actIdx];
+            if (loop < 0) a.chanceSeed = seed;
+            else          a.chanceLoop = loop;
+        }
+        safe->repaint();
+        safe->notifyGridChanged();
+    };
+
+    menu.addSectionHeader ("Chance trigs, note chance, velocity jitter");
+    menu.addItem ("Free: new rolls every pass", true, act.chanceLoop == 0, [set] { set (0); });
+    for (int n : kChanceLoopChoices)
+        menu.addItem (n == 1 ? juce::String ("Lock: same rolls every pass")
+                             : "Lock: repeat every " + juce::String (n) + " passes",
+                      true, act.chanceLoop == n, [set, n] { set (n); });
+    menu.addSeparator();
+    menu.addItem ("Re-roll (new seed)", act.chanceLoop > 0, false, [set] { set (-1); });
+}
+
+void ActGridComponent::showChanceMenu (juce::Point<int> screenPos)
+{
+    juce::PopupMenu menu;
+    addChanceItems (menu);
     menu.showMenuAsync (juce::PopupMenu::Options()
                         .withTargetComponent (this)
                         .withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 }));

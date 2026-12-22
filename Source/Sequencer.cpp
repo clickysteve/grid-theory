@@ -1072,8 +1072,19 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
     st.onceFiredEver = onceFiredSession[activeActIndex.load()][sIdx];
     st.fillActive    = fillActive;
 
+    // Locked chance: the Chance trig rolls from a hash of (seed, Act, step,
+    // pass mod loop) instead of the running RNG, so it repeats every loop.
+    juce::Random* trigRng = &random;
+    if (chanceLocked (act))
+    {
+        lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(), sIdx, 0,
+                                                     chancePass (st.playCount, act.chanceLoop),
+                                                     kSaltStepTrig));
+        trigRng = &lockRandom;
+    }
+
     bool onceUpdated = st.onceFiredEver;
-    bool fires = evaluateTrig (evalStep.trig, st, random, onceUpdated);
+    bool fires = evaluateTrig (evalStep.trig, st, *trigRng, onceUpdated);
     onceFiredSession[activeActIndex.load()][sIdx] = onceUpdated;
     stepPrevFired[sIdx] = fires;
 
@@ -1109,7 +1120,27 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
     const int actIdx = activeActIndex.load();
     bool groupRoll = true;
     if (tc.type == TrigConditionType::Percent)
-        groupRoll = random.nextFloat() * 100.0f < tc.percent;
+    {
+        if (chanceLocked (act))
+        {
+            // Keyed like the non-polymetric path (step only, no lane) with
+            // the pass of the group's lowest lane, counted as its NEXT visit
+            // (the counters are bumped below). Leaving the lane out of the
+            // key matters: a hat that shares the column with the kick on
+            // some visits and plays it alone on others must not get a
+            // different roll just because its group changed.
+            int lowBit = 0;
+            while (lowBit < kOrphanLaneBit && ((laneMask >> lowBit) & 1u) == 0) ++lowBit;
+            const int pc = lanePlayCount[(size_t) lowBit][(size_t) sIdx] + 1;
+            const auto h = chanceKey (act.chanceSeed, actIdx, sIdx, 0,
+                                      chancePass (pc, act.chanceLoop), kSaltStepTrig);
+            groupRoll = chanceUnit (h) * 100.0f < tc.percent;
+        }
+        else
+        {
+            groupRoll = random.nextFloat() * 100.0f < tc.percent;
+        }
+    }
     else if (tc.type == TrigConditionType::Fill)
         groupRoll = fillActive;
     else if (tc.type == TrigConditionType::NotFill)
@@ -1134,7 +1165,8 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, juce::uint32 laneMask,
             || tc.type == TrigConditionType::Prev
             || tc.type == TrigConditionType::NotPrev
             || tc.type == TrigConditionType::First
-            || tc.type == TrigConditionType::NotFirst)
+            || tc.type == TrigConditionType::NotFirst
+            || tc.type == TrigConditionType::Recurrence)
         {
             TrigEvalState st;
             st.playCount = count;
@@ -1448,9 +1480,29 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             // column. An LFO routed at "probability" biases the roll up or
             // down. Skip emitting this note if the roll fails.
             const float effProb = juce::jlimit (0.0f, 1.0f, n.probability + lfoProb);
+            // Locked chance: this note's pass (its lane's counter in a
+            // polymetric Act) picks a repeatable roll; each ratchet sub-fire
+            // keeps its own roll, as it does when free.
+            const bool locked = chanceLocked (act);
+            int lockPass = 0;
+            if (locked)
+            {
+                int pc = stepPlayCount[(size_t) sIdx];
+                if (laneMask != kAllLanesMask)
+                {
+                    const int li = drumLaneIndexForPitch (act, n.pitch);
+                    pc = lanePlayCount[(size_t) (li < 0 ? kOrphanLaneBit : li)][(size_t) sIdx];
+                }
+                lockPass = chancePass (pc, act.chanceLoop);
+            }
+            const int noteKey = (n.pitch & 0xFF) | (r << 8);
             if (effProb < 1.0f)
             {
-                if (random.nextFloat() > effProb)
+                const float roll = locked
+                    ? chanceUnit (chanceKey (act.chanceSeed, activeActIndex.load(), sIdx,
+                                             noteKey, lockPass, kSaltNoteProb))
+                    : random.nextFloat();
+                if (roll > effProb)
                     continue;
             }
 
@@ -1471,15 +1523,25 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                 : ratchetSpacing;
             bool applySlide = (act.mode == Mode::Mono) && n.slide;
 
+            int resIdx = 0;
             for (const auto& res : pitches)
             {
                 // Velocity pipeline:
                 //   raw (from note) -> curve+jitter -> drum-lane scale -> PLock
                 //   override (if any) -> [0,1] clamp
+                juce::Random* velRng = &random;
+                if (locked && act.velocityJitter > 0.0f)
+                {
+                    lockRandom.setSeed ((juce::int64) chanceKey (act.chanceSeed, activeActIndex.load(),
+                                                                 sIdx, noteKey | (resIdx << 16),
+                                                                 lockPass, kSaltVelJitter));
+                    velRng = &lockRandom;
+                }
+                ++resIdx;
                 float v = applyVelocityCurve (n.velocity, sIdx,
                                               act.velocityCurve,
                                               act.velocityJitter,
-                                              random);
+                                              *velRng);
                 v *= res.velScale;
                 if (pl.overrideVelocity) v = pl.velocity;
                 // Vel Follow slots track the PRE-modulation velocity — feeding

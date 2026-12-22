@@ -11,9 +11,7 @@
 #include "UI/SettingsPanel.h"
 #include "UI/LfoPanel.h"
 #include "UI/GlyphButton.h"
-#include "UI/VariationBar.h"
 #include "UI/GeneratorPanel.h"
-#include "UI/StartCard.h"
 #include "UI/InspectorPanel.h"
 #include "UI/VirtualLaunchpad.h"
 
@@ -187,13 +185,14 @@ private:
     // over the Act grid, leaving the Block and Song strips visible below.
     LfoPanel         lfoPanel { processor };
 
-    // ---- GEN variations: keep / revert / browse -------------------------
-    // Mutate, Evolve, Humanize and Randomise record every version they make
-    // in this run, so the user can step back and forth, roll again, keep one
-    // or revert to the original. versions[0] is the pattern before the first
-    // variation. The run ends (bar hides) on Keep, Revert, an Act or mode
-    // change, or ANY other edit to the Act's steps, detected by comparing a
-    // signature of the live steps with the one we last put in place.
+    // ---- GEN variation run (no UI) ---------------------------------------
+    // The on-grid Keep / Revert / Again bar is gone (v0.14.0: Steve found it
+    // in the way; Cmd+Z walks back through generator takes instead). The run
+    // is kept for one job: a GEN knob turn re-renders the generator version
+    // showing IN PLACE (one coalesced undo step) instead of stacking a new
+    // take per tick. The run ends on an Act or mode change or ANY other edit
+    // to the Act's steps, detected by comparing a signature of the live steps
+    // with the one we last put in place.
     using StepsBank = std::array<gridtheory::GridStep, 64>;
     struct VariationRun
     {
@@ -206,13 +205,11 @@ private:
         // GEN panel settings that made each version (nullopt = not made by
         // the generator), so browsing back also puts the knobs back.
         std::vector<std::optional<gridtheory::GenSettings>> gens;
-        std::function<void()>             again;    // overrides fn for "Again"
         int                               index  = 0;
         juce::uint64                      signature = 0;
     };
     static constexpr int kMaxVariations = 12;      // versions kept, incl. original
     VariationRun          variation;
-    gridtheory::VariationBar variationBar;
     int                   variationCheckTick = 0;
 
     // Shared body of every GEN item: guards, undo snapshot, copy-out /
@@ -262,14 +259,8 @@ private:
     void refreshInspector();
     void applyInspectorEdit (gridtheory::InspectorPanel::Field f, double v);
 
-    // Empty-Act start card (Beat / Bassline / Chords / Melody).
-    gridtheory::StartCard startCard;
-    int startCardCheckTick = 0;
-    void refreshStartCard();
-    void startFrom (gridtheory::StartCard::Start what);
-    void showVariationVersion (int index);
+    int inspectorCheckTick = 0;
     void endVariation();
-    void refreshVariationBar();
     void checkVariationStillValid();
     static juce::uint64 stepsSignature (const StepsBank& steps);
 

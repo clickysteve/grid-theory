@@ -1,6 +1,7 @@
 // PluginEditor.cpp
 
 #include "PluginEditor.h"
+#include "Palette.h"
 #include "MidiExport.h"
 #include "UI/ContextMenus.h"
 #include "ScaleUtil.h"
@@ -269,6 +270,16 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     {
         stylise (*b, false);
         addAndMakeVisible (b);
+    }
+    // A selected mode button lights in the colour its notes are drawn in
+    // (the grid and the Launchpad share palette.h), not the generic accent.
+    {
+        using namespace gridtheory;
+        const std::pair<juce::TextButton*, Mode> modeColours[] = {
+            { &monoBtn, Mode::Mono }, { &polyBtn, Mode::Poly }, { &drumBtn, Mode::Drum },
+            { &arpBtn, Mode::Arp }, { &chordBtn, Mode::Chord } };
+        for (auto& [b, m] : modeColours)
+            b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (palette::modeARGB (m)));
     }
     for (auto* b : { &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
@@ -786,18 +797,6 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // scales with everything else.
     addChildComponent (lfoPanel);
 
-    // GEN variation bar: hidden until a variation tool runs. Added after the
-    // grid so it sits on top of it.
-    addChildComponent (variationBar);
-    variationBar.onPrev   = [this] { showVariationVersion (variation.index - 1); };
-    variationBar.onNext   = [this] { showVariationVersion (variation.index + 1); };
-    variationBar.onAgain  = [this]
-    {
-        if (! variation.active) return;
-        if (variation.again)   { auto again = variation.again; again(); }
-        else if (variation.fn) applyVariation (variation.actIdx, variation.label, variation.fn);
-    };
-
     // GEN panel: hidden until the rail's GEN button opens it.
     addChildComponent (genPanel);
     genPanel.onChange = [this] (const gridtheory::GenSettings&) { runGenerator (GenAction::Tweak); };
@@ -808,7 +807,6 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     genPanel.onMore   = [this] { showPatternToolsMenu(); };
     genPanel.onClose  = [this] { toggleGenPanel(); };
 
-    // Start card over an empty Act (added after the grid so it sits on top).
     addChildComponent (inspector);
     inspector.onEdit      = [this] (gridtheory::InspectorPanel::Field f, double v) { applyInspectorEdit (f, v); };
     inspector.onCondition = [this] (juce::Point<int> pos)
@@ -826,15 +824,6 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     addChildComponent (padsPanel);
     padsPanel.onClose = [this] { togglePads(); };
     actGrid.onFocusChanged = [this] { refreshInspector(); };
-
-    addChildComponent (startCard);
-    startCard.onStart = [this] (gridtheory::StartCard::Start what) { startFrom (what); };
-    variationBar.onKeep   = [this] { endVariation(); };
-    variationBar.onRevert = [this]
-    {
-        showVariationVersion (0);
-        endVariation();
-    };
 
     // ---- UI scale plumbing ----
     // Every child added above is re-parented into `content`, which the
@@ -1348,16 +1337,11 @@ void GridTheoryEditor::refreshNavAndTransportButtons()
         variationCheckTick = 0;
         checkVariationStillValid();
     }
-    if (variationBar.isVisible() != (variation.active && actGrid.isVisible()))
-        refreshVariationBar();
-
-    // Start card: appears on an empty Act, goes once a note lands (~6 Hz).
     drainRecording();
 
-    if (++startCardCheckTick >= 10)
+    if (++inspectorCheckTick >= 10)
     {
-        startCardCheckTick = 0;
-        refreshStartCard();
+        inspectorCheckTick = 0;
         refreshInspector();   // catches undo, drags and menu edits; setData is change-gated
     }
 
@@ -1855,7 +1839,6 @@ void GridTheoryEditor::refreshModeButtons()
     transposeDnBtn.setVisible (pitched);
 
     refreshGenPanel();
-    refreshStartCard();
     refreshInspector();
     refreshFollowButton();
 }
@@ -2026,67 +2009,15 @@ void GridTheoryEditor::applyVariation (int actIdx, const juce::String& label,
         variation.versions.erase (variation.versions.begin() + 1);
         variation.gens.erase (variation.gens.begin() + 1);
     }
-    variation.again = nullptr;   // the generator sets its own after this returns
     variation.index     = (int) variation.versions.size() - 1;
     variation.label     = label;
     variation.fn        = std::move (fn);
     variation.signature = stepsSignature (variation.versions.back());
-
-    refreshVariationBar();
-}
-
-void GridTheoryEditor::showVariationVersion (int index)
-{
-    checkVariationStillValid();
-    if (! variation.active) return;
-    index = juce::jlimit (0, (int) variation.versions.size() - 1, index);
-    if (index == variation.index) return;
-
-    auto& proc = processor;
-    auto& acts = proc.getProject().acts;
-    if (variation.actIdx < 0 || variation.actIdx >= (int) acts.size()) { endVariation(); return; }
-
-    // Browsing is an edit like any other: one undo step per move, so Cmd+Z
-    // walks back through what was shown.
-    proc.pushUndoSnapshot();
-    StepsBank copy = variation.versions[(size_t) index];   // copied outside the lock
-    {
-        ScopedStateLock sl (proc.getStateLock());
-        std::swap (acts[(size_t) variation.actIdx].steps, copy);
-        proc.getProject().hasInteracted = true;
-    }
-    variation.index     = index;
-    variation.signature = stepsSignature (variation.versions[(size_t) index]);
-
-    // A generator version: put the knobs that made it back too.
-    if ((size_t) index < variation.gens.size() && variation.gens[(size_t) index].has_value())
-    {
-        storeGenSettings (variation.actIdx, *variation.gens[(size_t) index]);
-        refreshGenPanel();
-    }
-
-    actGrid.repaint();
-    proc.markStateDirty();
-    refreshVariationBar();
 }
 
 void GridTheoryEditor::endVariation()
 {
     variation = {};
-    refreshVariationBar();
-}
-
-void GridTheoryEditor::refreshVariationBar()
-{
-    const bool show = variation.active && actGrid.isVisible();
-    if (show)
-        variationBar.setState (variation.label, variation.index,
-                               (int) variation.versions.size());
-    if (variationBar.isVisible() != show)
-    {
-        variationBar.setVisible (show);
-        if (show) variationBar.toFront (false);
-    }
 }
 
 void GridTheoryEditor::checkVariationStillValid()
@@ -2216,16 +2147,11 @@ void GridTheoryEditor::runGenerator (GenAction how)
         variation.versions[(size_t) variation.index] = std::move (after);
         variation.gens[(size_t) variation.index] = g;
         variation.label = label;
-        refreshVariationBar();
     }
     else
     {
         applyVariation (actIdx, label, fn, &before, &g);
         if (! variation.active || variation.actIdx != actIdx) return;   // a guard bailed
-        variation.again = [safe = juce::Component::SafePointer<GridTheoryEditor> (this)]
-        {
-            if (safe != nullptr) safe->runGenerator (GenAction::Dice);
-        };
     }
 
     // A new line can sit outside the rows in view: bring it on screen.
@@ -2436,7 +2362,6 @@ void GridTheoryEditor::drainRecording()
     actGrid.scrollToShowNotes();   // no-op while everything is already in view
     actGrid.repaint();
     processor.markStateDirty();
-    refreshStartCard();
     refreshInspector();
 }
 
@@ -2575,84 +2500,6 @@ void GridTheoryEditor::applyInspectorEdit (gridtheory::InspectorPanel::Field fie
     actGrid.repaint();
     processor.markStateDirty();
     refreshInspector();
-}
-
-void GridTheoryEditor::refreshStartCard()
-{
-    const auto& acts = processor.getProject().acts;
-    const int actIdx = juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex());
-    const auto& act = acts[(size_t) actIdx];
-    bool empty = true;
-    for (int s = 0; s < juce::jlimit (1, 64, act.length) && empty; ++s)
-        empty = act.steps[(size_t) s].notes.empty();
-    const bool show = empty && actGrid.isVisible() && ! settingsPanel.isVisible();
-    if (startCard.isVisible() != show)
-    {
-        startCard.setVisible (show);
-        if (show) startCard.toFront (false);
-    }
-}
-
-void GridTheoryEditor::startFrom (gridtheory::StartCard::Start what)
-{
-    using namespace gridtheory;
-    auto& acts = processor.getProject().acts;
-    const int actIdx = juce::jlimit (0, (int) acts.size() - 1, processor.getCurrentActIndex());
-
-    if (! genPanel.isVisible()) toggleGenPanel();
-    setMode (what == StartCard::Beat ? Mode::Drum : what == StartCard::Chords ? Mode::Poly : Mode::Mono);
-
-    GenSettings g = acts[(size_t) actIdx].gen;
-    g.melRole = what == StartCard::Bassline ? 1 : what == StartCard::Chords ? 2 : 0;
-
-    // A bassline or melody follows the first Poly Act with chords in it, and
-    // takes its length in time so the two loop together.
-    int newLen = acts[(size_t) actIdx].length;
-    g.melFollowAct = -1;
-    if (what == StartCard::Bassline || what == StartCard::Melody)
-    {
-        // The song's chord track first, if it has chords in it.
-        if (const int ct = processor.getProject().chordTrackAct; ct >= 0 && ct != actIdx
-            && acts[(size_t) ct].mode == Mode::Poly)
-            for (int s = 0; s < actLength (acts[(size_t) ct]); ++s)
-                if (! acts[(size_t) ct].steps[(size_t) s].notes.empty()) { g.melFollowAct = ct; break; }
-        for (int i = 0; i < (int) acts.size() && g.melFollowAct < 0; ++i)
-        {
-            const auto& a = acts[(size_t) i];
-            if (i == actIdx || a.mode != Mode::Poly) continue;
-            for (int s = 0; s < juce::jlimit (1, 64, a.length); ++s)
-                if (! a.steps[(size_t) s].notes.empty()) { g.melFollowAct = i; break; }
-        }
-        if (g.melFollowAct >= 0)
-        {
-            const auto& src = acts[(size_t) g.melFollowAct];
-            const int tgtRate = juce::jlimit (1, 64, acts[(size_t) actIdx].seqRateDivision);
-            const int srcRate = juce::jlimit (1, 64, src.seqRateDivision);
-            newLen = juce::jlimit (1, 64, juce::jlimit (1, 64, src.length) * tgtRate / srcRate);
-        }
-    }
-    else if (what == StartCard::Chords && acts[(size_t) actIdx].length == 16)
-    {
-        newLen = 64;   // four bars, a chord per bar
-    }
-
-    // The first chords started become the song's chord track.
-    const bool makeTrack = what == StartCard::Chords && processor.getProject().chordTrackAct < 0;
-
-    if (newLen != acts[(size_t) actIdx].length || makeTrack)
-    {
-        processor.pushUndoSnapshot();
-        ScopedStateLock sl (processor.getStateLock());
-        acts[(size_t) actIdx].length = newLen;
-        if (makeTrack) processor.getProject().chordTrackAct = actIdx;
-    }
-    refreshFollowButton();
-
-    storeGenSettings (actIdx, g);
-    refreshGenPanel();
-    refreshScaleAndKeyButtons();
-    runGenerator (GenAction::Dice);
-    refreshStartCard();
 }
 
 void GridTheoryEditor::showPatternToolsMenu()
@@ -2881,8 +2728,12 @@ void GridTheoryEditor::timerCallback()
     int actStep   = seq.getCurrentActStep();
     int blockCell = seq.getCurrentBlockCell();
 
-    actGrid.setPlayheadStep (actStep);
-    actGrid.setPlayheadRaw  (seq.getCurrentActRaw(), seq.getActStepPos());
+    // Only draw the playhead on the Act that is actually playing. With SEQ
+    // running A-B-C and Act A open, B's position on A's grid means nothing.
+    const bool showsPlayingAct = seq.getActiveActIndex() == actGrid.getCurrentActIndex();
+    actGrid.setPlayheadStep (showsPlayingAct ? actStep : -1);
+    actGrid.setPlayheadRaw  (showsPlayingAct ? seq.getCurrentActRaw() : -1,
+                             showsPlayingAct ? seq.getActStepPos() : -1.0);
     actGrid.setPlayheadPhase (seq.getActStepPhase(), seq.isPlaying());
     blockView.setPlayheadCell (blockCell);
     songView.setPlayheadCell (seq.getCurrentSongCell());
@@ -3365,20 +3216,6 @@ void GridTheoryEditor::layoutContent()
         padsPanel.setBounds (mainArea.removeFromRight (250).reduced (0, 6).withTrimmedRight (6));
 
     actGrid.setBounds (mainArea.reduced (6, 6));
-
-    // GEN variation bar floats over the top-right of the grid.
-    {
-        const int w = juce::jmin (360, actGrid.getWidth() - 16);
-        variationBar.setBounds (actGrid.getRight() - w - 8, actGrid.getY() + 6, w, 26);
-    }
-
-    // Start card sits in the middle of the grid.
-    {
-        const int w = juce::jmin (500, actGrid.getWidth() - 40);
-        const int h = 112;
-        startCard.setBounds (actGrid.getX() + (actGrid.getWidth() - w) / 2,
-                             actGrid.getY() + juce::jmax (8, (actGrid.getHeight() - h) / 2 - 20), w, h);
-    }
 
     // MOD page occupies exactly the grid's slot (Block/Song strips stay put),
     // so toggling it swaps one pane for the other with no reflow. Bounds are

@@ -128,6 +128,10 @@ public:
 
     // Opens the step-condition menu (the condition strip and the inspector).
     void showConditionMenu (int absStep, juce::Point<int> screenPos);
+    // The Act's chance lock (free / repeat every N passes / re-roll):
+    // the condition strip's label opens it, and the condition menu nests it.
+    void showChanceMenu (juce::Point<int> screenPos);
+    void addChanceItems (juce::PopupMenu& menu);
 
     std::function<void()> onGridChanged;
     // Fired once, BEFORE a user mutation actually happens. Wired to the

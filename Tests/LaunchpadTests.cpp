@@ -8,6 +8,7 @@
 #include "ScaleUtil.h"
 #include "Palette.h"
 #include <iostream>
+#include <memory>
 
 using namespace gridtheory;
 using namespace gridtheory::launchpad;
@@ -19,10 +20,13 @@ static int failures = 0;
 
 namespace
 {
-    Project freshProject()
+    // Heap, not by value: a Project is ~538 KB, and a Debug build gives every
+    // local in main() its own stack slot, so the Rigs by value overflowed the
+    // 8 MB main-thread stack (Release reuses slots, which is why CI passed).
+    std::unique_ptr<Project> freshProject()
     {
-        Project p;
-        for (auto& a : p.acts) { a.mode = Mode::Poly; a.length = 16; a.scale = Scale::Major; a.key = 0; }
+        auto p = std::make_unique<Project>();
+        for (auto& a : p->acts) { a.mode = Mode::Poly; a.length = 16; a.scale = Scale::Major; a.key = 0; }
         return p;
     }
 
@@ -71,7 +75,8 @@ namespace
 
     struct Rig
     {
-        Project proj = freshProject();
+        std::unique_ptr<Project> projStore = freshProject();
+        Project& proj = *projStore;
         Context ctx;
         Surface s { Model::X };
         std::vector<Command> cmds;
@@ -487,7 +492,8 @@ int main()
         // Smaller models have no logo LED; the renderer blacks out missing ids.
         CHECK (! idExists (Model::Mk2, 99) && ! idExists (Model::Legacy, 99) && idExists (Model::X, 99), "logo LED per model");
         {
-            auto p = freshProject();
+            auto pStore = freshProject();
+            auto& p = *pStore;
             Surface lp (Model::Legacy);
             Context ctx;
             Frame f {};
@@ -650,14 +656,21 @@ int main()
         r.tap (padId (7, 0));
         auto* c = r.first (Command::Type::SetBlockCell);
         CHECK (c != nullptr && c->step == 0 && c->arg == 2, "the focused Act is the default brush");
+        // New Blocks hold one Act, so cell 9 is past the end: painting it
+        // grows the sequence to 10 cells.
+        CHECK (r.proj.blocks[0].length == 1, "new Blocks start with one cell");
         r.tap (padId (0, 3));   // brush = Act L (row 0 = Acts I..P)
         r.tap (padId (6, 1));
         c = r.first (Command::Type::SetBlockCell);
         CHECK (c != nullptr && c->step == 9 && c->arg == 11, "brush pads pick the Act");
+        auto* g = r.first (Command::Type::SetBlockLength);
+        CHECK (g != nullptr && g->arg == 10, "painting past the end grows the Block to that cell");
+        r.proj.blocks[0].length = 10;
         r.proj.blocks[0].cells[9].actIndex = 11;
         r.tap (padId (6, 1));
         c = r.first (Command::Type::SetBlockCell);
         CHECK (c != nullptr && c->arg == kBlockCellEmpty, "tapping the same Act again empties the cell");
+        CHECK (r.first (Command::Type::SetBlockLength) == nullptr, "a tap inside the Block does not resize it");
         r.tap (padId (3, 0));   // BLANK brush
         r.tap (padId (7, 2));
         c = r.first (Command::Type::SetBlockCell);

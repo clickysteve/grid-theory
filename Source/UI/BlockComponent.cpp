@@ -201,7 +201,7 @@ void BlockComponent::paint (juce::Graphics& g)
         g.setFont (juce::FontOptions (10.0f));
         g.drawText (value, inner, juce::Justification::centredRight);
     };
-    drawChip (lengthChipBounds(), "len",  juce::String (blockForChips.length));
+    drawChip (lengthChipBounds(), "acts #", juce::String (blockForChips.length));
     drawChip (rateChipBounds(),   "rate", rateDivisionLabel (blockForChips.seqRateDivision));
 
     // Page tabs — only the first `pageCount` are clickable. The rest are
@@ -429,7 +429,17 @@ void BlockComponent::mouseDown (const juce::MouseEvent& e)
     {
         ScopedStateLock sl (stateLock);
         // Left-click toggle: empty/blank → stamp active Act; same Act → empty; otherwise stamp.
-        if (cell.actIndex < 0)
+        // A cell past the end of the Block is outside the sequence: a
+        // click there stamps the Act AND grows the Block to include it
+        // (length = number of Acts in the sequence, new Blocks start at 1),
+        // instead of stamping a cell that silently never plays.
+        if (cellGlobal >= block.length)
+        {
+            cell.actIndex   = activeActIndex;
+            block.length    = juce::jlimit (1, 64, cellGlobal + 1);
+            block.pageCount = juce::jlimit (1, 4, juce::jmax (block.pageCount, (block.length + 15) / 16));
+        }
+        else if (cell.actIndex < 0)
             cell.actIndex = activeActIndex;
         else if (cell.actIndex == activeActIndex)
             cell.actIndex = gridtheory::kBlockCellEmpty;
@@ -444,7 +454,7 @@ void BlockComponent::mouseDown (const juce::MouseEvent& e)
 void BlockComponent::showLengthMenu()
 {
     juce::PopupMenu menu;
-    menu.addSectionHeader ("Block length (cells)");
+    menu.addSectionHeader ("Number of Acts");
     auto& block = project.blocks[currentBlockIndex];
     for (int n : { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64 })
     {

@@ -331,6 +331,9 @@ private:
     double fireBoundaryPpq = 0.0;
 
     juce::Random random;
+    // Re-seeded per roll from ChanceHash.h for Acts with locked chance
+    // (setSeed is two stores: no allocation, safe on the audio thread).
+    juce::Random lockRandom { 0 };
     HeldChord heldChord;
     LFOEngine lfoEngine;
 

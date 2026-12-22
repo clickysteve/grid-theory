@@ -673,6 +673,74 @@ CODE:
 a riff with slides, try NOTE > VEL, play KEYS into Rec, then hold OS Update
 in Global Settings and check that Grid Theory lets go.
 
+Steve's UX fixes batch (2026-12-21, v0.14.0): **START CARD REMOVED** — an
+empty Act opens to a blank grid (StartCard.h deleted; the Launchpad's own
+START pads are untouched). This also retires "Poly + Start Melody switched
+the Act to Mono". **VARIATION BAR REMOVED** — no Keep/Revert/Again overlay
+(VariationBar.h deleted); the `VariationRun` stays, UI-less, only so a GEN
+knob turn re-renders a generator take in place (coalesced undo). Cmd+Z is
+the way back. **Block length -> "acts #"**: chip label and menu header
+("Number of Acts"); new Blocks default to 1 cell (struct + fresh-project
+init; the XML fallback stays 16 for old sessions). **Gate tail** is drawn
+as a soft same-colour tail, not a near-black block over the note (generated
+notes use gate 0.4-0.85, so they all had one). **Mode buttons** light in
+their palette colour (Mono cyan, Poly yellow, Drum red, Arp orange) instead
+of the accent orange. **GEN Range** hidden in the Bass role (bass is pinned
+to one octave, so it was a dead control). **Playhead** only drawn when the
+open Act is the one playing (`seq.getActiveActIndex()`), lane playheads too.
+Steve dislikes overlays that appear uninvited: keep the grid clean.
+Seeded chance + Recurrence batch (2026-12-22, v0.15.0): first quick win
+from the generative research (`reports/Generative sequencing ideas.md`,
+notes in `research_notes/`). **RECURRENCE** trig
+(`TrigConditionType::Recurrence`, appended): tick any passes of a 1..8 pass
+cycle (Bitwig's Recurrence). Stored in the Ratio fields so GridStep does not
+grow: `ratioM` = cycle length, `ratioN` = pass bitmask (bit i = pass i+1);
+`recurrenceFires()` in ChanceHash.h, same play counter as Ratio (per lane in
+polymeter, Block/Song cells too). Menu: "Recurrence (pick passes)" = an
+in-menu editor (`RecurrenceEditor`, a non-auto-triggered
+`PopupMenu::CustomComponent`: Length row + Plays-on row, applies per click,
+menu stays open) + presets. Strip pill is purple with one dot per pass
+(filled = plays), text "1,3/4" elsewhere. **SEEDED CHANCE**: `Act::chanceSeed`
+/ `Act::chanceLoop` (Act-level, not in modeStash; serialised as
+`chanceSeed` / `chanceLoop` on `<Act>` when non-zero). 0 = free (exactly the
+old `random` draws). 1/2/4/8/16 = locked: the Chance trig, per-note
+probability (per ratchet sub-fire) and velocity jitter roll from
+`chanceKey(seed, act, step, sub, pass mod loop, salt)` (SplitMix64,
+`Source/ChanceHash.h`), so the variation repeats every N passes; pass = the
+step's play counter, so a locked Act plays the same each time its section
+starts. `Sequencer::lockRandom` is re-seeded per roll (setSeed only, no
+allocation). Polymetric groups key on the step only (no lane bit) with the
+lowest lane's pass: keying by lane made a hat roll differently on visits
+where it shared the column with the kick. UI: click the COND strip label
+(reads "LOCK n" when locked) or the condition menu's "Chance rolls for this
+Act": Free / Lock N / Re-roll (new seed, drawn on the message thread). Not
+done: MIDI export still ignores trigs + probability (baking them needs
+multi-pass rendering: render N passes using the same keys), no "will play
+this pass" preview, Block/Song cell Chance stays free. Tests 27-32 in
+SequencerSongTests.
+**Fixes in the same batch:** (1) PAINTING PAST THE END GROWS A BLOCK. v0.14.0
+made new Blocks 1 cell long ("number of Acts"), and the Launchpad ARRANGE
+view ignored every pad past the end, so with a fresh Block it could paint
+exactly one cell (3 LaunchpadTests failed). Now an Act / BLANK / empty brush
+painted past the end emits `SetBlockLength(cell + 1)` before the cell (drag
+ranges grow to their far end; CLEAR past the end does nothing; a stale
+stamp past the end is replaced, not toggled off). The on-screen Block strip
+does the same (it used to stamp a dead cell that never played) and bumps
+`pageCount` to fit. (2) DEBUG TEST CRASHES: SequencerSongTests,
+MidiExportTests and LaunchpadTests all segfaulted in a local Debug build:
+a Debug build gives every local in main() its own stack slot, and dozens of
+~538 KB Projects by value blew the 8 MB main-thread stack (Release reuses
+slots, so CI never saw it). Harness / Rig / per-test Projects are now heap
+allocated (`freshProject()` returns a unique_ptr). RULE: test code never
+holds a Project by value either. (3) BUILD PIPELINE: `_local/clean-build.sh`
+was gitignored, so this checkout had none and `./go.sh` died with exit 127.
+It now lives in `tools/clean-build.sh` (copied from the Dropbox
+`Grid-Theory/_local/` original, only paths changed); logs still go to
+`_local/build.log`.
+**Next:** check in Logic: tick "last of 4" on a fill step, lock a 50% hat
+lane to 4 passes and hear it repeat, Re-roll; on the Pads panel's ARRANGE
+view paint Acts across a fresh Block and watch it grow.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC
@@ -787,7 +855,7 @@ Dual AU from one source:
 ## Build
 ```bash
 ./go.sh --logic       # configure + build + install both components + bounce Logic
-_local/clean-build.sh # purge both bundles, run preflight, build, install, auval
+tools/clean-build.sh  # purge both bundles, run preflight, build, install, auval
 ```
 Preflight (`tools/preflight.py`) runs automatically before build — catches common issues (see below).
 
@@ -832,7 +900,7 @@ No UI entry point creates new Chord acts (button hidden, shortcut removed).
 ## Preflight Script (`tools/preflight.py`)
 Moved from `_local/` so CI can run it (`_local/` is gitignored). The copy at
 `_local/preflight.py` is now redundant — safe to delete. `clean-build.sh`
-already points at the new path.
+moved to `tools/` too (2026-12-22) and calls this one.
 Catches before build:
 - Ambiguous `\x` hex escapes (3+ hex digits)
 - Brace imbalance
@@ -842,7 +910,7 @@ Catches before build:
 ## Release Checklist (when ready)
 1. Create git repo: `git init && git remote add origin <url>`
 2. Bump version in `CMakeLists.txt`
-3. Run `_local/clean-build.sh` — verify both AU components load cleanly in Logic
+3. Run `tools/clean-build.sh` — verify both AU components load cleanly in Logic
 4. `auval` on aumu: failures on aumi are cosmetic, ignore them
 5. Set up GitHub Actions workflows for Windows + Linux CI (copy from Loop-Saboteur)
 6. Push the tag: `release.yml` builds + notarises the macOS pkg and publishes the release (or locally: `tools/package-macos.sh`)
@@ -857,10 +925,9 @@ Catches before build:
 Source/          — plugin source
 Source/UI/       — all UI components
 Tests/           — unit tests (SeqHelpersTests.cpp)
-_local/          — local build scripts + logs
-  clean-build.sh — full clean build pipeline
-  preflight.py   — static checks
-  release.sh     — release build
+tools/           — clean-build.sh (full build pipeline), preflight.py,
+                   package-macos.sh (notarised pkg)
+_local/          — gitignored: build logs (+ old release.sh in the Dropbox copy)
 Resources/       — entitlements, pkg resources
 build/           — cmake build output (gitignored)
 go.sh            — top-level convenience build entry point

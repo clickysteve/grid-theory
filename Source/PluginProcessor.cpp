@@ -228,6 +228,8 @@ namespace
         xml->setAttribute ("defaultGate",     act.defaultGate);
         xml->setAttribute ("microTiming",     act.microTiming);
         if (act.chordFollow != 0) xml->setAttribute ("chordFollow", act.chordFollow);
+        if (act.chanceLoop != 0)  xml->setAttribute ("chanceLoop",  act.chanceLoop);
+        if (act.chanceSeed != 0)  xml->setAttribute ("chanceSeed",  juce::String ((juce::int64) act.chanceSeed));
         xml->setAttribute ("midiChannel",     act.midiChannel);
         xml->setAttribute ("seqRateDivision", act.seqRateDivision);
         xml->setAttribute ("length",          act.length);
@@ -382,6 +384,8 @@ namespace
         act.defaultGate     = (float) xml.getDoubleAttribute ("defaultGate", 0.5);
         act.microTiming     = (float) xml.getDoubleAttribute ("microTiming", 0.0);
         act.chordFollow     = juce::jlimit (0, 2, xml.getIntAttribute ("chordFollow", 0));
+        act.chanceLoop      = juce::jlimit (0, kChanceLoopMax, xml.getIntAttribute ("chanceLoop", 0));
+        act.chanceSeed      = (juce::uint32) xml.getStringAttribute ("chanceSeed", "0").getLargeIntValue();
         act.midiChannel     = xml.getIntAttribute ("midiChannel", 1);
         // Clamped on READ, unlike before. This value becomes a loop bound in
         // the sequencer's boundary walk (blockCellPpq = 4.0 / division), so a
@@ -816,7 +820,7 @@ void GridTheoryProcessor::initializeDefaultProject()
         auto& block = project.blocks[i];
         block.name = "Block " + juce::String (i + 1);
         block.seqRateDivision = 1;   // 1 bar
-        block.length = 16;
+        block.length = 1;            // one Act; grows as the user sequences more
     }
     project.blocks[0].cells[0].actIndex = 0;  // first Block starts on Act A
 }

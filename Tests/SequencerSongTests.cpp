@@ -11,6 +11,7 @@
 #include "ChordTrack.h"
 #include <iostream>
 #include <map>
+#include <memory>
 
 using namespace gridtheory;
 
@@ -37,8 +38,13 @@ namespace
 
     struct Harness
     {
-        Project      project;
-        Sequencer    seq { project };
+        // Heap, not members by value: a Project is ~538 KB, and a Debug
+        // build gives every local in main() its own stack slot, so two dozen
+        // Harnesses by value overflowed the 8 MB main-thread stack.
+        std::unique_ptr<Project>   projectStore = std::make_unique<Project>();
+        Project&                   project      = *projectStore;
+        std::unique_ptr<Sequencer> seqStore     = std::make_unique<Sequencer> (project);
+        Sequencer&                 seq          = *seqStore;
         FakePlayHead ph;
         double sampleRate = 44100.0;
         int    blockSize  = 512;
@@ -161,7 +167,8 @@ namespace
                                                       double loopEnd, bool splitAtLoopEnd,
                                                       juce::int64 totalSamples)
     {
-        Sequencer seq { project };
+        auto seqStore = std::make_unique<Sequencer> (project);   // heap: see Harness
+        Sequencer& seq = *seqStore;
         seq.prepareToPlay (44100.0);
         LoopPlayHead ph;
         ph.ppq = loopStart; ph.loopStart = loopStart; ph.loopEnd = loopEnd;
@@ -629,7 +636,8 @@ int main()
     // buffer and cutting the step-15 note at the loop point, every pass.
     for (bool split : { false, true })
     {
-        Project project;
+        auto projectStore = std::make_unique<Project>();   // heap: see Harness
+        Project& project = *projectStore;
         project.songModeEnabled = false;
         project.blockSequencerEnabled = false;
         auto& a = project.acts[0];
@@ -671,7 +679,8 @@ int main()
     // kick opts out with its own "straight" setting.
     for (int variant = 0; variant < 2; ++variant)
     {
-        Project project;
+        auto projectStore = std::make_unique<Project>();   // heap: see Harness
+        Project& project = *projectStore;
         project.songModeEnabled = false;
         project.blockSequencerEnabled = false;
         auto& a = project.acts[0];
@@ -739,7 +748,8 @@ int main()
     // 1ST only once.
     for (bool restart : { true, false })
     {
-        Project project;
+        auto projectStore = std::make_unique<Project>();   // heap: see Harness
+        Project& project = *projectStore;
         project.songModeEnabled = false;
         project.blockSequencerEnabled = false;
         project.loopRestartsTrigs = restart;
@@ -921,6 +931,182 @@ int main()
             h.ph.ppq += (double) h.blockSize / spq;
         }
         CHECK (played.size() >= 2 && played[0] == 60 && played[1] == 60, "chord track: follow off = as written");
+    }
+
+    // Note-ons (pass index, pitch, velocity) for a looping one-bar Act.
+    struct Hit { int pass; int pitch; int vel; };
+    auto collectHits = [] (Project& project, double toPpq)
+    {
+        auto seqp = std::make_unique<Sequencer> (project);   // heap: Debug main() frames are huge
+        auto& seq = *seqp;
+        FakePlayHead ph;
+        seq.setSongModeEnabled (false);
+        seq.prepareToPlay (44100.0);
+        juce::MidiBuffer out, in;
+        const double spq = 44100.0 * 60.0 / ph.bpm;
+        std::vector<Hit> hits;
+        while (ph.ppq < toPpq - 1.0e-9)
+        {
+            out.clear();
+            seq.setSongModeEnabled (false);
+            seq.processBlock (out, 512, &ph, 0.0, false, in, nullptr);
+            for (const auto meta : out)
+                if (meta.getMessage().isNoteOn())
+                {
+                    const double at = ph.ppq + (double) meta.samplePosition / spq;
+                    hits.push_back ({ (int) std::floor (at / 4.0 + 1.0e-6), meta.getMessage().getNoteNumber(),
+                                      meta.getMessage().getVelocity() });
+                }
+            ph.ppq += 512.0 / spq;
+        }
+        return hits;
+    };
+    auto onePolyBar = [] (Project& project) -> Act&
+    {
+        project.songModeEnabled = false;
+        project.blockSequencerEnabled = false;
+        auto& a = project.acts[0];
+        a.mode = Mode::Poly;
+        a.length = 16;
+        a.seqRateDivision = 16;
+        return a;
+    };
+
+    // --- 27. Recurrence: plays on the ticked passes of its cycle -----------
+    // Step 0 (60): last of 4. Step 8 (64): passes 1 and 3 of 3. Eight bars:
+    // 60 on passes 4 and 8; 64 on passes 1, 3, 4, 6, 7.
+    {
+        auto pp = std::make_unique<Project>();
+        auto& project = *pp;
+        auto& a = onePolyBar (project);
+        { Note n; n.pitch = 60; a.steps[0].notes.push_back (n); }
+        a.steps[0].trig.type   = TrigConditionType::Recurrence;
+        a.steps[0].trig.ratioM = 4;
+        a.steps[0].trig.ratioN = 0b1000;
+        { Note n; n.pitch = 64; a.steps[8].notes.push_back (n); }
+        a.steps[8].trig.type   = TrigConditionType::Recurrence;
+        a.steps[8].trig.ratioM = 3;
+        a.steps[8].trig.ratioN = 0b101;
+
+        std::vector<int> p60, p64;
+        for (const auto& hh : collectHits (project, 31.5))
+            (hh.pitch == 60 ? p60 : p64).push_back (hh.pass + 1);
+        CHECK ((p60 == std::vector<int> { 4, 8 }), "recurrence: last of 4 plays on passes 4 and 8");
+        CHECK ((p64 == std::vector<int> { 1, 3, 4, 6, 7 }), "recurrence: 1+3 of 3 plays on passes 1,3,4,6,7");
+    }
+
+    // --- 28. Recurrence in a polymetric Act counts each lane's own visits ---
+    // Kick (16 steps) and hat (8 steps) share step 0 = 2nd of 2. Four bars:
+    // the kick visits 4 times (plays 2), the hat 8 times (plays 4).
+    {
+        auto hp = std::make_unique<Harness>();
+        auto& h = *hp;
+        setupPolymeterAct (h, 8);
+        auto& a = h.project.acts[0];
+        a.steps[0].trig.type   = TrigConditionType::Recurrence;
+        a.steps[0].trig.ratioM = 2;
+        a.steps[0].trig.ratioN = 0b10;
+        h.start();
+        auto c = h.noteOnsByPitchTo (16.0 - 1.0e-9);
+        CHECK (c[36] == 2, "recurrence polymeter: kick plays 2 of 4 visits (got " + std::to_string (c[36]) + ")");
+        CHECK (c[42] == 4, "recurrence polymeter: hat plays 4 of 8 visits (got " + std::to_string (c[42]) + ")");
+    }
+
+    // --- 29. Locked chance repeats every N passes, per seed ----------------
+    // Steps 0-7: notes at 50% probability. Steps 8-15: Chance 50% trigs.
+    // Lock 2: pass k plays exactly what pass k+2 plays. Same seed in a fresh
+    // engine = same hits; another seed = different hits.
+    {
+        auto build = [&] (Project& project, juce::uint32 seed, int loop)
+        {
+            auto& a = onePolyBar (project);
+            for (int st = 0; st < 16; ++st)
+            {
+                Note n; n.pitch = 48 + st;
+                if (st < 8) n.probability = 0.5f;
+                a.steps[(size_t) st].notes.push_back (n);
+                if (st >= 8) { a.steps[(size_t) st].trig.type = TrigConditionType::Percent;
+                               a.steps[(size_t) st].trig.percent = 50.0f; }
+            }
+            a.chanceSeed = seed;
+            a.chanceLoop = loop;
+        };
+        auto passSets = [&] (const std::vector<Hit>& hits, int passes)
+        {
+            std::vector<std::vector<int>> sets ((size_t) passes);
+            for (const auto& hh : hits)
+                if (hh.pass >= 0 && hh.pass < passes) sets[(size_t) hh.pass].push_back (hh.pitch);
+            return sets;
+        };
+
+        auto p1p = std::make_unique<Project>(); auto& p1 = *p1p; build (p1, 1234u, 2);
+        const auto s1 = passSets (collectHits (p1, 24.0), 6);
+        CHECK (s1[0] == s1[2] && s1[2] == s1[4], "locked chance: passes 1, 3, 5 identical");
+        CHECK (s1[1] == s1[3] && s1[3] == s1[5], "locked chance: passes 2, 4, 6 identical");
+        CHECK (s1[0] != s1[1], "locked chance: the two passes of a lock-2 loop differ");
+        CHECK (! s1[0].empty() && s1[0].size() < 16, "locked chance: a 50% bar plays some, not all");
+
+        auto p2p = std::make_unique<Project>(); auto& p2 = *p2p; build (p2, 1234u, 2);
+        CHECK (passSets (collectHits (p2, 24.0), 6) == s1, "locked chance: same seed, same hits");
+
+        auto p3p = std::make_unique<Project>(); auto& p3 = *p3p; build (p3, 98765u, 2);
+        CHECK (passSets (collectHits (p3, 24.0), 6) != s1, "locked chance: new seed re-rolls");
+
+        auto p4p = std::make_unique<Project>(); auto& p4 = *p4p; build (p4, 1234u, 1);
+        const auto s4 = passSets (collectHits (p4, 16.0), 4);
+        CHECK (s4[0] == s4[1] && s4[1] == s4[2] && s4[2] == s4[3], "locked chance: lock 1 = every pass the same");
+    }
+
+    // --- 30. Locked chance repeats velocity jitter too --------------------
+    {
+        auto pp = std::make_unique<Project>();
+        auto& project = *pp;
+        auto& a = onePolyBar (project);
+        for (int st = 0; st < 16; st += 2) { Note n; n.pitch = 60; a.steps[(size_t) st].notes.push_back (n); }
+        a.velocityJitter = 1.0f;
+        a.chanceLoop = 1;
+        a.chanceSeed = 77u;
+        std::vector<int> v0, v1;
+        for (const auto& hh : collectHits (project, 8.0))
+            if (hh.pass <= 1) (hh.pass == 0 ? v0 : v1).push_back (hh.vel);
+        CHECK (v0.size() == 8 && v0 == v1, "locked chance: jittered velocities repeat each pass");
+        bool varied = false;
+        for (int v : v0) varied |= (v != v0[0]);
+        CHECK (varied, "locked chance: jitter still varies from step to step");
+    }
+
+    // --- 31. Locked chance in a polymetric Act rolls per lane group --------
+    // Lock 1: each group rolls the same on every visit, so over four bars the
+    // kick plays 0 or 4 times and the hat 0 or 8, never in between.
+    for (juce::uint32 seed : { 1u, 2u, 3u, 4u, 5u, 6u })
+    {
+        auto hp = std::make_unique<Harness>();
+        auto& h = *hp;
+        setupPolymeterAct (h, 8);
+        auto& a = h.project.acts[0];
+        a.steps[0].trig.type    = TrigConditionType::Percent;
+        a.steps[0].trig.percent = 50.0f;
+        a.chanceLoop = 1;
+        a.chanceSeed = seed;
+        h.start();
+        auto c = h.noteOnsByPitchTo (15.5);
+        CHECK ((c[36] == 0 || c[36] == 4) && (c[42] == 0 || c[42] == 8),
+               "locked chance polymeter: all-or-nothing per lane (kick " + std::to_string (c[36])
+               + ", hat " + std::to_string (c[42]) + ")");
+    }
+
+    // --- 32. The chance hash is roughly uniform ---------------------------
+    {
+        double sum = 0.0;
+        int below = 0;
+        for (int i = 0; i < 20000; ++i)
+        {
+            const float u = chanceUnit (chanceKey (42u, i % 16, i % 64, i, i / 7, kSaltNoteProb));
+            sum += u;
+            below += u < 0.25f ? 1 : 0;
+        }
+        CHECK (std::abs (sum / 20000.0 - 0.5) < 0.01, "chance hash: mean near 0.5");
+        CHECK (std::abs (below / 20000.0 - 0.25) < 0.015, "chance hash: quartile near 0.25");
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

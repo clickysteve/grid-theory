@@ -6,6 +6,7 @@
 
 #include "MidiExport.h"
 #include <iostream>
+#include <memory>
 
 using namespace gridtheory;
 using namespace gridtheory::midiexport;
@@ -66,7 +67,8 @@ int main()
 
     // --- 1. Basic Poly act: positions, velocity, gate length ------------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Poly;
         act.length = 16;
@@ -90,7 +92,8 @@ int main()
 
     // --- 2. lengthSteps spans multiply the duration ---------------------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Poly;
         act.steps[0].notes.push_back (note (60, 0.8f, 1.0f, 4));   // 4 steps, full gate
@@ -103,7 +106,8 @@ int main()
 
     // --- 3. Ratchets subdivide the step ---------------------------------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Poly;
         act.steps[0].notes.push_back (note (60));
@@ -116,7 +120,8 @@ int main()
 
     // --- 4. Swing shifts odd raw steps later ----------------------------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Poly;
         act.microTiming = 1.0f;                       // full swing = half step late
@@ -131,7 +136,8 @@ int main()
 
     // --- 5. Per-step timing nudge ---------------------------------------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Poly;
         act.steps[2].notes.push_back (note (60));
@@ -144,7 +150,8 @@ int main()
 
     // --- 6. Drum lanes: mute / solo / velocity scale / channel override -------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Drum;
         act.midiChannel = 1;
@@ -168,7 +175,8 @@ int main()
 
     // --- 7. Step p-locks: velocity + transpose --------------------------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Poly;
         act.steps[0].notes.push_back (note (60, 0.2f));
@@ -183,7 +191,8 @@ int main()
 
     // --- 8. Reverse act transport exports reversed ----------------------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Poly;
         act.length = 4;
@@ -199,7 +208,8 @@ int main()
 
     // --- 9. Block flatten: stamp, carry, blank --------------------------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& a0 = p.acts[0];
         a0.mode = Mode::Poly; a0.length = 4; a0.seqRateDivision = 4;  // 4 quarter steps
         a0.steps[0].notes.push_back (note (60));
@@ -227,7 +237,8 @@ int main()
 
     // --- 10. Song flatten: explicit bars + block switch retrigger -------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& a0 = p.acts[0];
         a0.mode = Mode::Poly; a0.length = 16; a0.seqRateDivision = 16;
         a0.steps[0].notes.push_back (note (60));
@@ -258,7 +269,8 @@ int main()
 
     // --- 11. Determinism: same project twice -> identical bytes ---------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Poly;
         act.velocityJitter = 1.0f;    // exercises the seeded RNG
@@ -278,7 +290,8 @@ int main()
     // only line up again after LCM(16, 12) = 48 steps, so the file holds
     // three Act passes: 3 kicks and 4 hats, with hats 12 steps apart.
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Drum;
         act.length = 16;
@@ -320,7 +333,8 @@ int main()
     // the note is one 1/16 long and its 16 lane steps take two Act passes.
     // Cycle = LCM(16, 16 * 2) = 32 Act steps: 2 kicks, 1 hat.
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Drum;
         act.length = 16;
@@ -366,7 +380,8 @@ int main()
 
     // --- 14. CC lanes are exported, change-only, at their steps ------------
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& act = p.acts[0];
         act.mode = Mode::Poly;
         act.length = 16;
@@ -395,7 +410,8 @@ int main()
 
     // --- 15. Chord track: a following Act exports the whole progression ----
     {
-        Project p;
+        auto pStore = std::make_unique<Project>();   // heap: Debug main() frames
+        Project& p = *pStore;
         auto& t = p.acts[0];
         t.mode = Mode::Poly; t.length = 32; t.seqRateDivision = 16;
         for (int q : { 60, 64, 67 }) { Note n; n.pitch = q; n.lengthSteps = 16; t.steps[0].notes.push_back (n); }

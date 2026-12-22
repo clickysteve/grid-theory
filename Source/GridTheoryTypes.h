@@ -72,14 +72,20 @@ enum class TrigConditionType
     Fill,     // fires only while Fill is engaged (FILL button / "fill" param)
     NotFill,  // fires only while Fill is NOT engaged
     First,    // fires only on the first pass of the current section
-    NotFirst  // fires on every pass except the first
+    NotFirst, // fires on every pass except the first
+    Recurrence // fires on the passes ticked in an 8-bit mask over a 1..8 pass cycle
 };
+
+// Recurrence reuses the Ratio fields so GridStep does not grow (a Project is
+// ~538 KB and every undo snapshot copies it): ratioM = cycle length (1..8),
+// ratioN = bitmask, bit i = pass i+1 of the cycle fires.
+constexpr int kRecurrenceMaxLength = 8;
 
 struct TrigCondition
 {
     TrigConditionType type = TrigConditionType::None;
-    int   ratioN  = 1;        // when type == Ratio
-    int   ratioM  = 1;
+    int   ratioN  = 1;        // when type == Ratio (Recurrence: pass bitmask)
+    int   ratioM  = 1;        //                    (Recurrence: cycle length)
     float percent = 100.0f;   // when type == Percent (0-100)
 };
 
@@ -482,6 +488,13 @@ struct Act
     // Follow the song-wide chord track (ChordTrack.h): 0 off, 1 transpose
     // in key, 2 snap to chord tones. Applied at playback, the notes stay put.
     int           chordFollow = 0;
+    // Seeded chance (ChanceHash.h). chanceLoop 0 = free: every Chance / note
+    // probability / velocity-jitter roll is fresh, as it always was. 1..16 =
+    // locked: rolls are a hash of (chanceSeed, Act, step, note, pass mod
+    // chanceLoop), so the variation repeats every chanceLoop passes. Act-level
+    // (not in modeStash): it is a property of the Act, not of one mode's notes.
+    juce::uint32  chanceSeed = 0;
+    int           chanceLoop = 0;
 
     // Runtime (not serialised)
     int  playCount      = 0;                      // Block counter for this Act
@@ -512,7 +525,7 @@ struct Block
     juce::String   name              = "Block";
     int            seqRateDivision   = 1;         // 1 = 1 bar, 2 = 1/2 bar, etc.
     TransportMode  transportMode     = TransportMode::Forward;
-    int            length            = 16;        // active cell count
+    int            length            = 1;         // active cell count = number of Acts in the sequence
     int            pageCount         = 1;         // 1..4
 
     std::array<BlockCell, 64> cells;              // 4 pages * 16 cells max
