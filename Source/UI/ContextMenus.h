@@ -13,26 +13,39 @@
 namespace gridtheory
 {
 
-// Transpose / octave / velocity / gate / ratchet overrides as one submenu, the
-// same for a step, a Block cell and a Song cell. `apply` gets the whole new
+// Transpose, velocity, gate, ratchet, chance, channel, program and so on as one
+// submenu, the same for a step, a Block cell and a Song cell. `apply` gets the whole new
 // list; the caller locks and stores it.
 void addLockSubmenu (juce::PopupMenu& parent, const juce::String& title,
                      const std::vector<PLock>& current,
-                     std::function<void (std::vector<PLock>)> apply);
+                     std::function<void (std::vector<PLock>)> apply,
+                     bool forStep = false);
 
 // What a cell's overrides do, short enough for a corner: "+3" scale steps,
 // "-2s" semitones, "+1o" octaves, "*" anything else. Empty = none.
 juce::String lockSummary (const std::vector<PLock>& locks);
 
-// Per-step menu. Trig condition, ratchet, mute, clear.
-// `anchorScreenArea` controls where the popup appears — pass a rect at the
-// click point so the menu opens next to the cursor rather than at the bottom
-// left of the parent component.
-void showStepMenu (juce::Component* parent,
-                   GridStep* step,
-                   StateLockType* lock,
-                   std::function<void()> onChange,
-                   juce::Rectangle<int> anchorScreenArea = {});
+// Changes one step. The caller copies the step, runs the edit on the copy,
+// takes the undo snapshot and swaps the result in, so an edit may allocate and
+// a menu left open never holds a pointer into the Project.
+using StepEdit  = std::function<void (GridStep&)>;
+using ApplyStep = std::function<void (StepEdit)>;
+
+// "Only if a note played": the conditions that listen to other notes. Steps
+// only (a Block cell has nothing to listen to).
+void addListenItems (juce::PopupMenu& menu, const Act& act, const TrigCondition& current,
+                     std::function<void (TrigCondition)> apply);
+
+// How long a step lasts, when it is left out, and what plays instead when its
+// condition fails: the submenus shared by the step menu and the grid's
+// condition row.
+void addStepTimingItems (juce::PopupMenu& menu, const Act& act, int step, ApplyStep apply);
+
+// Everything a step can do. notePitch: the note the click was on, or -1 (an
+// ornament on a drum step can belong to just that drum).
+juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplyStep apply);
+void showStepMenu (juce::Component* parent, const Act& act, int step, int notePitch,
+                   ApplyStep apply, juce::Rectangle<int> anchorScreenArea = {});
 
 // Per-block-cell menu. Act stamp, trig condition, retrigger override, clear.
 void showBlockCellMenu (juce::Component* parent,

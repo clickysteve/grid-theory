@@ -73,7 +73,11 @@ enum class TrigConditionType
     NotFill,  // fires only while Fill is NOT engaged
     First,    // fires only on the first pass of the current section
     NotFirst, // fires on every pass except the first
-    Recurrence // fires on the passes ticked in an 8-bit mask over a 1..8 pass cycle
+    Recurrence, // fires on the passes ticked in an 8-bit mask over a 1..8 pass cycle
+    // What else just played: ratioN = the note to listen for (-1 = any),
+    // ratioM = how many steps back to listen (1 = the step before).
+    Played,
+    NotPlayed
 };
 
 // Recurrence reuses the Ratio fields so GridStep does not grow (a Project is
@@ -208,6 +212,9 @@ namespace lfo_target
     constexpr const char* velocity    = "velocity";
     constexpr const char* gate        = "gate";
     constexpr const char* probability = "probability";
+    constexpr const char* pitch       = "pitch";       // up to 7 scale steps either way
+    constexpr const char* ratchet     = "ratchet";     // up to 7 repeats more or fewer
+    constexpr const char* strum       = "strum";       // up to a step, up or down
 }
 
 // ---------------------------------------------------------------------------
@@ -404,6 +411,7 @@ struct CcLane
 {
     int cc = -1;                              // 0..127, -1 = lane not set up
     std::array<juce::int16, 64> values;       // 0..127, -1 = nothing on this step
+    bool glide = false;                       // move smoothly to the next value
 
     CcLane() { values.fill (-1); }
     bool hasAny() const { for (auto v : values) if (v >= 0) return true; return false; }
@@ -698,6 +706,23 @@ struct Project
     // MIDI input filter for the Arp held-chord absorption. 0 = omni (any
     // channel), 1..16 = specific channel.
     int   arpInputChannel  = 0;
+
+    // What notes arriving at the plugin (a region on its own track, or a
+    // keyboard) do. Controllers, bend, aftertouch and program changes always
+    // pass through to the instrument. An Arp Act takes its chord from the
+    // notes whatever this says, except in ChooseAct and Step.
+    // Appended only: serialised as an int.
+    enum class NoteInput
+    {
+        Ignore,          // swallowed (the original behaviour)
+        PlayThrough,     // passed on to the instrument beside the pattern
+        Transpose,       // by semitones, MIDI note 60 = as written
+        TransposeInKey,  // by scale steps, the Act's key note nearest 60 = as written
+        ChooseAct,       // notes 36..51 start Acts A..P
+        Restart,         // every key starts the pattern again
+        Step             // every key plays the next step that has notes
+    };
+    NoteInput noteInput = NoteInput::Ignore;
 
     // MIDI-learn target: when learnNextCC is true, the next incoming CC on
     // any channel is captured and stored as the "switch to Act" controller.

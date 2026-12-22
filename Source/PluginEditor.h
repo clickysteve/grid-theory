@@ -17,6 +17,7 @@
 #include "UI/VirtualLaunchpad.h"
 
 class GridTheoryEditor : public juce::AudioProcessorEditor,
+                         public  juce::FileDragAndDropTarget,
                          private juce::Timer,
                          private juce::KeyListener
 {
@@ -66,6 +67,20 @@ public:
         padsPanel.refreshForSnapshot();
     }
     bool isModPageVisible() const      { return lfoPanel.isVisible(); }
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray& f, int x, int y) override { fileDragMove (f, x, y); }
+    void fileDragMove  (const juce::StringArray& files, int x, int y) override;
+    void fileDragExit  (const juce::StringArray&) override { actGrid.setDropHint ({}); }
+    void filesDropped  (const juce::StringArray& files, int x, int y) override;
+
+    // For the UI checks: drag choices 0 drawn, 1 heard, 2 last bars.
+    juce::File dragFileForTest (int what, int count) { setMidiDrag ((MidiWhat) what, count); return makeMidiDragFile(); }
+    void refreshForTest() { refreshAfterProjectSwap(); }
+    void keepLastBarsForTest (int bars, int act) { keepLastBars (bars, act); }
+    void importForTest (const gridtheory::Take& t, int first, int parts) { putTakeInActs (t, first, parts, -1); }
+
+    ActGridComponent& gridForSnapshot() { return actGrid; }
+    bool isInspectorVisible() const     { return inspector.isVisible(); }
 
     // UI scale (100%..150%) — persisted on the Project, applied as a
     // transform on the content holder so fonts and cells scale together.
@@ -318,8 +333,6 @@ private:
     GlyphButton scrollDnBtn { GlyphButton::Glyph::chevronDown };
     GlyphButton zoomInBtn   { GlyphButton::Glyph::plus };
     GlyphButton zoomOutBtn  { GlyphButton::Glyph::minus };
-    juce::TextButton transposeUpBtn { "Oct +" };
-    juce::TextButton transposeDnBtn { "Oct -" };
 
     // Mode selector
     juce::TextButton monoBtn  { "Mono" };
@@ -332,7 +345,6 @@ private:
     juce::TextButton scaleBtn    { "Major" };
     juce::TextButton keyBtn      { "C" };
     juce::TextButton rateBtn     { "1/16" };
-    juce::TextButton channelBtn  { "Ch 1" };
     juce::TextButton feelBtn     { "Feel" };
 
     // Length stepper — three contiguous chips. minus/plus adjust by 1 each
@@ -346,10 +358,17 @@ private:
     // re-labels itself by mode — "Chord…", "Arp…"). Hidden for Mono/Poly/Drum.
     juce::TextButton modeConfigBtn { "" };
 
-    // Clear button — wipes all step.notes for the current Act. Lives at the
-    // far right of the chip row.
-    juce::TextButton clearBtn { "Clear" };
-    juce::TextButton ccBtn { "CC" };
+    // The value strip under the grid, and the Act's less frequent settings:
+    // octave, MIDI channel, clear, checkpoint.
+    juce::TextButton valuesBtn  { "Values" };
+    juce::TextButton actMenuBtn { "Act..." };
+    void showValueStrip (bool show);
+    void showActMenu();
+    void clearActNotes();
+    void saveCheckpoint();
+    void returnToCheckpoint();
+    void flashActMenu (const juce::String& text);   // says it on the chip for a moment
+    int  actMenuFlashTicks = 0;
     juce::TextButton followBtn { "Follow" };   // song-wide chord track
     void showFollowMenu();
     void refreshFollowButton();
@@ -379,15 +398,15 @@ private:
     // during layoutContent, chrome painted in paintContent.
     juce::Rectangle<int> leftRailR, railModeCapR, railViewCapR, railToolsCapR;
 
-    // Rail TOOLS group — the eraser (arms a rub-out drag on the grid), GEN
-    // (pattern generators + transforms) and MOD (swaps the LFO page in over
-    // the grid).
-    juce::TextButton eraseBtn { "Erase" };
-    juce::TextButton genBtn   { "Gen" };
-    juce::TextButton inspectBtn { "Inspect" };
-    juce::TextButton voicesBtn { "Voices" };
-    juce::TextButton lfoBtn   { "MOD" };
-    juce::TextButton padsBtn  { "Pads" };
+    // Rail TOOLS group. Make: Generator and Voices. Move: LFOs and CC lanes.
+    // Play: the on-screen pads. Lit while one of its panels is open.
+    juce::TextButton makeBtn { "Make" };
+    juce::TextButton moveBtn { "Move" };
+    juce::TextButton playBtn { "Play" };
+    void showMakeMenu();
+    void showMoveMenu();
+    void refreshRailTools();
+    bool eraseKeyHeld = false;   // E: rub notes out while it is down
 
     juce::AudioProcessorValueTreeState::ButtonAttachment panicAttach;
     juce::AudioProcessorValueTreeState::ButtonAttachment muteAttach;
@@ -454,7 +473,6 @@ private:
     void showScaleMenu();
     void showKeyMenu();
     void showRateMenu();
-    void showChannelMenu();
     void showLengthMenu();
     void showChordMenu();
     void showArpMenu();
@@ -462,6 +480,22 @@ private:
     void refreshModeConfigButton();
     void showPresetsMenu();
     void showMidiExportMenu();
+
+    // MIDI out and in (PluginEditorMidi.cpp). What dragging the chip gives:
+    // the Act as drawn, the Act as heard, or the last bars played.
+    enum class MidiWhat { Drawn, Heard, LastBars };
+    MidiWhat midiDragWhat  = MidiWhat::Drawn;
+    int      midiDragCount = 1;
+    void setMidiDrag (MidiWhat, int count);
+    juce::File makeMidiDragFile();
+    juce::MidiFile renderMidi (MidiWhat, int scope, int count, juce::String& name);   // scope 0 Act, 1 Block, 2 Song
+    void saveMidi (MidiWhat, int scope, int count);
+    gridtheory::BarGrid hostBars() const;
+    gridtheory::Take lastBarsPlayed (int bars);
+    void keepLastBars (int bars, int act);
+    void putTakeInActs (const gridtheory::Take&, int firstAct, int parts, int like);
+    void importMidiFile (const juce::File&, int act);
+    int  actForDrop (int x, int y) const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GridTheoryEditor)
 };

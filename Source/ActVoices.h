@@ -18,6 +18,7 @@
 #include "GridTheoryTypes.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
+#include "StepFx.h"
 #include <cmath>
 
 namespace gridtheory
@@ -83,28 +84,63 @@ inline RatchetHit ratchetShapeAt (const GridStep& step, int r, int total, int sp
 // Separate loops
 // ---------------------------------------------------------------------------
 
+// Does any step say how to move through the pitches (plock_id::move)?
+inline bool hasPitchMoves (const Act& act)
+{
+    if (! actHasVoices (act)) return false;
+    const int al = actLength (act);
+    for (int i = 0; i < al; ++i)
+        for (const auto& pl : act.steps[(size_t) i].pLocks)
+            if (pl.paramID == plock_id::move && pl.value > 0.5f) return true;
+    return false;
+}
+
 inline bool loopsActive (const Act& act)
 {
     return actHasVoices (act)
-        && (act.loops.rhythmLen > 0 || act.loops.pitchLen > 0 || act.loops.velLen > 0);
+        && (act.loops.rhythmLen > 0 || act.loops.pitchLen > 0 || act.loops.velLen > 0 || hasPitchMoves (act));
 }
 
-// Raw counts after which the Act's transport mode starts over.
+// Raw counts after which the Act's playhead starts over.
 inline int transportPeriod (const Act& act, int length)
 {
-    if (act.transportMode != TransportMode::PingPong) return juce::jmax (1, length);
-    const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
-    return g * juce::jmax (1, 2 * (length / g - 1));
+    return stepTimes (act, length).total;
 }
 
 // The step a playhead is on. `reverse` runs the same transport backwards.
-inline int rhythmStepAt (const Act& act, int raw, bool reverse = false)
+inline StepPos rhythmPosAt (const Act& act, int raw, bool reverse = false)
 {
     const int len = rhythmLength (act);
-    const int idx = juce::jlimit (0, len - 1, actTransport (act, raw, len));
-    if (! reverse) return idx;
-    const int g = len % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
-    return g * (len / g - 1 - idx / g) + idx % g;
+    return stepPosAt (act, raw, len, stepTimes (act, len), reverse);
+}
+
+inline int rhythmStepAt (const Act& act, int raw, bool reverse = false)
+{ return rhythmPosAt (act, raw, reverse).step; }
+
+// Grid steps covered by a note that starts at `raw` and is `lengthSteps`
+// columns wide: more when some of them are long.
+inline int columnsToTicks (const Act& act, int raw, int lengthSteps, bool reverse = false)
+{
+    lengthSteps = juce::jmax (1, lengthSteps);
+    const int len = rhythmLength (act);
+    const auto t = stepTimes (act, len);
+    if (! t.any || lengthSteps == 1) return lengthSteps == 1 && t.any ? stepPosAt (act, raw, len, t, reverse).ticks : lengthSteps;
+    int sum = 0;
+    for (int i = 0; i < juce::jmin (64, lengthSteps); ++i)
+    {
+        const auto p = stepPosAt (act, raw + sum, len, t, reverse);
+        sum += p.ticks - p.offset;
+    }
+    return sum;
+}
+
+// How long the step itself lasts, for whoever is playing it.
+inline int ticksOfStep (const Act& act, int stepIdx, const DrumLane* lane = nullptr)
+{
+    if (lane != nullptr && laneLength (act, *lane) != actLength (act)) return 1;
+    for (const auto& pl : act.steps[(size_t) juce::jlimit (0, 63, stepIdx)].pLocks)
+        if (pl.paramID == plock_id::ticks) return juce::jlimit (1, 8, (int) std::lround (juce::jlimit (0.0f, 8.0f, pl.value)));
+    return 1;
 }
 
 inline bool stepIsOnset (const GridStep& s) { return ! s.muted && ! s.notes.empty(); }
@@ -117,29 +153,143 @@ inline int onsetCount (const Act& act, int length)
     return n;
 }
 
+// How often the transport visits a step in one pass.
+inline int visitsPerPass (const Act& act, int length, int step)
+{
+    if (act.transportMode != TransportMode::PingPong) return 1;
+    const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    return step / g > 0 && step / g < length / g - 1 ? 2 : 1;
+}
+
+// What a pitch does at an onset (PitchMove); kMoveRestart = back to the start.
+constexpr int kMoveRestart = 1000;
+inline int pitchMoveOf (const GridStep& s)
+{
+    for (const auto& pl : s.pLocks)
+        if (pl.paramID == plock_id::move)
+            switch ((PitchMove) juce::jlimit (0, 4, (int) std::lround (juce::jlimit (0.0f, 4.0f, pl.value))))
+            {
+                case PitchMove::Next:    return 1;
+                case PitchMove::Repeat:  return 0;
+                case PitchMove::Back:    return -1;
+                case PitchMove::SkipTwo: return 3;
+                case PitchMove::Restart: return kMoveRestart;
+            }
+    return 1;
+}
+
+// Onsets in one full turn of the rhythm (StepTimes::total grid steps), and how
+// far the pitches move in it. Order does not matter, so nothing is walked.
+struct RhythmTurn { int onsets = 0; int moves = 0; bool restarts = false; };
+inline RhythmTurn rhythmTurn (const Act& act, int len, const StepTimes& t)
+{
+    RhythmTurn r;
+    for (int s = 0; s < len; ++s)
+    {
+        const auto& st = act.steps[(size_t) s];
+        if (! stepIsOnset (st)) continue;
+        int times = 0;
+        for (int p = 0; p < t.cycle; ++p) if (! skippedOnPass (t, s, p)) ++times;
+        times *= visitsPerPass (act, len, s);
+        if (times == 0) continue;
+        r.onsets += times;
+        const int m = pitchMoveOf (st);
+        if (m == kMoveRestart) r.restarts = true;
+        else                   r.moves += m * times;
+    }
+    return r;
+}
+
 // How many onsets the rhythm has played before `raw`.
 inline int onsetsBefore (const Act& act, int raw, bool reverse = false)
 {
     if (raw <= 0) return 0;
-    const int period = transportPeriod (act, rhythmLength (act));
-    int perPeriod = 0;
-    for (int i = 0; i < period; ++i)
-        if (stepIsOnset (act.steps[(size_t) rhythmStepAt (act, i, reverse)])) ++perPeriod;
-    const int whole = raw / period;
-    int n = whole * perPeriod;
-    for (int i = whole * period; i < raw; ++i)
-        if (stepIsOnset (act.steps[(size_t) rhythmStepAt (act, i, reverse)])) ++n;
+    const int len = rhythmLength (act);
+    const auto t  = stepTimes (act, len);
+    const int turns = raw / t.total;
+    int n = turns * rhythmTurn (act, len, t).onsets;
+    int left = raw - turns * t.total;
+    for (int p = 0; p < t.cycle && left > 0; ++p)
+    {
+        if (left >= t.passLen[(size_t) p])
+        {
+            left -= t.passLen[(size_t) p];
+            for (int s = 0; s < len; ++s)
+                if (stepIsOnset (act.steps[(size_t) s]) && ! skippedOnPass (t, s, p)) n += visitsPerPass (act, len, s);
+            continue;
+        }
+        walkPass (act, len, t, turns * t.cycle + p, reverse, [&] (int s, int ticks)
+        {
+            if (left <= 0) return false;
+            if (stepIsOnset (act.steps[(size_t) s])) ++n;
+            left -= ticks;
+            return true;
+        });
+        break;
+    }
     return n;
+}
+
+// Where the pitches are when steps choose how to move through them: the
+// position reached by every onset up to and including `raw`. The very first
+// note is always position 0.
+inline int pitchOrdinalAt (const Act& act, int raw, bool reverse = false)
+{
+    raw = juce::jmax (0, raw);
+    const int len = rhythmLength (act);
+    const auto t  = stepTimes (act, len);
+    const auto turn = rhythmTurn (act, len, t);
+    if (turn.onsets == 0) return 0;
+    const int turns = raw / t.total;
+
+    // Without restarts the whole turns are a multiplication, less the move of
+    // the very first note. With them only what follows the last one counts,
+    // which is at most a turn back.
+    int x = 0;
+    bool first = true;
+    int fromPass = turns * t.cycle;
+    if (turns > 0 && turn.restarts)
+        fromPass -= t.cycle;
+    else if (turns > 0)
+    {
+        int firstMove = 0; bool found = false;
+        for (int p = 0; p < t.cycle && ! found; ++p)
+            walkPass (act, len, t, p, reverse, [&] (int s, int)
+            {
+                if (! stepIsOnset (act.steps[(size_t) s])) return true;
+                firstMove = pitchMoveOf (act.steps[(size_t) s]);
+                found = true;
+                return false;
+            });
+        x = turns * turn.moves - firstMove;
+        first = false;
+    }
+
+    int left = raw - floorDiv (fromPass, t.cycle) * t.total;
+    for (int p = fromPass; left >= 0; ++p)
+        walkPass (act, len, t, p, reverse, [&] (int s, int ticks)
+        {
+            if (left < 0) return false;
+            if (stepIsOnset (act.steps[(size_t) s]))
+            {
+                const int m = pitchMoveOf (act.steps[(size_t) s]);
+                x = first || m == kMoveRestart ? 0 : x + m;
+                first = false;
+            }
+            left -= ticks;
+            return true;
+        });
+    return x;
 }
 
 // The step whose pitches (or velocities) a loop of `loopLen` is on.
 //   per note: the k-th onset of the Act, counting the first loopLen of them
 //   per step: step raw % loopLen, or the last onset before it if it is empty
 // Returns -1 when the Act has no notes.
-inline int loopSourceStep (const Act& act, int loopLen, int raw, int onsetOrdinal)
+inline int loopSourceStep (const Act& act, int loopLen, int raw, int onsetOrdinal, bool perStep)
 {
     const int al = actLength (act);
-    if (act.loops.perStep)
+    if (perStep)
     {
         const int len = juce::jlimit (1, al, loopLen);
         const int at  = ((raw % len) + len) % len;
@@ -167,9 +317,15 @@ inline LoopPositions loopPositionsAt (const Act& act, int raw, bool reverse = fa
     LoopPositions p;
     p.rhythm = rhythmStepAt (act, raw, reverse);
     if (! loopsActive (act)) return p;
-    const int k = act.loops.perStep ? 0 : onsetsBefore (act, raw, reverse);
-    if (act.loops.pitchLen > 0) p.pitch    = loopSourceStep (act, act.loops.pitchLen, raw, k);
-    if (act.loops.velLen > 0)   p.velocity = loopSourceStep (act, act.loops.velLen,   raw, k);
+    const bool perStep = act.loops.perStep;
+    // Steps that choose how to move need notes to move through: the pitch
+    // loop's, or every note of the Act when there is no loop.
+    const bool moves = hasPitchMoves (act) && ! (perStep && act.loops.pitchLen > 0);
+    const int k = perStep || (act.loops.velLen <= 0 && (moves || act.loops.pitchLen <= 0)) ? 0 : onsetsBefore (act, raw, reverse);
+    if (moves)                       p.pitch = loopSourceStep (act, act.loops.pitchLen > 0 ? act.loops.pitchLen : 64, raw,
+                                                               pitchOrdinalAt (act, raw, reverse), false);
+    else if (act.loops.pitchLen > 0) p.pitch = loopSourceStep (act, act.loops.pitchLen, raw, k, perStep);
+    if (act.loops.velLen > 0)        p.velocity = loopSourceStep (act, act.loops.velLen, raw, k, perStep);
     return p;
 }
 
@@ -210,14 +366,25 @@ inline const GridStep& assembleStep (const Act& act, int raw, GridStep& scratch,
 inline int loopsCycleSteps (const Act& act, int cap)
 {
     const int al = actLength (act);
-    if (! loopsActive (act)) return al;
+    if (! loopsActive (act))
+    {
+        const auto t = stepTimes (act, al);
+        return t.any ? t.total : al;
+    }
     auto lcm = [cap] (juce::int64 a, juce::int64 b)
     { return (int) juce::jmin ((juce::int64) cap + 1, a / std::gcd (a, b) * b); };
     const int period = transportPeriod (act, rhythmLength (act));
     int cycle = period;
     const int total = onsetCount (act, al);
     const int perPeriod = onsetsBefore (act, period);
-    for (int want : { act.loops.pitchLen, act.loops.velLen })
+    const bool moves = hasPitchMoves (act) && ! (act.loops.perStep && act.loops.pitchLen > 0);
+    if (moves && total > 0)
+    {
+        const auto turn = rhythmTurn (act, rhythmLength (act), stepTimes (act, rhythmLength (act)));
+        const int len = juce::jlimit (1, total, act.loops.pitchLen > 0 ? act.loops.pitchLen : total);
+        if (! turn.restarts) cycle = lcm (cycle, (juce::int64) period * (len / std::gcd (len, turn.moves)));
+    }
+    for (int want : { moves ? 0 : act.loops.pitchLen, act.loops.velLen })
     {
         if (want <= 0 || total == 0 || perPeriod == 0 || cycle > cap) continue;
         if (act.loops.perStep) cycle = lcm (cycle, juce::jlimit (1, al, want));
@@ -283,15 +450,39 @@ inline int canonWrapRaw (const Act& act, int raw)
 // A sliding note must still be down when the next one starts, or a mono synth
 // (or a 303, which slides on overlapping notes) retriggers instead. Returns
 // how long to hold it, in steps, given when the next step really plays.
-inline double slideHoldSteps (const Act& act, int raw, int stepIdx, int lengthSteps)
+// lengthSteps is in grid steps (columnsToTicks); swing < 0 = the Act's own.
+inline double slideHoldSteps (const Act& act, int raw, int stepIdx, int lengthSteps, float swing = -1.0f,
+                              bool reverse = false)
 {
+    if (swing < 0.0f) swing = act.microTiming;
     const int span = juce::jmax (1, lengthSteps);
-    const int next = rhythmStepAt (act, raw + span);
-    const double late = actSwingPpq (act, raw + span, 1.0, act.microTiming)
-                      - actSwingPpq (act, raw,        1.0, act.microTiming)
+    const int next = rhythmStepAt (act, raw + span, reverse);
+    const double late = actSwingPpq (act, raw + span, 1.0, swing)
+                      - actSwingPpq (act, raw,        1.0, swing)
                       + stepNudge (act, next) - stepNudge (act, stepIdx);
     const double g = gridSplitOf (act);
     return juce::jmax (0.1 * g, (double) span + late + 0.08 * g);
+}
+
+// ---------------------------------------------------------------------------
+// Gliding CC lanes
+// ---------------------------------------------------------------------------
+
+// Grid steps until a gliding lane's next value after the one at `raw`, and
+// that value. 0 = nothing to glide to.
+inline int ccGlideSteps (const Act& act, const CcLane& lane, int raw, int& target)
+{
+    if (! lane.glide) return 0;
+    const int len = actLength (act);
+    const auto t = stepTimes (act, len);
+    for (int i = 1; i <= 256; ++i)
+    {
+        const auto p = stepPosAt (act, raw + i, len, t);
+        if (p.offset > 0) continue;
+        const int v = lane.values[(size_t) juce::jlimit (0, 63, p.step)];
+        if (v >= 0) { target = v; return i; }
+    }
+    return 0;
 }
 
 } // namespace gridtheory

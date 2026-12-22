@@ -133,14 +133,12 @@ public:
             g.setColour (juce::Colour (0xFFB48CFF).withAlpha (0.5f));
             g.drawRoundedRectangle (r, 6.0f, 1.0f);
         }
-        static const auto& titleFont = *new juce::Font (juce::FontOptions (12.0f, juce::Font::bold));
-        g.setFont (T.oneBit ? ui::font (ui::Role::Ui, 12.0f, true) : titleFont);
+        g.setFont (ui::font (ui::Role::Ui, 14.0f, true));
         g.setColour (T.oneBit ? T.text : juce::Colour (0xFFD0B8FF));
         g.drawText (available ? "LOOPS" : "VOICES", titleArea, juce::Justification::centredLeft, false);
         if (! available)
         {
-            static const auto& noteFont = *new juce::Font (juce::FontOptions (12.0f));
-            g.setFont (T.oneBit ? ui::font (ui::Role::Ui, 11.0f) : noteFont);
+            g.setFont (ui::font (ui::Role::Ui, 13.5f));
             g.setColour (T.oneBit ? T.textMuted : juce::Colour (0xFFAAAAAA));
             g.drawFittedText ("Separate loops and extra voices work in Mono and Poly Acts. In Drum, "
                               "right-click a lane's name for its own length and rate.",
@@ -156,7 +154,7 @@ public:
         top.removeFromRight (6);
         titleArea = top.removeFromLeft (64);
         top.removeFromLeft (6);
-        perStep.setBounds (top.removeFromRight (104));
+        perStep.setBounds (top.removeFromRight (118));
         top.removeFromRight (6);
         const int w = (top.getWidth() - 12) / 3;
         for (auto* s : { &rhythm, &pitch, &velocity }) { s->setBounds (top.removeFromLeft (w)); top.removeFromLeft (6); }
@@ -167,9 +165,9 @@ public:
             auto x = r.removeFromTop (24);
             r.removeFromTop (4);
             row.on.setBounds (x.removeFromLeft (64));         x.removeFromLeft (6);
-            row.channel.setBounds (x.removeFromRight (70));   x.removeFromRight (4);
+            row.channel.setBounds (x.removeFromRight (80));   x.removeFromRight (4);
             row.invert .setBounds (x.removeFromRight (50));   x.removeFromRight (4);
-            row.reverse.setBounds (x.removeFromRight (60));   x.removeFromRight (6);
+            row.reverse.setBounds (x.removeFromRight (68));   x.removeFromRight (6);
             row.speed.setBounds (x.removeFromLeft (76));      x.removeFromLeft (6);
             const int bw = (x.getWidth() - 12) / 3;
             for (auto* s : { &row.delay, &row.transpose, &row.level }) { s->setBounds (x.removeFromLeft (bw)); x.removeFromLeft (6); }

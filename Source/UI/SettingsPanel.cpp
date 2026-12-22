@@ -38,11 +38,14 @@ namespace
                 g.fillRoundedRectangle (r.toFloat(), juce::jmin (4.0f, ui::theme().controlRadius));
             }
             g.setColour (textPrimary);
-            g.setFont (juce::FontOptions (15.0f));
-            g.drawText (label, r.reduced (10, 0), juce::Justification::centredLeft);
+            r = r.reduced (10, 0);
+            const auto& vf = ui::font (ui::Role::Mono, 15.0f, true);
+            const int vw = juce::jmin (r.getWidth() * 3 / 5, juce::GlyphArrangement::getStringWidthInt (vf, value) + 4);
+            g.setFont (ui::fontToFit (ui::Role::Ui, 15.0f, false, label, r.getWidth() - vw - 8));
+            g.drawText (label, r.withTrimmedRight (vw + 8), juce::Justification::centredLeft);
             g.setColour (accentColour);
-            g.setFont (ui::font (ui::Role::Mono, 14.0f, true));
-            g.drawText (value, r.reduced (10, 0), juce::Justification::centredRight);
+            g.setFont (vf);
+            g.drawText (value, r.removeFromRight (vw), juce::Justification::centredRight);
         }
         void mouseDown  (const juce::MouseEvent&) override { if (onClick) onClick(); }
         void mouseEnter (const juce::MouseEvent&) override { repaint(); }
@@ -96,7 +99,7 @@ namespace
 
             list.setMultipleSelectionEnabled (false);
             list.setColour (juce::ListBox::backgroundColourId, ui::theme().inset);
-            list.setRowHeight (24);
+            list.setRowHeight (26);
             list.setModel (&model);
             refreshList();
         }
@@ -108,15 +111,15 @@ namespace
             saveBtn  .setBounds (top.removeFromLeft (140));
             top.removeFromLeft (8);
             folderBtn.setBounds (top.removeFromLeft (140));
-            r.removeFromTop (8);
+            r.removeFromTop (24);
             list.setBounds (r);
         }
 
         void paint (juce::Graphics& g) override
         {
             g.setColour (sectionLabel);
-            g.setFont (juce::FontOptions (12.5f));
-            g.drawText ("Saved presets", 12, 56, getWidth() - 24, 14,
+            g.setFont (ui::uiFont (14.0f));
+            g.drawText ("Saved presets", 12, 50, getWidth() - 24, 18,
                         juce::Justification::centredLeft);
         }
 
@@ -138,7 +141,7 @@ namespace
                 if (row < 0 || row >= names.size()) return;
                 if (selected) { g.setColour (accentColour); g.fillRect (0, 0, w, h); }
                 g.setColour (selected ? ui::theme().onAccent : textPrimary.get());
-                g.setFont (juce::FontOptions (12.0f));
+                g.setFont (ui::uiFont (14.0f));
                 g.drawText (names[row], 8, 0, w - 16, h, juce::Justification::centredLeft);
             }
             void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override
@@ -166,12 +169,16 @@ namespace
         explicit MidiTab (GridTheoryProcessor& p)
             : processor (p),
               outRow    ("MIDI output device",                       "(none)"),
-              inChRow   ("Arp input channel",                        "Omni"),
+              notesRow  ("Notes from Logic or a keyboard",            "Ignore"),
+              inChRow   ("Note input channel",                       "Omni"),
+              autoRow   ("Automation in use (click to clear)",       "None"),
               learnRow  (juce::String::fromUTF8 ("Learn next CC \xe2\x86\x92 Act select"),
                          juce::String::fromUTF8 ("\xe2\x80\x94"))
         {
             addAndMakeVisible (outRow);
+            addAndMakeVisible (notesRow);
             addAndMakeVisible (inChRow);
+            addAndMakeVisible (autoRow);
             addAndMakeVisible (learnRow);
 
             wireRowActions();
@@ -184,10 +191,16 @@ namespace
             r.removeFromTop (8);
             outRow  .setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
+            notesRow.setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
             inChRow .setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
             learnRow.setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
+            autoRow .setBounds (r.removeFromTop (36));
         }
+
+        void visibilityChanged() override { if (isVisible()) refresh(); }
 
     private:
         void wireRowActions()
@@ -230,6 +243,33 @@ namespace
                 refresh();
             };
 
+            notesRow.onClick = [this]
+            {
+                using NI = gridtheory::Project::NoteInput;
+                juce::PopupMenu menu;
+                const auto cur = processor.getProject().noteInput;
+                auto add = [&] (NI v, const char* text)
+                {
+                    menu.addItem (text, true, cur == v, [this, v]
+                    {
+                        { ScopedStateLock sl (processor.getStateLock());
+                          processor.getProject().noteInput = v; }
+                        processor.markStateDirty();
+                        refresh();
+                    });
+                };
+                add (NI::Ignore,         "Ignore");
+                add (NI::PlayThrough,    "Play through: heard beside the pattern");
+                menu.addSectionHeader ("Notes control the pattern");
+                add (NI::Transpose,      "Transpose: Logic's C3 plays it as written");
+                add (NI::TransposeInKey, "Transpose in key: the key note plays it as written");
+                add (NI::ChooseAct,      "Choose Act: Logic's C1 to D#2 start Acts A to P");
+                add (NI::Restart,        "Restart: each key goes back to step 1");
+                add (NI::Step,           "Step: each key plays the next step");
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&notesRow));
+            };
+            autoRow.onClick = [this] { processor.resetLiveMods(); refresh(); };
+
             outRow  .onClick = makeOutAction;
             inChRow .onClick = makeChAction;
             learnRow.onClick = makeLearnAction;
@@ -244,6 +284,14 @@ namespace
                 if (d.identifier == curId) { outVal = d.name; break; }
             outRow.setValue (outVal);
 
+            static const char* const kNoteInputNames[] =
+                { "Ignore", "Play through", "Transpose", "Transpose in key", "Choose Act", "Restart", "Step" };
+            notesRow.setValue (kNoteInputNames[juce::jlimit (0, 6, (int) processor.getProject().noteInput)]);
+            const auto autos = processor.activeLiveMods();
+            autoRow.setValue (autos.isEmpty() ? juce::String ("None")
+                              : autos.size() <= 2 ? autos.joinIntoString (", ")
+                                                  : juce::String (autos.size()) + " controls");
+
             int curCh = processor.getProject().arpInputChannel;
             inChRow.setValue (curCh == 0 ? "Omni" : "Ch " + juce::String (curCh));
 
@@ -255,7 +303,7 @@ namespace
         }
 
         GridTheoryProcessor& processor;
-        ClickRow outRow, inChRow, learnRow;
+        ClickRow outRow, notesRow, inChRow, learnRow, autoRow;
     };
 
     // -----------------------------------------------------------------------
@@ -382,7 +430,7 @@ namespace
 
     // Rows of the Custom palette: the six roles, then a colour per mode and
     // per drum sound (both optional: an unset one follows ink / the Drum
-    // colour and is drawn with a slash through it).
+    // colour and is drawn as a letter in an empty frame).
     class PaletteRow : public juce::Component, public juce::SettableTooltipClient
     {
     public:
@@ -395,7 +443,7 @@ namespace
             const auto& t = ui::theme();
             auto r = getLocalBounds().reduced (10, 0);
             g.setColour (textPrimary);
-            g.setFont (juce::FontOptions (15.0f));
+            g.setFont (ui::uiFont (15.0f));
             g.drawText ("Custom palette", r.withHeight (36), juce::Justification::centredLeft);
 
             for (int i = 0; i < ui::kNumPaletteRoles; ++i)
@@ -409,11 +457,11 @@ namespace
             juce::String note = "Ink on paper " + juce::String (cr, 1) + ":1";
             if (cr < 4.5f) note << "  (low: aim for 4.5:1 or more)";
             g.setColour (sectionLabel);
-            g.setFont (ui::font (ui::Role::Caption, 11.0f));
-            g.drawText (note, r.withTrimmedTop (34).withHeight (16), juce::Justification::centredLeft);
+            g.setFont (ui::font (ui::Role::Caption, 13.0f));
+            g.drawText (note, r.withTrimmedTop (32).withHeight (18), juce::Justification::centredLeft);
 
             g.setColour (textPrimary);
-            g.setFont (juce::FontOptions (13.0f));
+            g.setFont (ui::uiFont (14.0f));
             g.drawText ("Mode colours (button + notes)", r.withY (lineY (kModes)).withHeight (22),
                         juce::Justification::centredLeft);
             g.drawText ("Drum sounds", r.withY (lineY (kDrums)).withHeight (22),
@@ -521,21 +569,19 @@ namespace
         static void drawSwatch (juce::Graphics& g, juce::Rectangle<int> sw, juce::Colour c, bool set,
                                 const juce::String& text, bool hot)
         {
+            // A letter swatch is filled once it has a colour of its own; one
+            // that follows another colour is just its letter in a frame.
             const auto& t = ui::theme();
-            g.setColour (c);
+            const bool hollow = ! set && text.isNotEmpty();
+            const auto ground = hollow ? t.panelBg : c;
+            g.setColour (ground);
             g.fillRect (sw);
-            const bool dark = ui::contrastRatio (juce::Colours::black, c) >= ui::contrastRatio (juce::Colours::white, c);
-            const auto over = dark ? juce::Colours::black : juce::Colours::white;
             if (text.isNotEmpty())
             {
-                g.setColour (over);
-                g.setFont (ui::font (ui::Role::Mono, 9.0f, true));
-                g.drawText (text, sw, juce::Justification::centred);
-            }
-            if (! set)   // follows another colour: a slash through it
-            {
-                g.setColour (over);
-                g.drawLine ((float) sw.getX(), (float) sw.getBottom(), (float) sw.getRight(), (float) sw.getY(), 1.0f);
+                const bool dark = ui::contrastRatio (juce::Colours::black, ground) >= ui::contrastRatio (juce::Colours::white, ground);
+                g.setColour (hollow ? t.text : dark ? juce::Colours::black : juce::Colours::white);
+                g.setFont (ui::font (ui::Role::Ui, 13.0f));
+                g.drawText (text, sw, juce::Justification::centred, false);
             }
             g.setColour (t.text);
             g.drawRect (sw, hot ? 2 : 1);
@@ -544,7 +590,7 @@ namespace
         {
             g.setColour (ui::theme().text);
             g.drawRect (b, hot ? 2 : 1);
-            g.setFont (ui::font (ui::Role::Mono, 12.0f));
+            g.setFont (ui::font (ui::Role::Mono, 13.0f));
             g.drawText (label, b, juce::Justification::centred);
         }
 
@@ -653,7 +699,8 @@ namespace
         explicit DisplayTab (GridTheoryEditor& e) : editor (e)
         {
             for (juce::Component* r : { (juce::Component*) &auditionRow, (juce::Component*) &pageRow,
-                                        (juce::Component*) &actRow, (juce::Component*) &linesRow, (juce::Component*) &gapsRow,
+                                        (juce::Component*) &actRow, (juce::Component*) &clickRow, (juce::Component*) &explainRow,
+                                        (juce::Component*) &linesRow, (juce::Component*) &gapsRow,
                                         (juce::Component*) &scaleRow, (juce::Component*) &themeRow, (juce::Component*) &paletteRow })
                 addAndMakeVisible (r);
             paletteRow.onChanged = [this] { refresh(); };
@@ -685,6 +732,8 @@ namespace
             auditionRow.onClick = [this] { editor.toggleAudition(); refresh(); };
             pageRow    .onClick = [this] { editor.toggleBlockPageFollow(); refresh(); };
             actRow     .onClick = [this] { editor.toggleFollowActiveAct(); refresh(); };
+            clickRow   .onClick = [this] { ui::setClickSelects (! ui::clickSelects()); refresh(); };
+            explainRow .onClick = [this] { ui::setExplainNotes (! ui::explainNotes()); refresh(); };
             linesRow   .onClick = [this]
             {
                 ui::setStepLines (ui::stepLines() % 4 + 1);   // off, 2, 3, 4
@@ -715,23 +764,29 @@ namespace
         {
             auto r = getLocalBounds().reduced (12);
             r.removeFromTop (8);
-            // Six rows + the palette: rows tighten so all of it fits the
+            // Nine rows + the palette: rows tighten so all of it fits the
             // smallest window.
-            const int rowH = juce::jlimit (22, 36, (r.getHeight() - PaletteRow::kHeight - 7 * 4) / 7);
+            const int space = r.getHeight() - PaletteRow::kHeight;
+            const int gap   = space < 9 * 26 ? 1 : 4;
+            const int rowH  = juce::jlimit (18, 36, space / 9 - gap);
             auditionRow.setBounds (r.removeFromTop (rowH));
-            r.removeFromTop (4);
+            r.removeFromTop (gap);
             pageRow    .setBounds (r.removeFromTop (rowH));
-            r.removeFromTop (4);
+            r.removeFromTop (gap);
             actRow     .setBounds (r.removeFromTop (rowH));
-            r.removeFromTop (4);
+            r.removeFromTop (gap);
+            clickRow   .setBounds (r.removeFromTop (rowH));
+            r.removeFromTop (gap);
+            explainRow .setBounds (r.removeFromTop (rowH));
+            r.removeFromTop (gap);
             linesRow   .setBounds (r.removeFromTop (rowH));
-            r.removeFromTop (4);
+            r.removeFromTop (gap);
             gapsRow    .setBounds (r.removeFromTop (rowH));
-            r.removeFromTop (4);
+            r.removeFromTop (gap);
             scaleRow   .setBounds (r.removeFromTop (rowH));
-            r.removeFromTop (4);
+            r.removeFromTop (gap);
             themeRow   .setBounds (r.removeFromTop (rowH));
-            r.removeFromTop (4);
+            r.removeFromTop (gap);
             paletteRow .setBounds (r.removeFromTop (PaletteRow::kHeight));
         }
         void refresh()
@@ -739,6 +794,8 @@ namespace
             auditionRow.setValue (editor.isAuditionOn()              ? "On" : "Off");
             pageRow    .setValue (editor.isBlockPageFollowEnabled()  ? "On" : "Off");
             actRow     .setValue (editor.isFollowActiveActEnabled()  ? "On" : "Off");
+            clickRow   .setValue (ui::clickSelects() ? "Selects it" : "Removes it");
+            explainRow .setValue (ui::explainNotes() ? "On" : "Off");
             linesRow   .setValue (ui::stepLines() < 2 ? juce::String ("Off") : juce::String (ui::stepLines()) + " parts");
             gapsRow    .setValue (ui::showNoteGaps()                 ? "On" : "Off");
             scaleRow   .setValue (juce::String (juce::roundToInt (editor.getUiScale() * 100.0f)) + "%");
@@ -751,6 +808,8 @@ namespace
         ClickRow auditionRow { "Audition on click",          "On"  };
         ClickRow pageRow     { "Block page follows playhead","Off" };
         ClickRow actRow      { "Grid follows active Act",    "Off" };
+        ClickRow clickRow    { "Click on a note",            "Removes it" };
+        ClickRow explainRow  { "Explain a note when the mouse rests on it", "On" };
         ClickRow linesRow    { "Lines inside steps (note ends snap)", "Off" };
         ClickRow gapsRow     { "Mark the silence after short notes", "Off" };
         ClickRow scaleRow    { "UI scale (click to cycle)",  "100%" };
@@ -774,114 +833,86 @@ namespace
             for (auto* l : { &lpStatus, &linnStatus })
             {
                 addAndMakeVisible (l);
-                l->setFont (juce::FontOptions (13.0f));
+                l->setFont (ui::uiFont (14.0f));
                 l->setColour (juce::Label::textColourId, sectionLabel);
                 l->setJustificationType (juce::Justification::centredLeft);
-                l->setMinimumHorizontalScale (0.7f);
+                l->setMinimumHorizontalScale (1.0f);
             }
 
             help.setMultiLine (true);
             help.setReadOnly (true);
             help.setCaretVisible (false);
             help.setScrollbarsShown (true);
-            help.setFont (juce::FontOptions (12.5f));
-            help.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xFF141414));
-            help.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xFF2A2A2A));
-            help.setColour (juce::TextEditor::textColourId, juce::Colour (0xFFB8B8B8));
+            help.setFont (ui::uiFont (14.0f));
+            help.setColour (juce::TextEditor::backgroundColourId, ui::theme().inset);
+            help.setColour (juce::TextEditor::outlineColourId, ui::theme().dividerSoft);
+            help.setColour (juce::TextEditor::textColourId, ui::theme().text);
             help.setText (
-                "LAUNCHPAD (Pro MK3, X, Mini MK3, Pro 2015, MK2, S, Mini, original)\n"
-                "STEP: 8 steps x 8 rows of the current Act. Tap = add (pad\n"
-                "velocity), tap a note = remove, hold a note + tap further\n"
-                "right on its row = length. Arrows page / scroll; Shift +\n"
-                "arrows jump an octave or to the first / last page.\n"
-                "KEYS: play the Act's scale (rows a fourth apart, root lit;\n"
-                "chord-track tones glow green). REC records it, Arp mode\n"
-                "arpeggiates it. Drum Acts get a 4x4 pad block.\n"
-                "ACTS: top 2 rows pick Acts (hold one + tap another = copy),\n"
-                "next 2 rows Blocks, then Mono/Poly/Drum/Arp, lengths\n"
-                "8/16/32/64, and SEQ / SONG.\n"
-                "\n"
-                "COLOURS: \"Match theme\" lights the pads like the grid:\n"
-                "Stage = white notes, a green playhead, the current Act in\n"
-                "red (Classic always uses the mode colours). Polymeter\n"
-                "lanes show their own playhead and go dark past their end;\n"
-                "muted steps dim; notes with a condition or under 100%\n"
-                "chance breathe; the step-record cursor and the Inspector's\n"
-                "note light up too.\n"
-                "\n"
-                "Right column, top to bottom: REC, UNDO (Shift: redo),\n"
-                "CLEAR (hold + pad: clear step; Shift: clear Act),\n"
-                "DUPLICATE (Shift: halve), LENGTH (hold + pad), FOLLOW,\n"
-                "FILL (hold), MUTE.\n"
-                "Top row on X / Mini MK3 / MK2 / S / Mini / original: the\n"
-                "4 arrows, then ACTS, STEP, KEYS, Shift (X: Session, Note,\n"
-                "Custom, Capture MIDI; MK2 / S: session, user 1, user 2,\n"
-                "mixer).\n"
-                "Pro MK3: Shift, Left/Right (top), Up/Down (left column),\n"
-                "Session = ACTS, Note = KEYS, Sequencer = STEP, Clear,\n"
-                "Duplicate, Fixed Length = LENGTH, Record and Record Arm =\n"
-                "REC, Mute; the Track Select row picks Acts A-H (Shift: I-P).\n"
-                "Pro 2015: arrows on top, Session = ACTS, Note = KEYS,\n"
-                "Device = STEP; Shift, Undo, Delete = CLEAR, Duplicate,\n"
-                "Record and Record Arm = REC, Mute.\n"
-                "Mini MK3, MK2, S, Mini and the original have no velocity\n"
-                "(nor do the on-screen pads): their notes go in at the\n"
-                "entry velocity. Hold Shift in STEP or KEYS and the pads\n"
-                "show 8 levels as a staircase; tap a column to pick one\n"
-                "(16 32 48 64 80 100 112 127), or set it here. NOTE > VEL\n"
-                "edits notes afterwards. S / Mini / original show red,\n"
-                "amber and green only.\n"
-                "X and Mini MK3 scroll the view's name (and the Act letter)\n"
-                "across the pads when it changes; any press stops it. They\n"
-                "also take the brightness set here while Grid Theory has\n"
-                "them, and get their own setting back when it lets go.\n"
-                "\n"
-                "Grid Theory drives the Launchpad's MIDI port directly. If\n"
-                "your DAW also listens to that port, stop it doing so (in\n"
-                "Logic: Settings > MIDI > Inputs) or pad presses reach the\n"
-                "track as notes too. The dashed box on the grid shows what\n"
-                "the pads are showing.\n"
-                "\n"
-                "LINNSTRUMENT\n"
-                "Scale lights: play it into Grid Theory as usual; its note\n"
-                "lights show the current Act's scale with the root (or the\n"
-                "chord track's chord, while playing) as the accent. This\n"
-                "replaces the LinnStrument's current note-lights setting.\n"
-                "\n"
-                "Grid surface: Grid Theory puts it in User Firmware Mode and\n"
-                "it becomes a 16 x 8 step grid (a 200 uses its left 16\n"
-                "columns, and all 25 in KEYS). Untick its port in your DAW\n"
-                "(Logic: Settings > MIDI > Inputs) or the grid presses reach\n"
-                "the track as notes. Turning this off, closing the plugin or\n"
-                "holding OS Update in Global Settings gives the LinnStrument\n"
-                "back.\n"
-                "STEP: one bar of 16ths x 8 scale rows (Drum: 8 lanes). Press\n"
-                "= add a note at the strike velocity, press a note = remove,\n"
-                "press and SLIDE right = draw its length.\n"
-                "NOTE: the steps as faders (rows 1-7 = 7 levels); the top row\n"
-                "picks VEL GATE CHANCE NUDGE RATCHET COND SLIDE MUTE. Hold a\n"
-                "column + press another = ramp.\n"
-                "KEYS: chromatic, rows a fourth apart, scale tones blue, the\n"
-                "root green, chord-track tones yellow. REC records it, Arp\n"
-                "arpeggiates it. Drum: one lane per row.\n"
-                "Left switches, bottom to top: Global Settings (unchanged),\n"
-                "Split = REC, Switch 2 = UNDO (hold + cell = redo), Switch 1\n"
-                "= CLEAR (hold + cell), Octave/Transpose = NAV (hold: top\n"
-                "row pages + FOLLOW, rows below scroll up an octave / a row,\n"
-                "centre recentres, then down a row / an octave, bottom row\n"
-                "sets the Act length), Volume = MENU (tap: stays open, hold:\n"
-                "only while held), Preset = KEYS, Per-Split Settings =\n"
-                "STEP / NOTE.\n"
-                "MENU, top row down: Acts A-P (hold one + press another =\n"
-                "copy); Blocks; Mono Poly Drum Arp | 8 16 32 64 | step rates;\n"
-                "undo redo | dup halve | SEQ SONG FILL MUTE | clear Act |\n"
-                "START beat bass chords melody; GEN dice next thin/oct-\n"
-                "thicken/oct+ mutate humanize rotate | chord follow off /\n"
-                "transpose / snap, chord track, octave -/+; NOTE parameters |\n"
-                "chord assist on, voicing, inversion; key C-B, scale -/+;\n"
-                "STEP NOTE KEYS | FOLLOW.\n"
-                "Size: firmware 2.3.4 does not report it, so set it here;\n"
-                "newer firmware that answers the model query wins.");
+                "LAUNCHPAD (Pro MK3, X, Mini MK3, Pro 2015, MK2, S, Mini, original)\n\n"
+                "STEP: 8 steps x 8 rows of the current Act. Tap = add (pad velocity), tap a note = "
+                "remove, hold a note + tap further right on its row = length. Arrows page / scroll; "
+                "Shift + arrows jump an octave or to the first / last page.\n\n"
+                "KEYS: play the Act's scale (rows a fourth apart, root lit; chord-track tones glow "
+                "green). REC records it, Arp mode arpeggiates it. Drum Acts get a 4x4 pad block.\n\n"
+                "ACTS: top 2 rows pick Acts (hold one + tap another = copy), next 2 rows Blocks, then"
+                " Mono/Poly/Drum/Arp, lengths 8/16/32/64, and SEQ / SONG.\n\n"
+                "COLOURS: \"Match theme\" lights the pads like the grid: Stage = white notes, a green"
+                " playhead, the current Act in red (Classic always uses the mode colours). Polymeter "
+                "lanes show their own playhead and go dark past their end; muted steps dim; notes "
+                "with a condition or under 100% chance breathe; the step-record cursor and the "
+                "Inspector's note light up too.\n\n"
+                "Right column, top to bottom: REC, UNDO (Shift: redo), CLEAR (hold + pad: clear step;"
+                " Shift: clear Act), DUPLICATE (Shift: halve), LENGTH (hold + pad), FOLLOW, FILL "
+                "(hold), MUTE.\n\n"
+                "Top row on X / Mini MK3 / MK2 / S / Mini / original: the 4 arrows, then ACTS, STEP, "
+                "KEYS, Shift (X: Session, Note, Custom, Capture MIDI; MK2 / S: session, user 1, user "
+                "2, mixer).\n\n"
+                "Pro MK3: Shift, Left/Right (top), Up/Down (left column), Session = ACTS, Note = "
+                "KEYS, Sequencer = STEP, Clear, Duplicate, Fixed Length = LENGTH, Record and Record "
+                "Arm = REC, Mute; the Track Select row picks Acts A-H (Shift: I-P).\n\n"
+                "Pro 2015: arrows on top, Session = ACTS, Note = KEYS, Device = STEP; Shift, Undo, "
+                "Delete = CLEAR, Duplicate, Record and Record Arm = REC, Mute.\n\n"
+                "Mini MK3, MK2, S, Mini and the original have no velocity (nor do the on-screen "
+                "pads): their notes go in at the entry velocity. Hold Shift in STEP or KEYS and the "
+                "pads show 8 levels as a staircase; tap a column to pick one (16 32 48 64 80 100 112 "
+                "127), or set it here. NOTE > VEL edits notes afterwards. S / Mini / original show "
+                "red, amber and green only.\n\n"
+                "X and Mini MK3 scroll the view's name (and the Act letter) across the pads when it "
+                "changes; any press stops it. They also take the brightness set here while Grid "
+                "Theory has them, and get their own setting back when it lets go.\n\n"
+                "Grid Theory drives the Launchpad's MIDI port directly. If your DAW also listens to "
+                "that port, stop it doing so (in Logic: Settings > MIDI > Inputs) or pad presses "
+                "reach the track as notes too. The dashed box on the grid shows what the pads are "
+                "showing.\n\n"
+                "LINNSTRUMENT\n\n"
+                "Scale lights: play it into Grid Theory as usual; its note lights show the current "
+                "Act's scale with the root (or the chord track's chord, while playing) as the accent."
+                " This replaces the LinnStrument's current note-lights setting.\n\n"
+                "Grid surface: Grid Theory puts it in User Firmware Mode and it becomes a 16 x 8 step"
+                " grid (a 200 uses its left 16 columns, and all 25 in KEYS). Untick its port in your "
+                "DAW (Logic: Settings > MIDI > Inputs) or the grid presses reach the track as notes. "
+                "Turning this off, closing the plugin or holding OS Update in Global Settings gives "
+                "the LinnStrument back.\n\n"
+                "STEP: one bar of 16ths x 8 scale rows (Drum: 8 lanes). Press = add a note at the "
+                "strike velocity, press a note = remove, press and SLIDE right = draw its length.\n\n"
+                "NOTE: the steps as faders (rows 1-7 = 7 levels); the top row picks VEL GATE CHANCE "
+                "NUDGE RATCHET COND SLIDE MUTE. Hold a column + press another = ramp.\n\n"
+                "KEYS: chromatic, rows a fourth apart, scale tones blue, the root green, chord-track "
+                "tones yellow. REC records it, Arp arpeggiates it. Drum: one lane per row.\n\n"
+                "Left switches, bottom to top: Global Settings (unchanged), Split = REC, Switch 2 = "
+                "UNDO (hold + cell = redo), Switch 1 = CLEAR (hold + cell), Octave/Transpose = NAV "
+                "(hold: top row pages + FOLLOW, rows below scroll up an octave / a row, centre "
+                "recentres, then down a row / an octave, bottom row sets the Act length), Volume = "
+                "MENU (tap: stays open, hold: only while held), Preset = KEYS, Per-Split Settings = "
+                "STEP / NOTE.\n\n"
+                "MENU, top row down: Acts A-P (hold one + press another = copy); Blocks; Mono Poly "
+                "Drum Arp | 8 16 32 64 | step rates; undo redo | dup halve | SEQ SONG FILL MUTE | "
+                "clear Act | START beat bass chords melody; GEN dice next thin/oct-thicken/oct+ "
+                "mutate humanize rotate | chord follow off / transpose / snap, chord track, octave "
+                "-/+; NOTE parameters | chord assist on, voicing, inversion; key C-B, scale -/+; STEP"
+                " NOTE KEYS | FOLLOW.\n\n"
+                "Size: firmware 2.3.4 does not report it, so set it here; newer firmware that answers"
+                " the model query wins.");
             addAndMakeVisible (help);
 
             lpRow.onClick = [this]
@@ -964,24 +995,26 @@ namespace
         {
             auto r = getLocalBounds().reduced (12);
             r.removeFromTop (6);
-            auto left = r.removeFromLeft (juce::jmax (300, r.getWidth() / 2));
+            auto left = r.removeFromLeft (juce::jmax (330, r.getWidth() / 2));
             r.removeFromLeft (12);
             help.setBounds (r);
 
             auto row = [&left] (juce::Component& c, int h) { c.setBounds (left.removeFromTop (h)); left.removeFromTop (3); };
-            row (lpRow, 28);
-            row (lpDeviceRow, 28);
-            row (ownerRow, 28);
-            row (velRow, 28);
-            row (scrollRow, 28);
-            row (brightRow, 28);
-            row (padColRow, 28);
-            row (lpStatus, 32);
+            // Ten rows + two status notes: rows tighten in the smallest window.
+            const int h = juce::jlimit (20, 28, (left.getHeight() - 2 * 45 - 10) / 10 - 3);
+            row (lpRow, h);
+            row (lpDeviceRow, h);
+            row (ownerRow, h);
+            row (velRow, h);
+            row (scrollRow, h);
+            row (brightRow, h);
+            row (padColRow, h);
+            row (lpStatus, 42);
             left.removeFromTop (10);
-            row (linnRow, 28);
-            row (linnSizeRow, 28);
-            row (linnChordRow, 28);
-            row (linnStatus, 32);
+            row (linnRow, h);
+            row (linnSizeRow, h);
+            row (linnChordRow, h);
+            row (linnStatus, 42);
         }
 
     private:

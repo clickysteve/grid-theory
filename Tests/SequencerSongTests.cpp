@@ -11,6 +11,8 @@
 #include "ChordTrack.h"
 #include "ActVoices.h"
 #include "MidiExport.h"
+#include "MidiImport.h"
+#include "AsHeard.h"
 #include "Generators.h"
 #include "GridSplit.h"
 #include <iostream>
@@ -30,12 +32,26 @@ namespace
     {
         double ppq = 0.0, bpm = 120.0;
         bool   playing = true;
+        int    num = 0, den = 4;           // 0 = the host reports no time signature
+        double barStart = -1.0;            // < 0 = worked out from ppq
+        double loopStart = 0.0, loopEnd = 0.0;
         juce::Optional<PositionInfo> getPosition() const override
         {
             PositionInfo p;
             p.setIsPlaying (playing);
             p.setPpqPosition (ppq);
             p.setBpm (bpm);
+            if (num > 0)
+            {
+                p.setTimeSignature (juce::AudioPlayHead::TimeSignature { num, den });
+                const double bar = 4.0 * num / den;
+                p.setPpqPositionOfLastBarStart (barStart >= 0.0 ? barStart : std::floor (ppq / bar) * bar);
+            }
+            if (loopEnd > loopStart)
+            {
+                p.setIsLooping (true);
+                p.setLoopPoints (juce::AudioPlayHead::LoopPoints { loopStart, loopEnd });
+            }
             return p;
         }
     };
@@ -240,8 +256,17 @@ namespace
 
     void sortNotes (std::vector<PlayedNote>& v)
     {
-        std::sort (v.begin(), v.end(), [] (const PlayedNote& a, const PlayedNote& b)
-                   { return std::abs (a.on - b.on) > 0.002 ? a.on < b.on : a.ch != b.ch ? a.ch < b.ch : a.pitch < b.pitch; });
+        // Times that differ by a sample or two are the same time: group them
+        // first, so the comparison is a proper order.
+        std::sort (v.begin(), v.end(), [] (const PlayedNote& a, const PlayedNote& b) { return a.on < b.on; });
+        for (size_t from = 0; from < v.size();)
+        {
+            size_t to = from + 1;
+            while (to < v.size() && v[to].on - v[to - 1].on < 0.001) ++to;
+            std::sort (v.begin() + (long) from, v.begin() + (long) to, [] (const PlayedNote& a, const PlayedNote& b)
+                       { return a.ch != b.ch ? a.ch < b.ch : a.pitch != b.pitch ? a.pitch < b.pitch : a.on < b.on; });
+            from = to;
+        }
     }
 
     // What you hear is what you drag out: compares live playback with the
@@ -263,25 +288,88 @@ namespace
         for (int bs : { 128, 1024 })
         {
             auto live = playLive (project, quarters + 1.0, bs);
-            auto cut = [quarters] (std::vector<PlayedNote> v)
+            // Two notes on one key at the same moment: the first is cut to
+            // nothing, and which one that is hangs on a rounded sample. Leave
+            // both out.
+            std::vector<PlayedNote> contested;
+            for (const auto* v : { &live, &file })
+                for (const auto& n : *v) if (n.off >= 0 && n.off - n.on < 0.0005) contested.push_back (n);
+            auto cut = [&] (std::vector<PlayedNote> v)
             {
-                v.erase (std::remove_if (v.begin(), v.end(), [quarters] (const PlayedNote& n) { return n.on > quarters - 0.05; }), v.end());
+                v.erase (std::remove_if (v.begin(), v.end(), [&] (const PlayedNote& n)
+                {
+                    for (const auto& c : contested)
+                        if (c.pitch == n.pitch && c.ch == n.ch && std::abs (c.on - n.on) < 0.001) return true;
+                    return n.on > quarters - 0.05;
+                }), v.end());
                 sortNotes (v);
                 return v;
             };
             const auto a = cut (live), b = cut (file);
             std::string why;
-            if (a.size() != b.size() || a.empty()) why = std::to_string (a.size()) + " live vs " + std::to_string (b.size()) + " exported";
-            for (size_t i = 0; why.empty() && i < a.size(); ++i)
+            if (a.size() != b.size() || a.empty()) why = std::to_string (a.size()) + " live vs " + std::to_string (b.size()) + " exported; ";
+            const bool counts = why.empty();
+            for (size_t i = 0; (counts ? why.empty() : why.size() < 40) && i < std::min (a.size(), b.size()); ++i)
                 if (std::abs (a[i].on - b[i].on) > 0.003 || a[i].pitch != b[i].pitch || a[i].ch != b[i].ch
                     || std::abs (a[i].vel - b[i].vel) > 1
                     || (a[i].off < quarters && b[i].off < quarters && std::abs (a[i].off - b[i].off) > 0.004))
-                    why = "note " + std::to_string (i) + ": live " + std::to_string (a[i].on) + "-" + std::to_string (a[i].off)
+                    why += "note " + std::to_string (i) + ": live " + std::to_string (a[i].on) + "-" + std::to_string (a[i].off)
                         + " p" + std::to_string (a[i].pitch) + " v" + std::to_string (a[i].vel)
                         + ", file " + std::to_string (b[i].on) + "-" + std::to_string (b[i].off)
                         + " p" + std::to_string (b[i].pitch) + " v" + std::to_string (b[i].vel);
             CHECK (why.empty(), std::string (what) + " (buffer " + std::to_string (bs) + "): export matches playback: " + why);
         }
+    }
+
+    std::vector<PlayedNote> played (const Take& t)
+    {
+        std::vector<PlayedNote> v;
+        for (const auto& n : notesOf (t)) v.push_back ({ n.on, n.off, n.pitch, juce::roundToInt (n.velocity * 127.0f), n.channel });
+        sortNotes (v);
+        return v;
+    }
+
+    std::string noteDifference (const std::vector<PlayedNote>& a, const std::vector<PlayedNote>& b, double tol, double offTol)
+    {
+        if (a.size() != b.size()) return std::to_string (a.size()) + " vs " + std::to_string (b.size()) + " notes";
+        for (size_t i = 0; i < a.size(); ++i)
+            if (std::abs (a[i].on - b[i].on) > tol || a[i].pitch != b[i].pitch || std::abs (a[i].vel - b[i].vel) > 1
+                || std::abs (a[i].off - b[i].off) > offTol)
+                return "note " + std::to_string (i) + ": " + std::to_string (a[i].on) + "-" + std::to_string (a[i].off) + " p" + std::to_string (a[i].pitch)
+                     + " v" + std::to_string (a[i].vel) + " vs " + std::to_string (b[i].on) + "-" + std::to_string (b[i].off) + " p" + std::to_string (b[i].pitch)
+                     + " v" + std::to_string (b[i].vel);
+        return {};
+    }
+
+    Take throughFile (const Take& t)
+    {
+        juce::TemporaryFile tmp (".mid");
+        Take back;
+        const bool ok = midiexport::writeMidiFile (takeToMidiFile (t, "test"), tmp.getFile()) && takeFromMidiFile (tmp.getFile(), {}, back);
+        CHECK (ok, "a file written can be read");
+        return back;
+    }
+
+    // Host playback as the plugin sees it, optionally cycling.
+    void playThrough (Sequencer& seq, FakePlayHead& ph, double quarters, int bs, double loopEnd = 0.0)
+    {
+        juce::MidiBuffer out, in;
+        for (double done = 0.0; done < quarters - 1.0e-9; done += bs / 22050.0)
+        {
+            out.clear();
+            seq.setCurrentBlockIndex (0);
+            seq.processBlock (out, bs, &ph, 0.0, false, in, nullptr);
+            ph.ppq += bs / 22050.0;
+            if (loopEnd > 0.0 && ph.ppq >= loopEnd) ph.ppq -= loopEnd;
+        }
+    }
+
+    Take lastBars (const Sequencer& seq, int bars)
+    {
+        PlayedLog::Raw raw;
+        raw.take.events.reserve (PlayedLog::kSize);
+        if (! seq.getPlayedLog().copyLast (bars, raw)) return {};
+        return PlayedLog::finish (std::move (raw));
     }
 
     // Plays Act 0, splits its steps, plays it again: the same notes at the
@@ -293,7 +381,7 @@ namespace
         auto b = playLive (project, quarters, bs);
         sortNotes (a); sortNotes (b);
         const bool drum = project.acts[0].mode == Mode::Drum;
-        if (a.empty() || a.size() != b.size()) return std::to_string (a.size()) + " notes before, " + std::to_string (b.size()) + " after";
+        if (a.size() != b.size()) return std::to_string (a.size()) + " notes before, " + std::to_string (b.size()) + " after";
         for (size_t i = 0; i < a.size(); ++i)
             if (std::abs (a[i].on - b[i].on) > 0.0005 || a[i].pitch != b[i].pitch || a[i].ch != b[i].ch || a[i].vel != b[i].vel
                 || (! drum && a[i].off > 0 && b[i].off > 0 && std::abs (a[i].off - b[i].off) > 0.0005))
@@ -302,6 +390,60 @@ namespace
                      + ", after " + std::to_string (b[i].on) + "-" + std::to_string (b[i].off)
                      + " p" + std::to_string (b[i].pitch) + " v" + std::to_string (b[i].vel);
         return {};
+    }
+
+    // Plays with notes and controllers arriving from the host. Times are in
+    // quarters at 120 BPM.
+    struct InputNote { double on, off; int pitch; float vel = 100.0f / 127.0f; };
+    struct Played { double at; juce::MidiMessage m; };
+    std::vector<Played> playWithInput (Project& project, const std::vector<InputNote>& keys, double quarters,
+                                       int bs, const LiveMods& mods = {}, FakePlayHead* head = nullptr,
+                                       const std::vector<Played>& other = {})
+    {
+        auto seqStore = std::make_unique<Sequencer> (project);
+        auto& seq = *seqStore;
+        FakePlayHead own;
+        auto& ph = head != nullptr ? *head : own;
+        seq.prepareToPlay (44100.0);
+        const double spq = 22050.0, start = ph.ppq;
+        std::vector<Played> played;
+        juce::MidiBuffer out, in;
+        for (juce::int64 t = 0; (double) t / spq < quarters; t += bs)
+        {
+            ph.ppq = start + (double) t / spq;
+            if (ph.loopEnd > ph.loopStart)
+                while (ph.ppq >= ph.loopEnd) ph.ppq -= ph.loopEnd - ph.loopStart;
+            in.clear();
+            auto add = [&] (double at, const juce::MidiMessage& m)
+            {
+                const auto s = (juce::int64) std::llround (at * spq) - t;
+                if (s >= 0 && s < bs) in.addEvent (m, (int) s);
+            };
+            for (const auto& k : keys)
+            {
+                add (k.off, juce::MidiMessage::noteOff (1, k.pitch));
+                add (k.on,  juce::MidiMessage::noteOn (1, k.pitch, k.vel));
+            }
+            for (const auto& o : other) add (o.at, o.m);
+            out.clear();
+            seq.setSongModeEnabled (project.songModeEnabled);
+            seq.setLiveMods (mods);
+            seq.setCurrentBlockIndex (0);
+            seq.processBlock (out, bs, &ph, 0.0, false, in, nullptr);
+            for (const auto meta : out)
+                if ((double) (t + meta.samplePosition) / spq < quarters)   // the last buffer runs over
+                    played.push_back ({ (double) (t + meta.samplePosition) / spq, meta.getMessage() });
+        }
+        return played;
+    }
+
+    std::string onsText (const std::vector<Played>& v)       // "time:pitch ..." of the note-ons
+    {
+        std::string s;
+        for (const auto& p : v)
+            if (p.m.isNoteOn())
+                s += juce::String (p.at, 2).toStdString() + ":" + std::to_string (p.m.getNoteNumber()) + " ";
+        return s;
     }
 
     Act& soloAct (Project& p, Mode mode, int length)
@@ -317,6 +459,30 @@ namespace
         Note n; n.pitch = pitch; n.velocity = vel;
         a.steps[(size_t) step].notes.push_back (n);
         return a.steps[(size_t) step].notes.back();
+    }
+
+    void lock (Act& a, int step, const char* id, float v) { a.steps[(size_t) step].pLocks.push_back ({ id, v }); }
+
+    // The step extras (StepFx.h, StepTimes), a random few of them.
+    void randomStepFx (Act& a, juce::Random& r, bool timing)
+    {
+        for (int s = 0; s < a.length; ++s)
+        {
+            auto f = [&] (float lo, float hi) { return lo + (hi - lo) * r.nextFloat(); };
+            if (timing && r.nextInt (6) == 0) lock (a, s, plock_id::ticks, (float) (2 + r.nextInt (3)));
+            if (timing && r.nextInt (7) == 0) { const int n[] { 1, 2, 3, 4, 8 }; lock (a, s, plock_id::skip, (float) n[r.nextInt (5)]); }
+            if (r.nextInt (5) == 0) { lock (a, s, plock_id::orn, (float) (1 + r.nextInt (6))); lock (a, s, plock_id::ornSize, r.nextFloat()); }
+            if (r.nextInt (5) == 0)
+            {
+                lock (a, s, plock_id::accDeg, (float) (r.nextInt (7) - 3)); lock (a, s, plock_id::accVel, f (-0.1f, 0.1f));
+                lock (a, s, plock_id::accLimit, (float) (1 + r.nextInt (4))); lock (a, s, plock_id::accMode, (float) r.nextInt (3));
+            }
+            if (r.nextInt (5) == 0) lock (a, s, plock_id::strum, f (-1.0f, 1.0f));
+            if (r.nextInt (8) == 0) lock (a, s, plock_id::channel, (float) (1 + r.nextInt (3)));
+            if (r.nextInt (6) == 0) lock (a, s, plock_id::move, (float) r.nextInt (5));
+            if (r.nextInt (8) == 0) { lock (a, s, plock_id::velocity, f (0.3f, 0.9f)); lock (a, s, plock_id::glide, 1.0f); }
+            if (r.nextInt (8) == 0) { lock (a, s, plock_id::elseVel, 0.5f); lock (a, s, plock_id::elseDeg, 2.0f); }
+        }
     }
 
     // A block whose cells advance once per quarter note, N cells long.
@@ -1503,6 +1669,7 @@ int main()
             a.lfos[0].depth = 0.4f;
             a.lfos[0].internalTargetParamID = seed % 2 ? lfo_target::gate : lfo_target::velocity;
         }
+        if (seed % 3 == 0) randomStepFx (a, r, true);
         const int bs = seed % 2 ? 512 : 96;
         auto why = splitDifference (*p, 11.0, bs);
         if (why.empty() && splitBlocker (a) == nullptr) { ++splitCount; why = splitDifference (*p, 11.0, bs); if (! why.empty()) why = "second split: " + why; }
@@ -1541,6 +1708,894 @@ int main()
         CHECK (! splitSteps (a), "1/32 does not split");
         a.seqRateDivision = 16; a.mode = Mode::Arp;
         CHECK (! splitSteps (a), "Arp does not split");
+    }
+
+    // --- 42. Controllers pass through, notes only when asked ---------------
+    {
+        auto p = std::make_unique<Project>();
+        soloAct (*p, Mode::Mono, 16);
+        p->ccForActSelect = 20;
+        const std::vector<Played> other {
+            { 0.1, juce::MidiMessage::controllerEvent (1, 64, 127) }, { 0.2, juce::MidiMessage::pitchWheel (3, 9000) },
+            { 0.3, juce::MidiMessage::programChange (1, 7) },         { 0.4, juce::MidiMessage::channelPressureChange (1, 50) },
+            { 0.5, juce::MidiMessage::controllerEvent (1, 20, 0) },   { 0.6, juce::MidiMessage::allNotesOff (1) },
+            { 0.7, juce::MidiMessage::midiClock() } };
+        const std::vector<InputNote> keys { { 0.25, 0.5, 61 } };
+        auto count = [&] { int notes = 0, rest = 0;
+            for (const auto& e : playWithInput (*p, keys, 1.0, 256, {}, nullptr, other))
+            { if (e.at < 0.05) continue; if (e.m.isNoteOnOrOff()) ++notes; else ++rest; }
+            return std::pair<int, int> { notes, rest }; };
+        CHECK ((count() == std::pair<int, int> { 0, 4 }), "through: pedal, bend, program and pressure pass; notes, the Act CC, all-notes-off and clock do not");
+        p->noteInput = Project::NoteInput::PlayThrough;
+        CHECK ((count() == std::pair<int, int> { 2, 4 }), "through: the note and its end pass when asked");
+        p->acts[0].mode = Mode::Arp;
+        CHECK (count().first != 1, "through: Arp keeps its keys");
+    }
+
+    // --- 43. Transpose from keys, at any buffer size ------------------------
+    for (int bs : { 64, 512, 4096 })
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 4);
+        a.seqRateDivision = 4;
+        for (int s = 0; s < 4; ++s) put (a, s, 60);
+        const std::string b = " at buffer " + std::to_string (bs);
+        // Keys on beats 2 and 3 (the chord's lowest note counts), let go early.
+        const std::vector<InputNote> keys { { 1.0, 1.2, 65 }, { 2.0, 2.2, 69 }, { 2.0, 2.2, 57 } };
+        p->noteInput = Project::NoteInput::Transpose;
+        auto got = onsText (playWithInput (*p, keys, 3.9, bs));
+        CHECK (got == "0.00:60 1.00:65 2.00:57 3.00:57 ", "transpose" + b + ": " + got);
+        p->noteInput = Project::NoteInput::TransposeInKey;
+        put (a, 1, 64); put (a, 3, 64);
+        a.mode = Mode::Poly;
+        got = onsText (playWithInput (*p, { { 0.0, 0.2, 62 } }, 1.9, bs));
+        CHECK (got == "0.00:62 1.00:62 1.00:65 ", "transpose in key: C+E up a step is D+F" + b + ": " + got);
+        a.key = 9;     // A major: A is home
+        got = onsText (playWithInput (*p, { { 0.0, 0.2, 57 } }, 0.9, bs));
+        CHECK (got == "0.00:60 ", "transpose in key: the key note changes nothing" + b + ": " + got);
+        a.key = 0; a.mode = Mode::Drum;
+        p->noteInput = Project::NoteInput::Transpose;
+        got = onsText (playWithInput (*p, { { 0.0, 0.2, 65 } }, 0.9, bs));
+        CHECK (got == "0.00:60 ", "transpose leaves drums alone" + b + ": " + got);
+    }
+
+    // --- 51. Keys a hair late, on either side of a buffer edge --------------
+    // Logic reports its position up to two samples ahead of where it puts the
+    // region's own notes, so a step can end one buffer and its key open the next.
+    for (const double late : { 1.0 / 22050.0, 2.0 / 22050.0 })
+    {
+        int wrong = 0, moved = 0;
+        std::string first;
+        auto note = [&] (int bs, const std::string& got, const std::string& want)
+        { if (got != want && wrong++ == 0) first = " buffer " + std::to_string (bs) + ": " + got; };
+        for (int bs = 32; bs <= 300; ++bs)
+        {
+            auto p = std::make_unique<Project>();
+            auto& a = soloAct (*p, Mode::Mono, 4);
+            a.seqRateDivision = 4;
+            for (int s = 0; s < 4; ++s) put (a, s, 60);
+            p->noteInput = Project::NoteInput::Transpose;
+            const auto ev = playWithInput (*p, { { 1.0 + late, 1.9, 65 }, { 2.0 + late, 2.9, 67 }, { 3.0 + late, 3.9, 60 } }, 3.9, bs);
+            note (bs, onsText (ev), "0.00:60 1.00:65 2.00:67 3.00:60 ");
+            for (const auto& e : ev)      // never early, never more than 0.25 ms late
+                if (e.m.isNoteOn() && std::abs (e.at - std::round (e.at)) * 22050.0 > 12.0) ++moved;
+
+            p->noteInput = Project::NoteInput::Restart;
+            for (int s = 0; s < 4; ++s) a.steps[(size_t) s].notes[0].pitch = 60 + s;
+            note (bs, onsText (playWithInput (*p, { { 2.0 + late, 2.5, 40 } }, 3.9, bs)),
+                  "0.00:60 1.00:61 2.00:60 3.00:61 ");
+        }
+        CHECK (wrong == 0, "late keys govern their step at every buffer size: " + std::to_string (wrong) + " wrong," + first);
+        CHECK (moved == 0, "late keys: steps stay within 0.25 ms, " + std::to_string (moved) + " did not");
+    }
+
+    // The same with the cycle on: nothing lost or doubled at the wrap.
+    {
+        int wrong = 0; std::string first;
+        for (int bs = 32; bs <= 300; ++bs)
+        {
+            auto p = std::make_unique<Project>();
+            auto& a = soloAct (*p, Mode::Mono, 4);
+            a.seqRateDivision = 4;
+            for (int s = 0; s < 4; ++s) put (a, s, 60);
+            p->noteInput = Project::NoteInput::Transpose;
+            FakePlayHead head; head.loopStart = 0.0; head.loopEnd = 2.0;
+            const double late = 2.0 / 22050.0;
+            const auto got = onsText (playWithInput (*p, { { 1.0 + late, 1.9, 65 }, { 2.0 + late, 2.9, 67 }, { 3.0 + late, 3.9, 62 } }, 3.9, bs, {}, &head));
+            if (got != "0.00:60 1.00:65 2.00:67 3.00:62 " && wrong++ == 0) first = " buffer " + std::to_string (bs) + ": " + got;
+        }
+        CHECK (wrong == 0, "late keys across a cycle: " + std::to_string (wrong) + " wrong," + first);
+    }
+
+    // --- 44. Keys choose and start Acts -------------------------------------
+    for (int bs : { 64, 512, 4096 })
+    for (bool seqOn : { false, true })
+    {
+        auto p = std::make_unique<Project>();
+        p->blockSequencerEnabled = seqOn;
+        for (int i = 0; i < 3; ++i)
+        {
+            auto& a = p->acts[(size_t) i];
+            a.mode = Mode::Mono; a.length = 3; a.seqRateDivision = 4;
+            for (int s = 0; s < 3; ++s) put (a, s, 40 + 10 * i + s);
+        }
+        p->noteInput = Project::NoteInput::ChooseAct;
+        // B from the top, C on beat 5, C again on beat 6, a note out of range.
+        const auto ev = playWithInput (*p, { { 0.0, 0.5, 37 }, { 4.0, 4.5, 38 }, { 5.0, 5.5, 38 }, { 5.5, 5.6, 80 } }, 6.9, bs);
+        const auto got = onsText (ev);
+        CHECK (got == "0.00:50 1.00:51 2.00:52 3.00:50 4.00:60 5.00:60 6.00:61 ",
+               "choose Act at buffer " + std::to_string (bs) + (seqOn ? " (SEQ on)" : "") + ": " + got);
+        // The first note of the new Act must not be cut by the switch.
+        bool cut = false;
+        for (const auto& e : ev) if (e.m.isAllNotesOff() && e.at > 4.0001 && e.at < 5.0) cut = true;
+        CHECK (! cut, "choose Act: nothing silences the new Act's first note");
+    }
+
+    // --- 45. Restart, on time and a little late -----------------------------
+    for (int bs : { 64, 512, 4096 })
+        for (double late : { 0.0, 0.05, -0.05 })
+        {
+            auto p = std::make_unique<Project>();
+            auto& a = soloAct (*p, Mode::Mono, 8);
+            for (int s = 0; s < 8; ++s) put (a, s, 60 + s);
+            p->noteInput = Project::NoteInput::Restart;
+            const auto ev = playWithInput (*p, { { 0.75 + late, 1.5, 48 } }, 1.4, bs);
+            // Step 4 (the old third beat of the pattern) may have sounded
+            // already when the key is late; step 1 answers the key.
+            std::vector<double> firsts, seconds;
+            for (const auto& e : ev)
+                if (e.m.isNoteOn() && e.m.getNoteNumber() == 60) firsts.push_back (e.at);
+                else if (e.m.isNoteOn() && e.m.getNoteNumber() == 61) seconds.push_back (e.at);
+            CHECK (firsts.size() == 2 && std::abs (firsts[1] - (0.75 + juce::jmax (0.0, late))) < 0.005,
+                   "restart: step 1 at the key: " + onsText (ev));
+            CHECK (seconds.size() == 2 && std::abs (seconds[1] - 1.0) < 0.001, "restart: step 2 back on the grid: " + onsText (ev));
+        }
+
+    // --- 46. Keys step through the pattern ----------------------------------
+    for (int bs : { 64, 4096 })
+        for (Mode mode : { Mode::Mono, Mode::Drum })
+        {
+            auto p = std::make_unique<Project>();
+            auto& a = soloAct (*p, mode, 16);
+            put (a, 0, 60, 0.5f); put (a, 3, 62, 0.5f); put (a, 7, 64, 0.5f);
+            p->noteInput = Project::NoteInput::Step;
+            const auto ev = playWithInput (*p, { { 0.3, 0.4, 48 }, { 0.8, 0.9, 70, 1.0f }, { 1.1, 1.2, 48 }, { 2.0, 2.1, 48 } }, 3.0, bs);
+            const auto got = onsText (ev);
+            CHECK (got == "0.30:60 0.80:62 1.10:64 2.00:60 ", "step: keys play the next notes: " + got);
+            std::vector<int> vel;
+            for (const auto& e : ev) if (e.m.isNoteOn()) vel.push_back (e.m.getVelocity());
+            CHECK (vel.size() == 4 && vel[1] > vel[0] && vel[0] == vel[2], "step: a harder key plays louder");
+        }
+
+    // --- 47. Keys on the loop start belong to the new pass ------------------
+    for (int bs : { 500, 512 })
+    {
+        auto p = std::make_unique<Project>();
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& a = p->acts[(size_t) i];
+            a.mode = Mode::Mono; a.length = 4; a.seqRateDivision = 4;
+            for (int s = 0; s < 4; ++s) put (a, s, 50 + 10 * i);
+        }
+        p->noteInput = Project::NoteInput::ChooseAct;
+        FakePlayHead ph; ph.loopEnd = 4.0;
+        const auto got = onsText (playWithInput (*p, { { 0.0, 0.5, 37 }, { 2.0, 2.5, 36 }, { 4.0, 4.5, 37 }, { 6.0, 6.5, 36 } }, 7.5, bs, {}, &ph));
+        CHECK (got == "0.00:60 1.00:60 2.00:50 3.00:50 4.00:60 5.00:60 6.00:50 7.00:50 ", "keys across a cycle: " + got);
+    }
+
+    // --- 48. Time signature ---------------------------------------------------
+    for (auto sig : { std::pair<int, int> { 3, 4 }, { 7, 8 }, { 4, 4 }, { 5, 4 } })
+    {
+        const double bar = 4.0 * sig.first / sig.second;
+        auto p = std::make_unique<Project>();
+        p->blockSequencerEnabled = true;
+        for (int i = 0; i < 2; ++i) { auto& a = p->acts[(size_t) i]; a.mode = Mode::Mono; a.length = 64; put (a, 0, 60 + i); }
+        auto& blk = p->blocks[0];
+        blk.length = 2; blk.seqRateDivision = 1;
+        blk.cells[0].actIndex = 0; blk.cells[1].actIndex = 1;
+        FakePlayHead ph; ph.num = sig.first; ph.den = sig.second;
+        std::string want;
+        for (int k = 0; k < 4; ++k) want += juce::String (bar * k, 2).toStdString() + ":" + std::to_string (60 + k % 2) + " ";
+        const auto got = onsText (playWithInput (*p, {}, bar * 4.0 - 0.1, 512, {}, &ph));
+        CHECK (got == want, "one-bar cells in " + std::to_string (sig.first) + "/" + std::to_string (sig.second) + ": " + got);
+
+        // The file agrees, and says so.
+        const auto mf = midiexport::exportBlock (*p, 0, 120.0, sig.first, sig.second);
+        double second = -1.0; int n = 0, d = 0;
+        for (int t = 0; t < mf.getNumTracks(); ++t)
+            for (const auto* e : *mf.getTrack (t))
+            {
+                if (e->message.isNoteOn() && e->message.getNoteNumber() == 61) second = e->message.getTimeStamp() / midiexport::kTicksPerQuarter;
+                if (e->message.isTimeSignatureMetaEvent()) e->message.getTimeSignatureInfo (n, d);
+            }
+        CHECK (std::abs (second - bar) < 0.001 && n == sig.first && d == sig.second, "export in the same time signature");
+    }
+    {
+        // Eight bars of 4/4 and one of 2/4 have gone by: bar lines sit two
+        // beats off the 4/4 grid, and the cells go with them.
+        auto p = std::make_unique<Project>();
+        p->blockSequencerEnabled = true;
+        auto& a = p->acts[0]; a.mode = Mode::Mono; a.length = 64; put (a, 0, 60);
+        p->blocks[0].length = 1; p->blocks[0].cells[0].actIndex = 0;
+        FakePlayHead ph; ph.num = 4; ph.barStart = 34.0; ph.ppq = 34.0;
+        const auto got = onsText (playWithInput (*p, {}, 3.9, 512, {}, &ph));
+        CHECK (got == "0.00:60 ", "cells start on the host's bar line: " + got);
+        const auto g = barGridFor (4, 4, 100.0, 34.0);
+        CHECK (g.anchorPpq == 0.0, "a bar start that cannot be right is ignored");
+    }
+    {
+        // Explicit bars on a Song cell are the host's bars.
+        Harness h;
+        h.ph.num = 3;
+        h.project.blocks[0].cells[0].actIndex = 0; h.project.blocks[1].cells[0].actIndex = 1;
+        h.project.blocks[0].length = h.project.blocks[1].length = 1;
+        h.project.song.length = 2; h.project.song.loopEnd = 1;
+        h.project.song.cells[0].blockIndex = 0; h.project.song.cells[0].explicitBars = 2;
+        h.project.song.cells[1].blockIndex = 1;
+        h.start();
+        h.runToPpq (5.8);
+        CHECK (h.seq.getCurrentSongCell() == 0, "two bars of 3/4: still the first Song cell");
+        h.runToPpq (6.2);
+        CHECK (h.seq.getCurrentSongCell() == 1, "two bars of 3/4: the next Song cell");
+    }
+
+    // --- 49. Automation -------------------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 16);
+        for (int s = 0; s < 16; ++s) put (a, s, 60, 0.8f);
+        auto play = [&] (const LiveMods& m) { return playWithInput (*p, {}, 3.95, 512, m); };
+        auto notes = [] (const std::vector<Played>& v) { int n = 0; for (const auto& e : v) if (e.m.isNoteOn()) ++n; return n; };
+        const auto plain = onsText (play ({}));
+
+        LiveMods m; m.semis = 5;
+        CHECK (onsText (play (m)).find (":60") == std::string::npos && notes (play (m)) == 16, "automation: transpose");
+        m = {}; m.degrees = 2;
+        CHECK (onsText (play (m)).find ("0.00:64") == 0, "automation: transpose in key, C to E");
+
+        int last = 0; std::string lastText;
+        for (float d : { 0.0f, 0.1f, 0.25f, 0.4f, 0.55f, 0.7f, 0.85f, 1.0f })
+        {
+            m = {}; m.density = d;
+            const auto v = play (m);
+            CHECK (notes (v) >= last, "automation: more density never plays fewer notes");
+            CHECK (onsText (v) == onsText (play (m)), "automation: density picks the same notes every time");
+            if (last == 0 && notes (v) > 0) CHECK (onsText (v).find ("0.00:") == 0, "automation: the downbeat comes in first");
+            last = notes (v); lastText = onsText (v);
+            if (d == 0.0f) CHECK (last == 0, "automation: density 0 is silence");
+            if (d == 0.55f) CHECK (last > 2 && last < 16, "automation: half density is some of them: " + lastText);
+        }
+        CHECK (lastText == plain, "automation: density 100 is the pattern as written");
+
+        m = {}; m.chance = 0.0f;
+        CHECK (notes (play (m)) == 0, "automation: chance 0");
+        m = {}; m.swing = 0.5f;
+        CHECK (onsText (play (m)) != plain, "automation: swing moves the off steps");
+        a.microTiming = 0.5f;
+        const auto written = onsText (play ({}));
+        a.microTiming = 0.0f;
+        CHECK (onsText (play (m)) == written, "automation: added swing is the same swing");
+        m = {}; m.velocity = 0.5f; m.length = 0.5f;
+        const auto v = play (m); const auto w = play ({});
+        auto first = [] (const std::vector<Played>& e, bool on) { for (const auto& x : e) if (on ? x.m.isNoteOn() : (x.m.isNoteOff() && x.at > 0.0)) return x; return e.front(); };
+        CHECK (std::abs (first (v, true).m.getVelocity() * 2 - first (w, true).m.getVelocity()) <= 1, "automation: velocity");
+        CHECK (std::abs (first (v, false).at * 2.0 - first (w, false).at) < 0.001, "automation: note length");
+
+        put (p->acts[2], 0, 72); p->acts[2].mode = Mode::Mono;
+        m = {}; m.act = 2;
+        CHECK (onsText (play (m)) == "0.00:72 ", "automation: play Act C: " + onsText (play (m)));
+    }
+
+    // --- 50. External clock: one tick every 1/24, first one on the start -----
+    for (int bs : { 64, 441, 512 })
+    {
+        auto p = std::make_unique<Project>();
+        Sequencer seq (*p);
+        seq.prepareToPlay (44100.0);
+        FakePlayHead ph;
+        juce::MidiBuffer out, in, ext;
+        int ticks = 0; bool atStart = false;
+        for (int t = 0; t < 22050 * 4; t += bs)
+        {
+            ph.ppq = t / 22050.0; out.clear(); ext.clear();
+            seq.processBlock (out, juce::jmin (bs, 22050 * 4 - t), &ph, 0.0, false, in, &ext);
+            for (const auto meta : ext) if (meta.getMessage().isMidiClock()) { ++ticks; if (t == 0 && meta.samplePosition == 0) atStart = true; }
+        }
+        CHECK (ticks == 96 && atStart, "clock: 96 ticks in four beats at buffer " + std::to_string (bs) + ", got " + std::to_string (ticks));
+    }
+
+    // --- 52. Step lengths and skips ------------------------------------------
+    auto ons = [] (Project& project, double quarters, int bs = 512)
+    { return onsText (playWithInput (project, {}, quarters, bs)); };
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 4);
+        for (int s = 0; s < 4; ++s) put (a, s, 60 + s).gate = 1.0f;
+        lock (a, 1, plock_id::ticks, 3.0f);
+        for (int bs : { 64, 512, 1024 })
+            CHECK (ons (*p, 1.7, bs) == "0.00:60 0.25:61 1.00:62 1.25:63 1.50:60 ", "a step three long: " + ons (*p, 1.7, bs));
+        double held = 0;
+        for (const auto& n : playLive (*p, 1.4, 512)) if (n.pitch == 61) held = n.off - n.on;
+        CHECK (std::abs (held - 0.75) < 0.002, "its note is three long too: " + std::to_string (held));
+        CHECK (midiexport::polymeterCycleSteps (a) == 6, "the export is six steps");
+
+        a.steps[1].pLocks.clear();
+        lock (a, 3, plock_id::skip, 2.0f);
+        CHECK (ons (*p, 2.0) == "0.00:60 0.25:61 0.50:62 0.75:63 1.00:60 1.25:61 1.50:62 1.75:60 ", "skipped every other pass: " + ons (*p, 2.0));
+        CHECK (midiexport::polymeterCycleSteps (a) == 7, "4 + 3 steps");
+        a.transportMode = TransportMode::Reverse;
+        CHECK (ons (*p, 1.75) == "0.00:63 0.25:62 0.50:61 0.75:60 1.00:62 1.25:61 1.50:60 ", "skips in reverse: " + ons (*p, 1.75));
+        a.transportMode = TransportMode::Forward;
+
+        for (auto& s : a.steps) { s.pLocks.clear(); s.pLocks.push_back ({ plock_id::skip, 1.0f }); }
+        CHECK (ons (*p, 1.0) == "0.00:60 0.25:61 0.50:62 0.75:63 ", "everything skipped plays everything");
+        for (auto& s : a.steps) s.pLocks.clear();
+
+        // A Block that restarts the Act while a long step is still going.
+        lock (a, 3, plock_id::ticks, 8.0f);
+        p->blockSequencerEnabled = true;
+        setupQuarterBlock (p->blocks[0], 2, 0);
+        auto harness = [&] (int bs)
+        {
+            auto seqStore = std::make_unique<Sequencer> (*p);
+            auto& seq = *seqStore; seq.prepareToPlay (44100.0); FakePlayHead ph; juce::MidiBuffer out, in; std::vector<Played> v;
+            for (juce::int64 t = 0; t < 22050 * 4; t += bs)
+            {
+                ph.ppq = (double) t / 22050.0; out.clear(); seq.setCurrentBlockIndex (0);
+                seq.processBlock (out, bs, &ph, 0.0, false, in, nullptr);
+                for (const auto m : out) if (t + m.samplePosition < 22050 * 4 - 8) v.push_back ({ (double) (t + m.samplePosition) / 22050.0, m.getMessage() });
+            }
+            return onsText (v);
+        };
+        for (int bs : { 100, 512, 4096 })
+            CHECK (harness (bs) == "0.00:60 0.25:61 0.50:62 0.75:63 2.00:60 2.25:61 2.50:62 2.75:63 ", "restart under a long step: " + harness (bs));
+
+        // Another Act's first step keeps its beat when it wants to be early.
+        auto& b = p->acts[1];
+        b.mode = Mode::Mono; b.length = 4; b.seqRateDivision = 16;
+        put (b, 0, 72); b.steps[0].timingNudge = -0.4f;
+        p->blocks[0].cells[1].actIndex = 1;
+        a.steps[3].pLocks.clear();
+        for (int bs : { 100, 512, 4096 })
+            CHECK (harness (bs) == "0.00:60 0.25:61 0.50:62 0.75:63 1.00:72 2.00:60 2.25:61 2.50:62 2.75:63 3.00:72 ", "early first step of a new Act: " + harness (bs));
+    }
+
+    // --- 53. Build-ups --------------------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 4);
+        put (a, 0, 60, 0.5f);
+        lock (a, 0, plock_id::accDeg, 1.0f); lock (a, 0, plock_id::accLimit, 2.0f);
+        CHECK (ons (*p, 5.0) == "0.00:60 1.00:62 2.00:64 3.00:60 4.00:62 ", "build-up wraps: " + ons (*p, 5.0));
+        a.steps[0].pLocks.push_back ({ plock_id::accMode, 1.0f });
+        CHECK (ons (*p, 5.0) == "0.00:60 1.00:62 2.00:64 3.00:62 4.00:60 ", "build-up turns round");
+        a.steps[0].pLocks.back().value = 2.0f;
+        CHECK (ons (*p, 5.0) == "0.00:60 1.00:62 2.00:64 3.00:64 4.00:64 ", "build-up stops");
+        CHECK (midiexport::polymeterCycleSteps (a) == 12, "export covers the build-up");
+        a.steps[0].trig.type = TrigConditionType::Ratio; a.steps[0].trig.ratioN = 1; a.steps[0].trig.ratioM = 2;
+        CHECK (ons (*p, 5.0) == "0.00:60 2.00:62 4.00:64 ", "only plays count: " + ons (*p, 5.0));
+        a.steps[0].trig = {}; a.steps[0].pLocks.clear();
+        lock (a, 0, plock_id::accVel, 0.25f); lock (a, 0, plock_id::accLimit, 4.0f);
+        const auto v = playLive (*p, 2.5, 512);
+        CHECK (v.size() == 3 && v[0].vel == 64 && std::abs (v[1].vel - 95) <= 1 && v[2].vel == 127, "velocity builds up");
+
+        // A Block restarting the same Act does not start the build-up again.
+        a.steps[0].pLocks.clear(); lock (a, 0, plock_id::accDeg, 1.0f); lock (a, 0, plock_id::accLimit, 7.0f);
+        Harness h; h.project.songModeEnabled = false; h.project.acts[0] = a;
+        setupQuarterBlock (h.project.blocks[0], 1, 0);
+        h.start();
+        const auto by = h.noteOnsByPitchTo (2.9);
+        CHECK (by.count (60) == 1 && by.count (62) == 1 && by.count (64) == 1, "build-up runs across Block cells");
+    }
+
+    // --- 54. Otherwise and listening -------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 4);
+        put (a, 0, 60, 0.8f);
+        a.steps[0].trig.type = TrigConditionType::First;
+        lock (a, 0, plock_id::elseDeg, 2.0f); lock (a, 0, plock_id::elseVel, 0.5f);
+        const auto v = playLive (*p, 1.5, 512);
+        CHECK (v.size() == 2 && v[0].pitch == 60 && v[1].pitch == 64 && std::abs (v[1].vel * 2 - v[0].vel) <= 1, "otherwise: another note, softer");
+        a.steps[0].trig = {}; a.steps[0].notes[0].probability = 0.0f;
+        CHECK (ons (*p, 1.5) == "0.00:64 1.00:64 ", "otherwise when a note's own chance fails");
+
+        auto& d = soloAct (*p, Mode::Drum, 4);
+        for (auto& st : d.steps) st = {};
+        put (d, 0, 36); put (d, 1, 42); put (d, 3, 38);
+        d.drum.lanes.clear();
+        for (int note : { 36, 42, 38, 46 }) { DrumLane l; l.midiNote = note; d.drum.lanes.push_back (l); }
+        d.steps[0].trig.type = TrigConditionType::Ratio; d.steps[0].trig.ratioN = 1; d.steps[0].trig.ratioM = 2;
+        d.steps[1].trig.type = TrigConditionType::Played; d.steps[1].trig.ratioN = 36; d.steps[1].trig.ratioM = 1;
+        for (int bs : { 64, 1024 })
+            CHECK (ons (*p, 2.0, bs) == "0.00:36 0.25:42 0.75:38 1.75:38 ", "hat only after a kick that played: " + ons (*p, 2.0, bs));
+        d.steps[1].trig.type = TrigConditionType::NotPlayed;
+        CHECK (ons (*p, 2.0) == "0.00:36 0.75:38 1.25:42 1.75:38 ", "hat only without the kick: " + ons (*p, 2.0));
+        d.steps[1].trig.ratioN = -1; d.steps[3].trig.type = TrigConditionType::Played; d.steps[3].trig.ratioN = -1; d.steps[3].trig.ratioM = 2;
+        CHECK (ons (*p, 2.0) == "0.00:36 1.25:42 1.75:38 ", "any note, two steps back: " + ons (*p, 2.0));
+        d.steps[1].trig = {}; d.steps[3].trig = {}; d.drum.lanes[0].length = 3;
+        d.steps[0].trig = {}; d.steps[1].trig.type = TrigConditionType::Played; d.steps[1].trig.ratioN = 36; d.steps[1].trig.ratioM = 1;
+        CHECK (ons (*p, 2.6).find ("0.25:42") != std::string::npos && ons (*p, 2.6).find ("1.25:42") == std::string::npos, "listening across lanes of their own length: " + ons (*p, 2.6));
+        d.drum.lanes[0].length = 0; d.steps[1].trig = {};
+        d.steps[0].trig.type = TrigConditionType::Fill; lock (d, 0, plock_id::elsePitch, 46.0f);
+        CHECK (ons (*p, 1.0) == "0.00:46 0.25:42 0.75:38 ", "otherwise: another drum: " + ons (*p, 1.0));
+        checkExportMatches (*p, 1.0, "otherwise instead of a fill");
+    }
+
+    // --- 55. Strum and ornaments ------------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Poly, 8);
+        for (int n : { 60, 64, 67 }) put (a, 4, n).gate = 1.0f;
+        lock (a, 4, plock_id::strum, 0.5f);
+        auto v = playLive (*p, 1.9, 512); sortNotes (v);
+        CHECK (v.size() == 3 && v[0].pitch == 60 && std::abs (v[1].on - 1.0625) < 0.001 && std::abs (v[2].on - 1.125) < 0.001
+               && std::abs (v[0].off - v[2].off) < 0.001, "strum up, ending together");
+        a.steps[4].pLocks[0].value = -0.5f;
+        CHECK (ons (*p, 1.9).substr (5, 2) == "67", "strum down: " + ons (*p, 1.9));
+
+        auto& m = soloAct (*p, Mode::Mono, 8);
+        for (auto& st : m.steps) st = {};
+        put (m, 4, 60).gate = 1.0f;
+        lock (m, 4, plock_id::orn, (float) (int) Ornament::Flam); lock (m, 4, plock_id::ornSize, 0.5f);
+        for (int bs : { 33, 512 })
+        {
+            v = playLive (*p, 1.9, bs);
+            CHECK (v.size() == 2 && std::abs (v[0].on - (1.0 - 0.19 * 0.25)) < 0.001 && std::abs (v[1].on - 1.0) < 0.001 && v[0].vel < v[1].vel,
+                   "a flam leads into the beat");
+        }
+        m.steps[4].pLocks[0].value = (float) (int) Ornament::RunUp;
+        v = playLive (*p, 1.9, 512);
+        CHECK (v.size() == 4 && v[0].pitch == 55 && v[1].pitch == 57 && v[2].pitch == 59 && v[3].pitch == 60 && std::abs (v[3].on - 1.0) < 0.001, "run-up");
+        m.steps[4].pLocks[0].value = (float) (int) Ornament::Turn;
+        v = playLive (*p, 1.9, 512);
+        CHECK (v.size() == 4 && v[0].pitch == 62 && v[1].pitch == 60 && v[2].pitch == 59 && v[3].pitch == 60 && std::abs (v[3].off - 1.25) < 0.001, "turn");
+        m.steps[4].pLocks[0].value = (float) (int) Ornament::Trill;
+        v = playLive (*p, 1.9, 512);
+        CHECK (v.size() == 4 && v[1].pitch == 62 && v[2].pitch == 60, "trill");
+        m.steps[4].pLocks[0].value = (float) (int) Ornament::Echo;
+        v = playLive (*p, 2.9, 512);
+        CHECK (v.size() == 4 && v[0].vel > v[1].vel && v[1].vel > v[2].vel && v[2].vel > v[3].vel, "echo");
+        // On the very first step there is no earlier: the note keeps its beat.
+        m.steps[0] = m.steps[4]; m.steps[4] = {};
+        m.steps[0].pLocks[0].value = (float) (int) Ornament::Flam;
+        v = playLive (*p, 2.5, 512);
+        CHECK (v.size() == 3 && v[0].on == 0.0 && std::abs (v[1].on - (2.0 - 0.19 * 0.25)) < 0.001 && std::abs (v[2].on - 2.0) < 0.001,
+               "flam on step 1: left out at the start, there from then on");
+    }
+
+    // --- 56. Note order ----------------------------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 4);
+        for (int s = 0; s < 4; ++s) put (a, s, 60 + s);
+        lock (a, 1, plock_id::move, 1.0f);              // 60 60 61 62 | 63 63 60 61 | ...
+        CHECK (ons (*p, 2.0) == "0.00:60 0.25:60 0.50:61 0.75:62 1.00:63 1.25:63 1.50:60 1.75:61 ", "repeat a pitch: " + ons (*p, 2.0));
+        CHECK (midiexport::polymeterCycleSteps (a) == 16, "export: until the pitches line up");
+        a.steps[1].pLocks[0].value = 2.0f;              // back one
+        CHECK (ons (*p, 1.0) == "0.00:60 0.25:63 0.50:60 0.75:61 ", "back one: " + ons (*p, 1.0));
+        a.steps[1].pLocks[0].value = 3.0f;              // skip two
+        CHECK (ons (*p, 1.0) == "0.00:60 0.25:63 0.50:60 0.75:61 ", "skip two: " + ons (*p, 1.0));
+        a.steps[1].pLocks[0].value = 4.0f;              // start again
+        CHECK (ons (*p, 2.0) == "0.00:60 0.25:60 0.50:61 0.75:62 1.00:63 1.25:60 1.50:61 1.75:62 ", "start again: " + ons (*p, 2.0));
+    }
+
+    // --- 57. Shapes, glides, channel and program ----------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Mono, 8);
+        put (a, 0, 60).gate = 1.0f; a.steps[0].notes[0].lengthSteps = 4;
+        put (a, 4, 62);
+        lock (a, 0, plock_id::shape, (float) (int) NoteShape::Rise); lock (a, 0, plock_id::shapeAmt, 0.5f);
+        auto ev = playWithInput (*p, {}, 1.9, 512);
+        double lastBend = -1, prev = 8192; bool rising = true, centred = false; int n = 0;
+        for (const auto& e : ev)
+            if (e.m.isPitchWheel())
+            {
+                const int v = e.m.getPitchWheelValue();
+                if (e.at < 0.999) { rising = rising && v >= prev; prev = v; lastBend = v; ++n; }
+                else if (v == 8192) centred = std::abs (e.at - 1.0) < 0.001;
+            }
+        CHECK (n > 60 && rising && lastBend > 12000 && centred, "a rising bend as long as its note, centred by the next: " + std::to_string (n));
+
+        a.steps[0].pLocks.clear();
+        a.ccLanes[0].cc = 74; a.ccLanes[0].values[0] = 0; a.ccLanes[0].values[4] = 100; a.ccLanes[0].glide = true;
+        ev = playWithInput (*p, {}, 1.9, 512);
+        int half = -1, top = -1, down = -1;
+        for (const auto& e : ev)
+            if (e.m.isController())
+            {
+                if (e.at <= 0.5) half = e.m.getControllerValue();
+                if (e.at <= 1.001) top = e.m.getControllerValue();
+                if (e.at <= 1.5) down = e.m.getControllerValue();
+            }
+        CHECK (std::abs (half - 50) <= 2 && top == 100 && std::abs (down - 50) <= 2, "a CC lane glides: " + std::to_string (half) + " " + std::to_string (top) + " " + std::to_string (down));
+        auto ccAt = [&] (double t) { int v = -1; for (const auto& e : ev) if (e.m.isController() && e.at <= t + 0.0005) v = e.m.getControllerValue(); return v; };
+        const auto mf = midiexport::exportAct (*p, 0, 120.0);
+        int checked = 0; bool same = true;
+        for (const auto* e : *mf.getTrack (1))
+            if (e->message.isController())
+            {
+                const double t = e->message.getTimeStamp() / midiexport::kTicksPerQuarter;
+                if (t < 1.85) { ++checked; same = same && std::abs (ccAt (t) - e->message.getControllerValue()) <= 2; }
+            }
+        CHECK (checked > 60 && same, "the export glides the same way");
+        a.ccLanes[0] = CcLane{};
+
+        lock (a, 4, plock_id::channel, 5.0f); lock (a, 4, plock_id::program, 12.0f);
+        ev = playWithInput (*p, {}, 3.9, 512);
+        int programs = 0; bool order = false;
+        for (size_t i = 0; i < ev.size(); ++i)
+            if (ev[i].m.isProgramChange())
+            {
+                ++programs;
+                for (size_t k = i + 1; k < ev.size(); ++k)
+                    if (ev[k].m.isNoteOn()) { order = ev[k].m.getChannel() == 5 && ev[k].m.getNoteNumber() == 62; break; }
+            }
+        CHECK (programs == 1 && order, "a program change once, before its note on channel 5");
+        a.steps[4].pLocks.clear();
+
+        // Velocity slides between two locked steps.
+        for (auto& st : a.steps) st = {};
+        for (int s = 0; s < 5; ++s) put (a, s, 60 + s);
+        lock (a, 0, plock_id::velocity, 0.2f); lock (a, 0, plock_id::glide, 1.0f); lock (a, 4, plock_id::velocity, 1.0f);
+        const auto v = playLive (*p, 1.2, 512);
+        CHECK (v.size() == 5 && std::abs (v[1].vel - 51) <= 1 && std::abs (v[2].vel - 76) <= 1 && std::abs (v[3].vel - 102) <= 1, "velocity slides to the next lock");
+
+        // An LFO on pitch moves in scale steps.
+        for (auto& st : a.steps) st = {};
+        for (int s = 0; s < 8; ++s) put (a, s, 60);
+        a.lfos[0].depth = 1.0f; a.lfos[0].synced = false; a.lfos[0].rateHz = 0.5f; a.lfos[0].internalTargetParamID = lfo_target::pitch;
+        std::map<int, int> seen;
+        for (const auto& x : playLive (*p, 4.0, 512)) ++seen[x.pitch];
+        bool inKey = true;
+        for (const auto& [pitch, count] : seen) { const int pc = pitch % 12; inKey = inKey && (pc == 0 || pc == 2 || pc == 4 || pc == 5 || pc == 7 || pc == 9 || pc == 11); }
+        CHECK (seen.size() > 3 && inKey, "LFO on pitch stays in the scale: " + std::to_string (seen.size()) + " pitches");
+    }
+
+    // --- 58. What you hear is what you drag out, with all of it at once -----------
+    for (int seed = 0; seed < 150; ++seed)
+    {
+        juce::Random r (9000 + seed);
+        auto p = std::make_unique<Project>();
+        const Mode mode = seed % 3 == 0 ? Mode::Mono : seed % 3 == 1 ? Mode::Poly : Mode::Drum;
+        auto& a = soloAct (*p, mode, 5 + r.nextInt (12));
+        a.transportMode = (TransportMode) r.nextInt (4);
+        a.microTiming   = r.nextBool() ? r.nextFloat() : 0.0f;
+        const int kit[] { 36, 38, 42, 46 };
+        for (int s = 0; s < a.length; ++s)
+        {
+            if (s > 0 && r.nextInt (3) == 0) continue;
+            const int count = mode == Mode::Mono ? 1 : 1 + r.nextInt (3);
+            for (int k = 0; k < count; ++k)
+            {
+                auto& n = put (a, s, mode == Mode::Drum ? kit[k] : 48 + 5 * k + r.nextInt (5), 0.3f + 0.6f * r.nextFloat());
+                n.gate = 0.2f + 0.75f * r.nextFloat();
+                n.slide = mode == Mode::Mono && r.nextInt (4) == 0;
+                if (mode != Mode::Drum && r.nextInt (4) == 0) n.lengthSteps = 1 + r.nextInt (3);
+            }
+            if (r.nextInt (4) == 0) a.steps[(size_t) s].ratchetCount = 2 + r.nextInt (3);
+            if (s > 0 && r.nextInt (4) == 0) a.steps[(size_t) s].timingNudge = r.nextFloat() * 0.8f - 0.4f;
+        }
+        a.drum.lanes.clear();
+        for (int note : kit) { DrumLane l; l.midiNote = note; a.drum.lanes.push_back (l); }
+        if (mode == Mode::Drum && r.nextBool()) { a.drum.lanes[0].length = 3; a.drum.lanes[1].rateNum = 3; a.drum.lanes[1].rateDen = 2; }
+        if (mode != Mode::Drum && r.nextInt (3) == 0) a.loops.pitchLen = 3;
+        randomStepFx (a, r, true);
+        // Several times round, so that skips and build-ups have moved on. Grace
+        // notes of the next pass begin just before the end.
+        checkExportMatches (*p, juce::jmin (12.0, midiexport::polymeterCycleSteps (a) / 4.0) - 0.1, ("everything, seed " + std::to_string (seed)).c_str());
+    }
+
+    // --- 59. The most expensive Act there is still leaves the audio thread room ---
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Poly, 64);
+        a.transportMode = TransportMode::Random;
+        a.seqRateDivision = 32;
+        for (int s = 0; s < 64; ++s)
+        {
+            for (int k = 0; k < 3; ++k) put (a, s, 48 + s % 12 + 4 * k);
+            const int every[] { 0, 2, 3, 4, 6, 8 };
+            lock (a, s, plock_id::skip, (float) every[s % 6]);
+            lock (a, s, plock_id::move, (float) (s % 4));
+        }
+        a.loops.pitchLen = 7; a.loops.velLen = 5;
+        for (int v = 0; v < 3; ++v) { a.canon[(size_t) v].on = true; a.canon[(size_t) v].delaySteps = 3 + v; a.canon[(size_t) v].reverse = v == 1; }
+        p->blockSequencerEnabled = false; p->songModeEnabled = false;
+        auto seqStore = std::make_unique<Sequencer> (*p);
+        auto& seq = *seqStore; seq.prepareToPlay (44100.0); FakePlayHead ph; juce::MidiBuffer out, in;
+        double total = 0, worst = 0;
+        const int blocks = 400;
+        for (int b = 0; b < blocks; ++b)
+        {
+            ph.ppq = b * 256.0 / 22050.0; out.clear(); seq.setCurrentBlockIndex (0);
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            seq.processBlock (out, 256, &ph, 0.0, false, in, nullptr);
+            const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+            total += ms; worst = std::max (worst, ms);
+        }
+        std::cout << "worst Act, 256 samples (5.8 ms): average " << total / blocks << " ms, longest " << worst << " ms\n";
+        CHECK (total / blocks < 2.0, "the heaviest Act keeps up");     // unoptimised build
+    }
+
+    // --- 60. Export as heard: conditions, locked chance and LFOs ------------
+    auto liveAct = [] (Mode mode)
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = p->acts[0];
+        a.mode = mode; a.length = 16; a.seqRateDivision = 16;
+        p->blockSequencerEnabled = false; p->songModeEnabled = false;
+        return p;
+    };
+    {
+        auto p = liveAct (Mode::Mono);
+        auto& a = p->acts[0];
+        for (int s = 0; s < 16; ++s) { Note n; n.pitch = 48 + s; n.gate = 0.5f; a.steps[(size_t) s].notes = { n }; }
+        a.steps[4].trig.type = TrigConditionType::Ratio; a.steps[4].trig.ratioN = 1; a.steps[4].trig.ratioM = 2;
+        for (int s = 8; s < 16; ++s) { a.steps[(size_t) s].trig.type = TrigConditionType::Percent; a.steps[(size_t) s].trig.percent = 50.0f; }
+        a.chanceSeed = 77; a.chanceLoop = 4;
+        a.lfos[0].depth = 1.0f; a.lfos[0].midiCCNumber = 74; a.lfos[0].midiCCChannel = 1; a.lfos[0].rateDivision = 1;
+        AsHeard how; how.passes = 4;
+        const auto take = renderAsHeard (*p, how);
+        CHECK (std::abs (take.length - 16.0) < 1.0e-9, "4 passes of a bar are 4 bars");
+        auto live = playLive (*p, 17.0, 256);
+        live.erase (std::remove_if (live.begin(), live.end(), [] (const PlayedNote& n) { return n.on > 15.99; }), live.end());
+        sortNotes (live);
+        const auto heard = played (take);
+        const auto why = noteDifference (heard, live, 0.002, 0.004);
+        CHECK (why.empty(), "as heard matches playback: " + why);
+        CHECK (heard.size() > 40 && heard.size() < 62, "conditions and chance leave notes out: " + std::to_string (heard.size()));
+        int fours = 0, ccs = 0;
+        for (const auto& n : heard) fours += n.pitch == 52;
+        for (const auto& e : take.events) ccs += (e.status & 0xf0) == 0xb0 && e.d1 == 74;
+        CHECK (fours == 2, "a 1:2 step plays in 2 of 4 passes");
+        CHECK (ccs > 50, "the LFO's controller is in it: " + std::to_string (ccs));
+        const auto again = noteDifference (heard, played (throughFile (take)), 0.001, 0.001);
+        CHECK (again.empty(), "and survives the file: " + again);
+        how.bpm = 93.7;
+        CHECK (noteDifference (heard, played (renderAsHeard (*p, how)), 0.001, 0.001).empty(), "at any tempo");
+        how.bars = barGridFor (3, 4);
+        CHECK (std::abs (renderAsHeard (*p, how).length - 16.0) < 1.0e-9, "passes are the Act's own length");
+    }
+
+    // --- 61. As heard: Block passes and the Song once through ---------------
+    {
+        auto p = liveAct (Mode::Mono);
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& a = p->acts[(size_t) i];
+            a.mode = Mode::Mono; a.length = 16;
+            Note n; n.pitch = 60 + i; a.steps[0].notes = { n };
+        }
+        for (int b = 0; b < 2; ++b)
+        {
+            auto& blk = p->blocks[(size_t) b];
+            blk.length = 2; blk.seqRateDivision = 1;
+            blk.cells[0].actIndex = b; blk.cells[1].actIndex = 1 - b;
+        }
+        AsHeard how; how.scope = AsHeard::Block; how.passes = 3;
+        auto t = renderAsHeard (*p, how);
+        CHECK (std::abs (t.length - 24.0) < 1.0e-9 && played (t).size() == 6, "a Block three times round");
+        p->song.length = 3; p->song.loopStart = 0; p->song.loopEnd = 2;
+        p->song.cells[0].blockIndex = 0; p->song.cells[1].blockIndex = 1; p->song.cells[1].cycleCount = 2;
+        p->song.cells[2].blockIndex = 0; p->song.cells[2].explicitBars = 1;
+        how.scope = AsHeard::Song;
+        t = renderAsHeard (*p, how);
+        CHECK (std::abs (t.length - 28.0) < 1.0e-9, "the Song once: 2 + 4 + 1 bars, got " + std::to_string (t.length / 4.0));
+        CHECK (played (t).size() == 7, "one note per bar");
+    }
+
+    // --- 62. The last bars played -------------------------------------------
+    for (int bs : { 64, 512, 1000 })
+    {
+        const std::string at = " (buffer " + std::to_string (bs) + ")";
+        auto p = liveAct (Mode::Mono);
+        auto& a = p->acts[0];
+        a.length = 64;
+        for (int s = 0; s < 64; s += 2) { Note n; n.pitch = 40 + s; n.gate = 0.5f; a.steps[(size_t) s].notes = { n }; }
+        auto seq = std::make_unique<Sequencer> (*p);
+        seq->prepareToPlay (44100.0);
+        FakePlayHead ph;
+        CHECK (seq->getPlayedLog().barsHeld() == 0, "nothing played yet");
+        playThrough (*seq, ph, 13.0, bs);
+        CHECK (seq->getPlayedLog().barsHeld() == 3, "3 whole bars held" + at);
+        auto two = lastBars (*seq, 2);
+        CHECK (std::abs (two.length - 8.0) < 1.0e-9, "two bars long" + at);
+        auto n = played (two);
+        CHECK (n.size() == 16 && n.front().pitch == 56 && std::abs (n.front().on) < 0.002 && n.back().pitch == 86, "bars 2 and 3" + at);
+
+        // A note tried out on the grid is not part of the performance.
+        seq->queueAuditionNote (1, 5, 0.8f);
+        playThrough (*seq, ph, 4.0, bs);
+        for (const auto& x : played (lastBars (*seq, 1))) CHECK (x.pitch != 5, "auditioned notes stay out" + at);
+
+        // Stopping keeps it, a short false start does not lose it.
+        ph.playing = false; playThrough (*seq, ph, 1.0, bs);
+        CHECK (seq->getPlayedLog().barsHeld() == 5, "stopped in bar 5: it counts" + at);
+        ph.ppq = 0.0; ph.playing = true; playThrough (*seq, ph, 0.4, bs);
+        ph.playing = false; playThrough (*seq, ph, 1.0, bs);
+        CHECK (seq->getPlayedLog().barsHeld() == 5, "a false start is passed over" + at);
+
+        // From the middle of a bar: bars stay bars.
+        ph.ppq = 6.0; ph.playing = true; playThrough (*seq, ph, 6.5, bs);
+        auto mid = lastBars (*seq, 1);
+        n = played (mid);
+        CHECK (n.size() == 8 && n.front().pitch == 72 && std::abs (n.front().on) < 0.002, "bar 3 after starting in bar 2" + at);
+
+        // Host cycle: the bars go on counting.
+        a.length = 16; ph.ppq = 0.0; ph.playing = false; playThrough (*seq, ph, 0.5, bs);
+        ph.ppq = 0.0; ph.playing = true; ph.loopStart = 0.0; ph.loopEnd = 4.0;
+        playThrough (*seq, ph, 16.2, bs, 4.0);
+        n = played (lastBars (*seq, 4));
+        CHECK (n.size() == 32, "4 passes of a one-bar cycle: " + std::to_string (n.size()) + at);
+        for (size_t i = 0; i < n.size(); ++i)
+            CHECK (std::abs (n[i].on - (double) i * 0.5) < 0.004, "in time across the cycle" + at);
+    }
+    {   // The ring goes round: never more than it holds, still whole bars.
+        auto p = liveAct (Mode::Mono);
+        for (auto& s : p->acts[0].steps) { Note n; n.gate = 0.4f; s.notes = { n }; s.ratchetCount = 8; }
+        for (int i = 0; i < 4; ++i) { auto& l = p->acts[0].lfos[(size_t) i]; l.depth = 1.0f; l.midiCCNumber = 20 + i; l.rateDivision = 16; }
+        auto seq = std::make_unique<Sequencer> (*p);
+        seq->prepareToPlay (44100.0);
+        FakePlayHead ph;
+        playThrough (*seq, ph, 800.0, 1024);
+        const int held = seq->getPlayedLog().barsHeld();
+        CHECK (held > 8 && held < 200, "the log keeps the latest bars: " + std::to_string (held));
+        const auto t = lastBars (*seq, 100000);
+        CHECK (std::abs (t.length - held * 4.0) < 1.0e-9 && (int) played (t).size() == held * 128, "all of them whole");
+    }
+
+    // --- 63. MIDI in: what goes out comes back in ----------------------------
+    {
+        juce::Random r (4242);
+        int left = 0, sameRate = 0;
+        for (int round = 0; round < 120; ++round)
+        {
+            auto p = liveAct (round % 3 == 0 ? Mode::Drum : round % 3 == 1 ? Mode::Mono : Mode::Poly);
+            auto& a = p->acts[0];
+            const int rates[] { 16, 8, 24, 32 };
+            a.seqRateDivision = rates[r.nextInt (4)];
+            a.length = (1 + r.nextInt (2)) * a.seqRateDivision;
+            if (a.length > 64) a.length = 64;
+            if (a.mode == Mode::Drum)
+                for (int d : { 36, 38, 42 }) { DrumLane l; l.midiNote = d; a.drum.lanes.push_back (l); }
+            for (int s = 0; s < a.length; ++s)
+            {
+                auto& st = a.steps[(size_t) s];
+                if (s > 0 && s < a.length - 1 && r.nextInt (3) == 0) continue;
+                const int voices = a.mode == Mode::Mono ? 1 : 1 + r.nextInt (3);
+                for (int v = 0; v < voices; ++v)
+                {
+                    Note n;
+                    n.pitch = a.mode == Mode::Drum ? (v == 0 ? 36 : v == 1 ? 38 : 42) : 48 + v * 5 + r.nextInt (5);
+                    n.velocity = 0.2f + 0.8f * r.nextFloat();
+                    n.gate = 0.2f + 0.75f * r.nextFloat();
+                    st.notes.push_back (n);
+                }
+                if (s > 0) st.timingNudge = r.nextInt (2) == 0 ? 0.0f : 0.2f * (r.nextFloat() - 0.5f);
+                if (voices == 1 && r.nextInt (6) == 0) st.ratchetCount = 2 + r.nextInt (3);
+            }
+            AsHeard how; how.passes = 1;
+            const auto before = renderAsHeard (*p, how);
+            const auto take = throughFile (before);
+            auto q = liveAct (a.mode);
+            if (a.mode == Mode::Drum) q->acts[0].drum.lanes = a.drum.lanes;
+            q->acts[0].seqRateDivision = a.seqRateDivision;
+            const auto plan = planImport (take, q->acts[0]);
+            sameRate += plan.rate == a.seqRateDivision;
+            left += importTake (q->acts[0], take, plan, 0).leftOut;
+            how.passes = 1;
+            const auto after = renderAsHeard (*q, how);
+            const auto why = noteDifference (played (before), played (after), 0.006, 0.02);
+            CHECK (why.empty() && plan.acts() == 1 && q->acts[0].mode == a.mode,
+                   "round trip " + std::to_string (round) + " at 1/" + std::to_string (a.seqRateDivision) + ": " + why
+                   + " (rate " + std::to_string (plan.rate) + ")");
+        }
+        CHECK (sameRate > 105, "the rate it was written at, nearly always: " + std::to_string (sameRate));
+        CHECK (left == 0, "nothing is left out: " + std::to_string (left));
+    }
+
+    // --- 64. MIDI in: choosing rate, mode, scale and length ------------------
+    {
+        auto make = [] (std::vector<gridtheory::TimedNote> notes, double length, BarGrid bars = {})
+        {
+            Take raw;
+            raw.bars = bars;
+            for (const auto& n : notes)
+            {
+                raw.events.push_back ({ n.on,  (juce::uint8) (0x90 | (n.channel - 1)), (juce::uint8) n.pitch, 100, 3 });
+                raw.events.push_back ({ n.off, (juce::uint8) (0x80 | (n.channel - 1)), (juce::uint8) n.pitch, 0, 3 });
+            }
+            std::stable_sort (raw.events.begin(), raw.events.end(), [] (const TimedEvent& x, const TimedEvent& y) { return x.ppq < y.ppq; });
+            return cutTake (raw, 0.0, length);
+        };
+        auto p = liveAct (Mode::Poly);
+        auto& a = p->acts[0];
+        std::vector<gridtheory::TimedNote> n;
+        for (int i = 0; i < 12; ++i) n.push_back ({ i / 3.0, i / 3.0 + 0.2, 1, 60 });
+        CHECK (planImport (make (n, 4.0), a).rate == 24 || planImport (make (n, 4.0), a).rate == 12, "triplets get a triplet rate");
+        n.clear();
+        juce::Random r (9);
+        for (int i = 0; i < 16; ++i) { const double t = juce::jmax (0.0, i * 0.25 + 0.05 * (r.nextDouble() - 0.5)); n.push_back ({ t, t + 0.2, 1, 60 + i % 3 }); }
+        CHECK (planImport (make (n, 4.0), a).rate == 16, "loose playing stays on 1/16");
+        n.clear();
+        for (int i = 0; i < 32; ++i) n.push_back ({ i * 0.125, i * 0.125 + 0.1, 1, 60 + i % 5 });
+        CHECK (planImport (make (n, 4.0), a).rate == 32, "1/32 notes get 1/32 steps");
+
+        // Chords into a one-note Act make it Poly; its old line is kept.
+        a.mode = Mode::Mono;
+        Note old; old.pitch = 50; a.steps[3].notes = { old };
+        auto chord = make ({ { 0.0, 2.0, 1, 57 }, { 0.0, 2.0, 1, 60 }, { 0.0, 2.0, 1, 64 } }, 4.0);
+        auto plan = planImport (chord, a);
+        CHECK (plan.mode == Mode::Poly, "chords need Poly");
+        importTake (a, chord, plan, 0);
+        CHECK (a.steps[0].notes.size() == 3 && a.steps[0].notes[0].lengthSteps == 8 && a.modeStash[(size_t) Mode::Mono][3].notes.size() == 1,
+               "three notes, half a bar long, the Mono line stashed");
+        CHECK (a.scale == Scale::Major && a.key == 0, "already in C major: scale unchanged");
+
+        // Out of the Act's scale: every note still has a row.
+        auto fsharp = make ({ { 0.0, 1.0, 1, 54 }, { 1.0, 2.0, 1, 57 }, { 2.0, 3.0, 1, 61 }, { 3.0, 4.0, 1, 64 }, { 3.5, 4.0, 1, 56 } }, 4.0);
+        importTake (a, fsharp, planImport (fsharp, a), 0);
+        CHECK (a.key == 6 && a.scale == Scale::NaturalMinor, "F# minor found: key " + std::to_string (a.key));
+        auto mess = make ({ { 0.0, 1.0, 1, 60 }, { 1.0, 2.0, 1, 61 }, { 2.0, 3.0, 1, 62 }, { 3.0, 3.5, 1, 63 }, { 3.5, 4.0, 1, 64 } }, 4.0);
+        importTake (a, mess, planImport (mess, a), 0);
+        CHECK (a.scale == Scale::Chromatic, "no scale fits: chromatic");
+
+        // Channel 10 into an empty Act: drums, with lanes made as needed.
+        auto fresh = std::make_unique<Project>();
+        auto& d = fresh->acts[1];
+        auto beat = make ({ { 0.0, 0.1, 10, 36 }, { 1.0, 1.1, 10, 38 }, { 1.0, 1.1, 10, 76 } }, 4.0);
+        plan = planImport (beat, d);
+        const int lanes = (int) d.drum.lanes.size();
+        CHECK (plan.mode == Mode::Drum, "channel 10 is drums");
+        CHECK (importTake (d, beat, plan, 0).notes == 3 && drumLaneIndexForPitch (d, 76) >= 0 && (int) d.drum.lanes.size() > lanes, "a lane for a new drum");
+
+        // Longer than one Act: whole bars each, nothing lost between them.
+        n.clear();
+        for (int i = 0; i < 24; ++i) n.push_back ({ i * 1.0, i + 0.5, 1, 60 });
+        auto song = make (n, 24.0);
+        plan = planImport (song, a);
+        CHECK (plan.acts() == 2 && plan.stepsPerAct == 64 && plan.barsPerAct() == 4, "6 bars: 4 and 2");
+        CHECK (importTake (a, song, plan, 0).notes + importTake (d, song, plan, 1).notes == 24 && a.length == 64 && d.length == 32, "split over two Acts");
+        auto waltz = make (n, 24.0, barGridFor (3, 4));
+        a.seqRateDivision = 16;
+        CHECK (planImport (waltz, a).stepsPerAct == 60, "in 3/4 an Act takes 5 bars");
+
+        // Controllers.
+        Take cc = make ({ { 0.0, 1.0, 1, 60 } }, 4.0);
+        for (int i = 0; i < 16; ++i) cc.events.push_back ({ i * 0.25, 0xb0, 74, (juce::uint8) (i * 8), 3 });
+        std::stable_sort (cc.events.begin(), cc.events.end(), [] (const TimedEvent& x, const TimedEvent& y) { return x.ppq < y.ppq; });
+        a.seqRateDivision = 16;
+        importTake (a, cc, planImport (cc, a), 0);
+        CHECK (a.ccLanes[0].cc == 74 && a.ccLanes[0].values[5] == 40 && a.ccLanes[1].cc == -1, "a controller becomes a lane");
+
+        // Overlaps in a one-note Act come back as slides.
+        a = *std::make_unique<Act>(); a.mode = Mode::Mono;
+        auto legato = make ({ { 0.0, 0.30, 1, 40 }, { 0.25, 0.45, 1, 43 } }, 4.0);
+        plan = planImport (legato, a);
+        importTake (a, legato, plan, 0);
+        CHECK (plan.mode == Mode::Mono && a.steps[0].notes[0].slide && ! a.steps[1].notes[0].slide && a.slideStyle == kSlideLegato, "legato");
+
+        // Not MIDI, or nothing in it.
+        juce::TemporaryFile tmp (".mid");
+        Take none;
+        CHECK (! takeFromMidiFile (tmp.getFile(), {}, none), "no file");
+        tmp.getFile().replaceWithText ("MThd nonsense");
+        CHECK (! takeFromMidiFile (tmp.getFile(), {}, none), "not a MIDI file");
+        midiexport::writeMidiFile (takeToMidiFile (make ({}, 4.0), "empty"), tmp.getFile());
+        CHECK (! takeFromMidiFile (tmp.getFile(), {}, none), "no notes");
+        juce::Random junk (3);
+        midiexport::writeMidiFile (takeToMidiFile (make (n, 24.0), "x"), tmp.getFile());
+        juce::MemoryBlock good; tmp.getFile().loadFileAsData (good);
+        for (int i = 0; i < 300; ++i)
+        {
+            auto bad = good;
+            for (int k = 0; k < 6; ++k) bad[(size_t) junk.nextInt ((int) bad.getSize())] = (char) junk.nextInt (256);
+            tmp.getFile().replaceWithData (bad.getData(), bad.getSize());
+            Take t;
+            if (takeFromMidiFile (tmp.getFile(), {}, t)) importTake (a, t, planImport (t, a), 0);
+        }
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

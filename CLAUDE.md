@@ -997,6 +997,159 @@ where possible) and compares every note.
 **Next:** in Logic: Lines at 4, drag note ends; split a swung bassline, add
 notes in between.
 
+Logic integration batch (2026-12-22, v0.21.0; items 9, 10, 11, 16 of
+`reports/Sequencer feature recommendations.md`, where Steve's decisions on all
+68 items are logged). No new main-screen controls. **MIDI THROUGH**: CC, bend,
+pressure and program change always pass (not the mapped Act-select CC, CC120 /
+123+, clock or sysex). **NOTES FROM LOGIC** (Settings > MIDI,
+`Project::noteInput`, serialised, kept across undo): Ignore (default) / Play
+through / Transpose / Transpose in key / Choose Act (MIDI 36..51 = Acts A..P)
+/ Restart / Step (transport must run). `renderStretch` splits `renderWindow` at
+each key. The latest key holds after release; drums are not transposed.
+**AUTOMATION**: host params transpose, transposeInKey, density, chance,
+velocity, noteLength, swing ("Added Swing"), playAct -> `LiveMods`, applied at
+play time, never written to the pattern; a Settings row shows and clears what
+is active. **TIME SIGNATURE**: `BarGrid` / `barGridFor` / `blockCellPpq`; Block
+rate 1 = one host bar, other rates stay note values; MIDI export follows it.
+RULE: never assume a bar is 4 quarters.
+**LATE KEYS (found in Logic, not by tests)**: Logic's ppq runs up to 2 samples
+ahead of where it puts a region's notes, so a step could end one buffer and its
+key open the next. While `awaitsKeys()` (key control, or an Arp Act) the window
+stops 0.25 ms (`keyMargin`) before the buffer end; the step then plays at
+sample 0 of the next one. Test 51 sweeps buffers 32..300 with late keys.
+**TESTING IN LOGIC**: a track's regions play back AFTER a "Record MIDI to
+Track Here" marker, so with that marker below Grid Theory its own region never
+reaches it. To capture and control at once, record on a second track with
+Internal MIDI In > Instrument Input > (the Grid Theory track). Logic keeps the
+plugin in an AUHostingServiceXPC helper that outlives closing the project:
+check the loaded binary's inode (`lsof`) before trusting a retest.
+Checked in Logic (3/4, 120 BPM, buffer 128, MIDI FX version): Transpose from a
+region, Transpose automation, Block cells on 3/4 bars, setting kept in the
+saved project. The other note choices and parameters are covered by tests
+42-51 only. UISnapshot scenes: `midi`, `state`.
+**Known:** Song mode always starts at its first cell, wherever Logic's
+playhead is.
+
+Simple surface batch (2026-12-22, v0.22.0; items 2, 3, 4, 6, 8 of the report).
+**SELECT**: Shift-click or right-click selects a note. (A plain click selected
+in this version; since v0.24.0 it REMOVES the note again, see below.) Up / down
+drag = velocity, end drag = length. Settings > Display "Click on a note" switches (`ui::clickSelects`, machine pref
+`ui-click-note.txt`). The undo snapshot is lazy (`dragNeedsSnapshot`): a click
+that only selects pushes nothing. `getFocus()` returns nothing once the selected
+note has gone, or Delete would take the rest of its step.
+**KEYS**: Delete = selected steps, else note, else step (ALWAYS swallowed, or
+Logic would delete a region); Return = Inspector; Escape = deselect; hold E =
+erase (timer sees the key come up); K / R = save / return to the checkpoint.
+The Inspector opens only on Return or from the note menu (no uninvited panels).
+**VALUE STRIP** (Values chip; replaces the CC strip): tabs VEL .. MUTE + CC under
+the grid, in the Launchpad NOTE view's order. `Source/StepValues.h`
+`applyNoteParam` is the ONE writer for strip and pads: change step values there.
+Drum edits one lane (the selected note's; label menu). Right-click / Alt =
+default. It needs 228px of grid: `showValueStrip` offers to hide Block if not.
+**EXPLAIN**: `Source/StepExplain.h` `describeStep`, pure, shown after about 1.2 s
+at rest (Settings > Display to turn off). A new step feature needs a line there.
+**RAIL** = Make (Generator, Voices, tools) / Move (LFOs, CC lanes) / Play (pads).
+Act row: octave, channel, clear and checkpoint live in Act...; the chip shows
+the octave when it is not 0.
+**CHECKPOINT**: whole Project, in memory only, undoable, dropped on session load.
+`swapInKeepingView` is shared with undo / redo.
+**FIX**: Launchpad / LinnStrument condition "2:2" played EVERY pass (Ratio N:M =
+the first N of M). It is now a Recurrence on pass 2 of 2.
+**TESTS**: UISnapshot scene `clicks` drives the real editor with mouse and key
+events (run it after any grid or key change); scenes `values`, `drumvalues`
+(`GT_TAB=n`); StepExplain + StepValues in LaunchpadTests.
+Checked in Logic with the mouse: select, hover text, strip, menus. NOT checked
+there: the keys (automation cannot type into Logic's plugin process).
+**Next:** try the keys in Logic (Delete, hold E, Return, K / R).
+
+Step features batch (2026-12-22, v0.23.0; items 20-31 of the report). No new
+buttons: everything is in the step menu (right-click), the condition row, or a
+submenu that already existed.
+**STORAGE**: all of it is entries in `GridStep::pLocks` (ids in `plock_id`,
+SeqHelpers.h), so it copies, splits, undoes and saves with the step.
+`isPlainLock` = "Lock a setting"; the rest are extras with their own submenus.
+**`Source/StepFx.h`** (pure, shared by Sequencer and export): build-up
+(`acc.*`), otherwise (`else.*`), ornaments (`orn*`), strum, note shapes
+(`shape*`, sent as `Sweep`s on bend / pressure / CC), velocity slide (`glide`).
+**STEP LENGTH / SKIP** (`ticks` 1..8, `skip` every Nth pass, 1 = always):
+`stepTimes` / `stepPosAt` map a raw counter to a step; RULE: never do
+`raw % length` for an Act, use `rhythmPosAt` / `laneStepAt`. Whole passes go
+through `walkPass`: asking step by step was far too slow for the audio thread
+(Random reshuffles per call). SequencerSongTests 59 times the worst Act.
+**NOTE ORDER** (`move`): the pitch position is `pitchOrdinalAt`.
+**CONDITIONS**: `Played` / `NotPlayed` (ratioN = MIDI note or -1, ratioM = how
+many steps back) read what really sounded (`Sequencer::wasHeard`). Steps only.
+**WINDOW**: `renderWindow` cuts at every Block cell, so an early note (nudge,
+grace note) of a new Act keeps its beat instead of being lost.
+Grace notes are left out on the very first step after a hard start.
+**LFO** targets pitch (scale steps), ratchet, strum (Launchpad MOD: row 3, pads
+4-6). **CC lanes** glide (lane menu). Block / Song cells also lock swing, strum,
+channel, program, chance.
+**UI**: drag a column edge in the condition row = step length. All step menu
+edits go through `ActGridComponent::stepEditor` (copy, edit, snapshot, swap);
+before, they took NO undo snapshot and held a `GridStep*` while open.
+**FIX**: an echo and a new note on one key at the same moment: the new note now
+wins (`emitScheduledNoteOffs (.., andNow)`).
+**EXPORT**: Fill steps with an Otherwise export the otherwise version; other
+conditions and chance still export as "plays".
+**TESTS**: SequencerSongTests 52-59 (58 = 150 random Acts, live vs export at
+two buffer sizes; the random split test uses the new locks too), UISnapshot
+`clicks` picks every step menu item in every mode, scene `stepfx`.
+NOT checked in Logic, and pluginval was not run.
+**Next:** in Logic: a flam on a snare, a +1 build-up on a bassline, skip step 16
+every 4th pass, a hat that only plays after the kick. Then report items 13-15.
+
+MIDI in and out batch (2026-12-22, v0.24.0; items 13-15 of the report).
+**CLICK REMOVES** a note again (Steve: click-to-select "feels counter
+intuitive"). It happens on mouse UP if the mouse did not move (`clickRemoves`),
+so dragging a note still changes velocity / length and selects it. The whole
+chord goes with Assist on. `ui::clickSelects` (default false) = the other way.
+**ONE TYPE**: `Source/MidiTake.h` `Take` = MIDI plus its bars. Three sources
+(`PlayedLog`, `renderAsHeard`, `takeFromMidiFile`), two ends (`takeToMidiFile`,
+`importTake`). `cutTake` pairs notes, so no hanging notes at either end.
+**LAST BARS**: `Sequencer::played` (a ring of 32768 events, in memory only)
+holds what the pattern played. `processBlock` renders through `playBlock` into
+`playScratch`, logs that, then merges it: RULE: pattern output goes to the
+buffer `playBlock` gets, input echo and auditions stay outside it. Read it
+under the state lock. A host cycle keeps counting bars; a stop, jump or new time
+signature starts a new run; a run under a bar is passed over for the one before.
+**AS HEARD** (`Source/AsHeard.h`): runs the REAL Sequencer offline, so new
+playback features are in it for free. Free chance rolls anew every time, locked
+chance repeats. Notes-from-Logic control is ignored. `MidiExport` stays the
+pattern as drawn.
+**IMPORT** (`Source/MidiImport.h`, pure): picks the step rate, off-grid timing
+becomes a nudge, even rolls a ratchet (found BEFORE notes are given to steps),
+overlaps in Mono legato slides, controllers CC lanes. Resets swing, loops,
+canon voices, note order; keeps LFOs. Chords into a Mono Act make it Poly (the
+Mono line stays in the stash). Over 64 steps: asks, whole bars per Act.
+**UI** (`Source/PluginEditorMidi.cpp`): all in the MIDI chip's menu, which also
+sets what dragging it gives (the chip then reads "MIDI x4" / "Last 4"). Drop a
+.mid on the grid, or on an Act's letter. `ActGridComponent::flash` = one line
+over the grid for 4 s, ONLY in answer to something the user did.
+**TESTS**: SequencerSongTests 60-64 (63 = 120 random Acts out to a file and
+back in, compared by ear-time), UISnapshot `clicks` (drops, undo, capture through
+the processor), scenes `drop`, `message`.
+**Next:** in Logic: drag a REGION straight onto the grid (Finder files work; not
+known whether Logic hands plugins a file for a region), drag "Last 4" out.
+Then report items 33-36, 38-40.
+
+Readable text batch (2026-12-22, v0.24.1): Steve found the text too small and
+hard to read. Tiny5 capitals are only 5/8 of the em, so "14.5" drew 7.5px
+letters, and captions sat at 5px in a 2.6:1 grey.
+**RULES**: all UI text goes through `ui::font` / `ui::uiFont` (never raw
+`FontOptions`; the on-screen pads are the one exception, they use a system
+face). Ask for 12 or more: Tiny5 draws at em 16 (its reading size); less than 10 gets
+the small cut (em 12), meant only for tight spots. Text in a fixed box uses
+`ui::fontToFit`, and is left out when even the small cut does not fit.
+Grey TEXT uses textMuted / textDim / caption (`readableDim` lifts the palette's
+dim to at least 4.5:1); `dim` itself is for lines only. Tiny5 has one weight:
+its bold cut smeared and is deleted. Silkscreen is only for the wordmark.
+Hover text is drawn by our own `drawTooltip`.
+Rows under 10px (smallest window) name only the Cs; the Pads hint moves to the
+hover text in a short panel. Check text changes with `GT_SMALL=1` too.
+UISnapshot scenes added: `presets`, `clock`, `ctrl`, `tip`.
+**Next:** look at it in Logic, then report items 33-36, 38-40.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC
@@ -1020,7 +1173,8 @@ notes in between.
 ### Song layer notes (v0.1 semantics now real)
 - Cell duration = `block.length * cycleCount` cell ARRIVALS (not wrap
   detection — arrival counting is transport-mode-proof), or `explicitBars`
-  when set (1 cell = 1/seqRateDivision bars). Explicit bars beat cycles.
+  when set (rounded up to whole Block cells; a bar follows the host's time
+  signature since v0.21.0). Explicit bars beat cycles.
 - Song transport mode maps a raw advance counter through
   `applyTransportMode` across the loop region [loopStart, loopEnd] clamped
   to song.length.
@@ -1124,8 +1278,8 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Modes:** Mono / Poly / Drum / Arp / Chord
 - **Settings modal tabs:** Presets / MIDI / Clock / Display / Controllers
 - **Controllers:** Launchpad (8 views + on-screen Pads), LinnStrument (scale lights or 16x8 UFM grid)
-- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Erase, Gen, Voices, Inspect, MOD, Pads)
-- **LFOs:** rail MOD button, not a Settings tab (moved out 2026-07-30)
+- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Make, Move, Play)
+- **LFOs:** rail Move menu, not a Settings tab
 - **LFOs:** 4 per Act
 
 ### Arp v2

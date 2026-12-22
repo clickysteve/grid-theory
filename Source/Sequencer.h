@@ -14,9 +14,11 @@
 
 #include "GridTheoryTypes.h"
 #include "TrigEval.h"
+#include "StepFx.h"
 #include "SeqHelpers.h"
 #include "HeldChord.h"
 #include "LFOEngine.h"
+#include "MidiTake.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace gridtheory
@@ -129,6 +131,28 @@ public:
     void setFillActive (bool f) { fillActive = f; }
     bool isFillActive() const   { return fillActive; }
 
+    // Host automation (see LiveMods). Pushed in every block by the processor,
+    // under the state lock. A change of `act` switches at once.
+    void setLiveMods (const LiveMods& m)
+    {
+        const int before = mods.act;
+        mods = m;
+        if (m.act != before && m.act >= 0 && m.act != activeActIndex.load())
+            forceSwitchToAct (m.act);
+    }
+
+    // The host's time signature, for the MIDI export (UI thread).
+    int getTimeSigNumerator()   const { return tsNum.load (std::memory_order_relaxed); }
+    int getTimeSigDenominator() const { return tsDen.load (std::memory_order_relaxed); }
+
+    // What was just played, for "last bars" capture. Read it under the state
+    // lock.
+    const PlayedLog& getPlayedLog() const { return played; }
+    const LiveMods&  getLiveMods() const  { return mods; }
+    // Where the Song came to the end of its loop for the first time since
+    // playback started, or -1 (offline rendering).
+    double getSongPassEnd() const { return songPassEnd; }
+
     // Access held chord for UI display (Arp mode)
     std::vector<int> getHeldChordSnapshot() const { return heldChord.snapshot(); }
     void setArpLatch (bool l) { heldChord.setLatch (l); }
@@ -143,6 +167,17 @@ public:
 
 private:
     Project& project;
+
+    // processBlock from the clock onwards: everything the sequencer itself
+    // plays, kept apart from input passed through so it can be logged.
+    void playBlock (juce::MidiBuffer& outputMidi, int numSamples, juce::AudioPlayHead* playHead,
+                    double hostBPMFallback, bool globalMute, const juce::MidiBuffer& inputMidi,
+                    juce::MidiBuffer* externalOnlyMidi);
+    juce::MidiBuffer playScratch;
+    PlayedLog played;
+    double blockPpq     = 0.0;           // host position of this buffer
+    bool   freshBlock   = false;         // playback started or jumped in it
+    double songPassEnd  = -1.0;
 
     double sampleRate         = 44100.0;
     double samplesPerQuarter  = 22050.0;
@@ -283,6 +318,52 @@ private:
     // still enters the loop-start cell and applies its Block stamp.
     bool   songModeWasOn        = false;
 
+    // Host bars: length and phase, refreshed at the top of each block. The
+    // Block grid and the free-running Act grid count from bars.anchorPpq.
+    BarGrid bars;
+    std::atomic<int> tsNum { 4 }, tsDen { 4 };
+
+    LiveMods mods;
+
+    // ---- Notes that control the sequencer (Project::noteInput) ------------
+    // This block's keys, applied at their own sample by renderStretch.
+    struct ControlEvent { int offset; int pitch; float velocity; bool on; };
+    std::array<ControlEvent, 256> controlEvents {};
+    int  controlCount = 0, controlNext = 0;
+    std::array<bool, 128> controlDown {};      // keys held
+    int  controlNote = -1;                     // key the transposition follows, -1 = none
+    int  controlNoteOffset = -1;               // where in this block it arrived
+    std::array<std::array<bool, 128>, 17> throughDown { { {} } };   // notes passed on, still held
+    // Where a Restart / ChooseAct key put step 1 while Blocks are not driving.
+    bool   hasNoteAnchor = false;
+    double noteAnchorPpq = 0.0;
+    // Step: how far the keys have walked, and in which Act.
+    int   keyStepRaw = 0;
+    int   keyStepAct = -1;
+    float keyVelocityScale = 1.0f;
+
+    void passThroughInput (const juce::MidiBuffer& input, juce::MidiBuffer& output,
+                           int numSamples, bool globalMute);
+    void collectControlEvents (const juce::MidiBuffer& input, int numSamples);
+    void clearControlState();
+    void applyControlEvent (const ControlEvent& e, double atPpq, double stretchStart,
+                            bool playing, bool globalMute, juce::MidiBuffer& midi);
+    void restartActAt (double atPpq, double stretchStart, int sampleOffset,
+                       bool globalMute, juce::MidiBuffer& midi);
+    void playNextKeyStep (int sampleOffset, juce::MidiBuffer& midi);
+    int  inputSemis   (const Act& act) const;
+    int  inputDegrees (const Act& act) const;
+    // Incoming notes decide what the next step plays (see keyMargin).
+    bool awaitsKeys() const
+    {
+        if (recordArmed.load (std::memory_order_relaxed)) return false;
+        return (project.noteInput >= Project::NoteInput::Transpose && project.noteInput != Project::NoteInput::Step)
+            || project.acts[(size_t) activeActIndex.load()].mode == Mode::Arp;
+    }
+    // Blocks choose the Act, unless keys do.
+    bool blocksDrive() const
+    { return project.blockSequencerEnabled && project.noteInput != Project::NoteInput::ChooseAct; }
+
     // Audition queue — UI thread writes, audio thread reads
     struct AuditionEvent { int channel; int pitch; float velocity; int samplesUntilOff; };
     juce::CriticalSection auditionLock;
@@ -309,12 +390,54 @@ private:
         int64_t length   = 0;        // note-on to note-off
         bool    slide    = false;
         bool    bend     = false;    // sweep into this note from the last one
+        int     fireId   = 0;        // the step firing it came from
     };
     static constexpr int kMaxPendingEvents = 512;
     std::array<PendingEvent, kMaxPendingEvents> pendingEvents {};
     int  pendingEventCount = 0;
     void schedule  (const PendingEvent& e);
     void startNote (const PendingEvent& e, int sampleOffset, juce::MidiBuffer& midi);
+    int  currentFireId = 0;
+
+    // Movements in progress: note shapes and gliding CC lanes. Each sends one
+    // value per pending event (note = kSweepTick, value = the slot) and books
+    // the next, so nothing here is spread over a buffer by hand.
+    static constexpr int kSweepTick = -2;
+    struct ActiveSweep
+    {
+        Sweep   sweep;
+        int     channel = 1;
+        int64_t start = 0, length = 0;
+        double  quarters = 1.0;
+        int     last = -1;           // last value sent
+        int     lane = -1;           // the CC lane it belongs to, -1 = a note shape
+        int     fireId = 0;
+        int     gen = 0;             // events of a replaced sweep are ignored
+        bool    used = false;        // a finished bend stays, to be centred by the next note
+    };
+    std::array<ActiveSweep, 24> sweeps {};
+    int sweepGen = 0;
+    void beginSweep   (const Sweep& sw, int channel, int64_t start, int64_t length, int lane);
+    void sweepTick    (const PendingEvent& e, int sampleOffset, juce::MidiBuffer& midi);
+    // Puts the bend and pressure of earlier steps back to rest.
+    void settleSweeps (int channel, int fireId, int sampleOffset, juce::MidiBuffer& midi);
+
+    std::array<int, 17> lastProgram { {} };     // per channel, -1 = none sent yet
+
+    // How often each step has played since the Act started, per drum lane
+    // (kOrphanLaneBit = the whole step): what a build-up counts. Unlike the
+    // play counters it runs on when a Block restarts the same Act.
+    std::array<std::array<int, 64>, kMaxDrumLanes + 1> accumCount { { {} } };
+    void clearAccumulators() { for (auto& row : accumCount) row.fill (0); }
+
+    // When each note was last heard, for the Played conditions: the last two
+    // columns it played in, in samples (the current one may be among them).
+    using HeardTimes = std::array<int64_t, 2>;
+    std::array<HeardTimes, 128> heardPitch {};
+    HeardTimes heardAny {};
+    void clearHeard();
+    void noteHeard (const Act& act, int pitch, int ticks);
+    bool wasHeard  (const Act& act, const TrigCondition& tc) const;
 
     // Mono-portamento book-keeping: last note-on pitch per channel, so a
     // sliding Mono note can emit a pitch-bend ramp from the previous pitch
@@ -328,7 +451,7 @@ private:
     int ccLastRaw = -1;
     int ccLastAct = -1;
     std::array<int, gridtheory::kNumCcLanes> ccLastSent {}, ccLastNum {}, ccLastCh {};
-    void emitCcLanes (const gridtheory::Act& act, int actIndex, int stepIdx,
+    void emitCcLanes (const gridtheory::Act& act, int actIndex, int raw,
                       int sampleOffset, juce::MidiBuffer& midi);
 
     int64_t currentSamplePosition = 0;
@@ -344,8 +467,9 @@ private:
     // boundary fires (see laneStepGroups in SeqHelpers.h). All bits otherwise.
     // clock: the lane step clock an act boundary belongs to (unity = the Act's
     // own grid; per-lane rate adds one walk per distinct clock).
-    struct Boundary { double eff; double base; int type; juce::uint32 laneMask;
-                      LaneClock clock; int voice = -1; }; // type 1 = block, 2 = act, 3 = canon voice
+    // lead: how much earlier than its beat it starts, for grace notes.
+    struct Boundary { double eff; double base; double lead; int raw; juce::uint32 laneMask;
+                      LaneClock clock; int voice = -1; };   // voice >= 0 = a canon voice
     std::vector<Boundary> boundaries;
 
     // Scratch for fireStep's per-note pitch resolution. It used to return a
@@ -356,6 +480,18 @@ private:
     // Host ppq of the Act boundary being executed (unswung): where the
     // chord track is read for Acts that follow it.
     double fireBoundaryPpq = 0.0;
+    double fireLead = 0.0;             // its Boundary::lead
+    int64_t fireBaseSample = 0;        // the same instant on the sample clock
+
+    // The section starts here: a step that wanted to start earlier (nudge,
+    // grace notes) plays now instead of never.
+    bool freshStart = true;
+
+    // The next Block cell from `from` on, and whether the Act plays on into it.
+    struct CellPeek { bool exists = false; double at = 0.0; bool sameAct = false, restarts = false; };
+    CellPeek peekBlockCell (double from) const;
+    bool songCellDue() const;
+    PLockResolved cellLocks() const;    // Block-cell and Song-cell locks now
 
     // Separate loops: the step assembled from them (ActVoices.h).
     GridStep loopScratch;
@@ -374,6 +510,7 @@ private:
         int pass = 0;                        // the voice's own pass, 1-based
         int raw  = 0;
         bool reverse = false;
+        bool otherwise = false;              // the condition failed: play the step's Otherwise
     };
 
     juce::Random random;
@@ -400,6 +537,12 @@ private:
     void renderWindow (double windowStart, double windowEnd, double ppqPosition,
                        double bpm, int numSamples, bool globalMute,
                        juce::MidiBuffer& outputMidi, juce::MidiBuffer* externalOnlyMidi);
+    // renderWindow, split at every control key so each acts from its own
+    // sample on. endsAtWrap: keys on the closing edge belong to the stretch
+    // after the host cycle wrap.
+    void renderStretch (double windowStart, double windowEnd, double ppqPosition,
+                        double bpm, int numSamples, bool globalMute, bool endsAtWrap,
+                        juce::MidiBuffer& outputMidi, juce::MidiBuffer* externalOnlyMidi);
     // reset() minus the sample clock and scheduled note-offs: used when a
     // host cycle wraps, so sounding notes end naturally.
     // keepTrigHistory: leave ratio/PRE/1ST/ONCE counters running (a host
@@ -442,7 +585,7 @@ private:
 
     // Sends every scheduled note-off and pending event due in the next
     // lookAheadSamples of the block, in time order.
-    void emitScheduledNoteOffs (int lookAheadSamples, juce::MidiBuffer& midi);
+    void emitScheduledNoteOffs (int lookAheadSamples, juce::MidiBuffer& midi, bool andNow = false);
     void emitAllNoteOffsNow    (juce::MidiBuffer& midi, int sampleOffset);
 
     // Tell the LFO engine when the active Act changed (audio thread only).

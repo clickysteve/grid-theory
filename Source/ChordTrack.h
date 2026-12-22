@@ -58,7 +58,8 @@ inline ChordAt chordTrackAt (const Act& src, double ppq)
     const int len = actLength (src);
     const double stepPpq = 4.0 / (double) juce::jlimit (1, 64, src.seqRateDivision);
     const long long raw = (long long) std::floor (juce::jmax (0.0, ppq) / stepPpq + 1.0e-9);
-    const int at = (int) (raw % len);
+    const auto times = stepTimes (src, len);     // chords can be held for longer than a step
+    const int at = times.any ? stepPosAt (src, (int) (raw % times.total), len, times).step : (int) (raw % len);
     for (int k = 0; k < len; ++k)
     {
         const auto& st = src.steps[(size_t) (((at - k) % len + len) % len)];

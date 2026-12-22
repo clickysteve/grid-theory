@@ -9,11 +9,11 @@ using namespace gridtheory;
 namespace
 {
     constexpr int kCellsPerPage = 16;
-    constexpr int kLabelWidth   = 68;
+    constexpr int kLabelWidth   = 88;
     constexpr int kPageTabW     = 24;
     constexpr int kPageTabH     = 16;
-    constexpr int kConfigChipW  = 56;
-    constexpr int kConfigChipH  = 16;
+    constexpr int kConfigChipW  = 78;
+    constexpr int kConfigChipH  = 20;
     constexpr int kConfigChipGap = 4;
 
     namespace ui = gridtheory::ui;
@@ -201,7 +201,7 @@ void BlockComponent::paint (juce::Graphics& g)
     g.fillAll (bgColour);
 
     g.setColour (labelColour);
-    g.setFont (ui::font (ui::Role::Caption, 11.0f));
+    g.setFont (ui::font (ui::Role::Caption, 13.0f));
     {
         const auto& blk = project.blocks[currentBlockIndex];
         juce::String hdr = "Block " + juce::String (currentBlockIndex + 1);
@@ -223,7 +223,7 @@ void BlockComponent::paint (juce::Graphics& g)
             g.setColour (ui::theme().badgeBg);
             g.fillRoundedRectangle (badge.toFloat(), ui::theme().cellRadius);
             g.setColour (ui::theme().badgeText);
-            g.setFont (ui::font (ui::Role::Caption, 10.0f, true));
+            g.setFont (ui::font (ui::Role::Caption, 12.0f, true));
             g.drawText ("FROZEN", badge, juce::Justification::centred);
         }
     }
@@ -237,9 +237,9 @@ void BlockComponent::paint (juce::Graphics& g)
         g.setColour (chipOutline);
         g.drawRoundedRectangle (r.toFloat().reduced (0.5f), ui::theme().cellRadius, 1.0f);
 
-        auto inner = r.reduced (5, 0);
-        const auto& labelFont = ui::font (ui::Role::Caption, 9.0f);
-        const auto& valueFont = ui::font (ui::Role::Mono, 10.0f);
+        auto inner = r.reduced (4, 0);
+        const auto& labelFont = ui::font (ui::Role::Caption, 12.0f);
+        const auto& valueFont = ui::font (ui::Role::Mono, 12.0f);
         // Wide (pixel) faces can't fit "rate" beside "1 bar": fall back to
         // the label's initial rather than letting the two overprint.
         const float need = juce::GlyphArrangement::getStringWidth (labelFont, label)
@@ -290,10 +290,10 @@ void BlockComponent::paint (juce::Graphics& g)
                 // Inert tab — dimmer outline, dimmer text.
                 g.setColour (emptyOutline.withAlpha (0.25f));
                 g.drawRoundedRectangle (r.toFloat(), T.cellRadius, 1.0f);
-                g.setColour (labelMuted.withAlpha (0.35f));
+                g.setColour (labelMuted.withAlpha (0.65f));
             }
             char c = (char) ('A' + p);
-            g.setFont (ui::font (ui::Role::Mono, 10.0f));
+            g.setFont (ui::font (ui::Role::Mono, 12.0f));
             g.drawText (juce::String::charToString ((juce_wchar) c),
                         r, juce::Justification::centred);
         }
@@ -336,7 +336,7 @@ void BlockComponent::paint (juce::Graphics& g)
         {
             auto fill = inactive ? stampFill.withAlpha (inactiveAlpha) : stampFill.get();
             drawStampCell (g, r.toFloat(), fill);
-            g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText.get());
+            g.setColour (inactive ? ui::theme().textDim : stampText.get());
             // Big, bold letter — was 14pt regular; now 22pt bold so the Act
             // identity jumps out at a glance.
             g.setFont (ui::uiFont (22.0f, true));
@@ -396,8 +396,8 @@ void BlockComponent::paint (juce::Graphics& g)
         if (! cell.pLocks.empty())
         {
             g.setColour (inkOnStamp ? stampText.get() : ui::theme().cellLock);
-            g.setFont (ui::font (ui::Role::Mono, 9.0f, true));
-            g.drawText (gridtheory::lockSummary (cell.pLocks), r.reduced (3, 1).removeFromTop (11),
+            g.setFont (ui::font (ui::Role::Mono, 11.0f, true));
+            g.drawText (gridtheory::lockSummary (cell.pLocks), r.reduced (3, 1).removeFromTop (14),
                         juce::Justification::topLeft, false);
         }
 
@@ -406,8 +406,8 @@ void BlockComponent::paint (juce::Graphics& g)
         {
             const juce::String label = gridtheory::trigConditionLabel (cell.trig, true);
             g.setColour (inkOnStamp ? stampText.get() : trigColour.get());
-            g.setFont (ui::font (ui::Role::Mono, 9.0f));
-            g.drawText (label, r.withTrimmedTop (r.getHeight() - 14),
+            g.setFont (ui::font (ui::Role::Mono, 11.0f));
+            g.drawText (label, r.withTrimmedTop (r.getHeight() - 17),
                         juce::Justification::centredBottom);
         }
 
@@ -415,12 +415,12 @@ void BlockComponent::paint (juce::Graphics& g)
         bool hl = (cellGlobalIdx == playheadCell);
         juce::Colour numColour = hl ? playheadOutln.get()
                                     : (inactive ? (ui::theme().oneBit ? ui::theme().textDim
-                                                                      : labelMuted.withAlpha (0.4f))
+                                                                      : labelMuted.withAlpha (0.75f))
                                                 : labelMuted.get());
         g.setColour (numColour);
-        g.setFont (ui::font (ui::Role::Mono, 10.0f));
+        g.setFont (ui::font (ui::Role::Mono, 12.0f));
         g.drawText (juce::String (cellGlobalIdx + 1),
-                    r.getX(), r.getBottom() + 2, r.getWidth(), 14,
+                    r.getX(), r.getBottom() + 2, r.getWidth(), 16,
                     juce::Justification::centred);
     }
 }

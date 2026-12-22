@@ -3,6 +3,8 @@
 
 #include <cmath>
 #include <juce_core/juce_core.h>
+#include "../Source/StepValues.h"
+#include "../Source/StepExplain.h"
 #include "Controllers/LaunchpadProtocol.h"
 #include "Controllers/LaunchpadSurface.h"
 #include "Controllers/LinnStrumentLights.h"
@@ -944,6 +946,87 @@ int main()
         CHECK (r.s.takeAnnouncement() == "GATE", "NOTE parameter change");
         r.tap (95);   // ACTS
         CHECK (r.s.takeAnnouncement() == "ACTS", "Act-wide views carry no letter");
+    }
+
+    // --- Step values, shared by the NOTE view and the value strip ---
+    {
+        GridStep st;
+        Note a, b; a.pitch = 36; b.pitch = 38; a.velocity = b.velocity = 0.8f;
+        st.notes = { a, b };
+        applyNoteParam (st, NoteParam::Velocity, 38, 0.3f);
+        CHECK (st.notes[0].velocity == 0.8f && st.notes[1].velocity == 0.3f, "a drum value touches its lane only");
+        applyNoteParam (st, NoteParam::Slide, -1, 0.0f, true);
+        CHECK (st.notes[0].slide && st.notes[1].slide, "slide toggles as one");
+        for (int lvl = 1; lvl <= 7; ++lvl)
+        {
+            applyNoteParam (st, NoteParam::Cond, -1, (float) lvl);
+            CHECK (noteParamValue (st, NoteParam::Cond, -1) == (float) lvl, "every condition level reads back as itself");
+        }
+        // Level 3 is the second of two passes, not both.
+        const auto second = condForLevel (3);
+        CHECK (! recurrenceFires (second, 1) && recurrenceFires (second, 2) && ! recurrenceFires (second, 3), "2:2 plays every second pass");
+        for (auto p : { NoteParam::Velocity, NoteParam::Gate, NoteParam::Chance, NoteParam::Nudge, NoteParam::Ratchet, NoteParam::Cond })
+            for (float h : { 0.0f, 0.2f, 0.5f, 0.8f, 1.0f })
+            {
+                const float v = noteParamFromHeight (p, h);
+                CHECK (std::abs (noteParamFromHeight (p, noteParamHeight (p, v) - 0.001f) - v) < 0.02f
+                       || p == NoteParam::Ratchet || p == NoteParam::Cond, "height and value agree");
+            }
+        CHECK (noteParamFromHeight (NoteParam::Nudge, 0.52f) == 0.0f, "nudge catches at on time");
+    }
+
+    // --- Explaining a step ---
+    {
+        auto act = std::make_unique<Act>();
+        act->mode = Mode::Poly;
+        act->length = 16;
+        Note n; n.pitch = 60; n.velocity = 1.0f; n.gate = 1.0f; n.probability = 1.0f;
+        act->steps[0].notes = { n };
+        auto says = [&] (const char* t, int step = 0) { return describeStep (*act, step, 0).contains (t); };
+        auto& st = act->steps[0];
+        CHECK (says ("C4, step 1") && says ("Plays every time.") && says ("Velocity 127, lasts 1 step."), "a plain note");
+        st.trig.type = TrigConditionType::Recurrence; st.trig.ratioM = 4; st.trig.ratioN = 0b0101;
+        st.notes[0].probability = 0.6f;
+        CHECK (says ("Plays on passes 1 and 3 of every 4, and then 60% of the time."), "passes and chance");
+        st.trig.ratioN = 0;
+        CHECK (says ("Never plays"), "no pass ticked");
+        st.trig.type = TrigConditionType::Ratio; st.trig.ratioN = 2; st.trig.ratioM = 4; st.notes[0].probability = 1.0f;
+        CHECK (says ("Plays on the first 2 passes of every 4."), "Ratio is the first N of M");
+        st.trig = {};
+        st.pLocks = { { plock_id::transpose, 12.0f } };
+        CHECK (says ("Sounds an octave higher."), "an octave up");
+        st.trig.type = TrigConditionType::Played; st.trig.ratioN = 48; st.trig.ratioM = 1;
+        st.pLocks = { { plock_id::elseDeg, 2.0f }, { plock_id::elseVel, 0.6f }, { plock_id::ticks, 3.0f }, { plock_id::skip, 4.0f } };
+        CHECK (says ("only if C3 played on the step before") && says ("Otherwise it plays 2 scale steps higher, softer.")
+               && says ("Every 4th pass this step is left out.") && says ("The step is 3 steps long"), "listening, otherwise, long and skipped");
+        st.trig = {};
+        st.pLocks = { { plock_id::accDeg, 1.0f }, { plock_id::accLimit, 3.0f }, { plock_id::orn, 1.0f }, { plock_id::shape, 1.0f },
+                      { plock_id::channel, 5.0f }, { plock_id::program, 11.0f }, { plock_id::move, 1.0f }, { plock_id::chance, 0.4f } };
+        CHECK (says ("Each time it plays: 1 scale step up. After 3 it starts again.") && says ("A soft hit comes just before it.")
+               && says ("The pitch bend swells") && says ("MIDI channel 5") && says ("program 12") && says ("Repeats the note before it")
+               && says ("40% of the time"), "build-up, ornament, shape, order and locks");
+        st.pLocks = { { plock_id::skip, 1.0f } };
+        CHECK (says ("Never plays: the step is skipped."), "always skipped");
+        st.pLocks.clear();
+        st.ratchetCount = 3; st.ratchetFade = -50; st.timingNudge = 0.25f;
+        CHECK (says ("Hits 3 times, dying away.") && says ("Plays 25% of a step late."), "ratchet and nudge");
+        st.muted = true;
+        CHECK (says ("Never plays: the step is muted."), "muted");
+        st.muted = false;
+        act->loops.rhythmLen = 8;
+        act->steps[9].notes = { n };
+        CHECK (says ("starts again after step 8", 9), "past the rhythm loop");
+        act->loops = {};
+        act->chanceSeed = 5; act->chanceLoop = 4; st.notes[0].probability = 0.5f;
+        CHECK (says ("repeat every 4 passes"), "locked chance");
+        act->mode = Mode::Drum;
+        st = {}; n.pitch = act->drum.lanes.empty() ? 36 : act->drum.lanes[0].midiNote; st.notes = { n };
+        if (! act->drum.lanes.empty())
+        {
+            CHECK (describeStep (*act, 0, 0).startsWith (act->drum.lanes[0].name) && ! says ("lasts"), "a drum by name, without a length");
+            act->drum.lanes[0].muted = true;
+            CHECK (says ("this drum is muted"), "muted drum");
+        }
     }
 
     if (failures == 0) { std::cout << "all launchpad tests passed\n"; return 0; }

@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.22)
 #   0.3.1  README split into usage guide (README.md) + build instructions
 #          (BUILDING.md), local paths scrubbed
 # -----------------------------------------------------------------------------
-project(GridTheory VERSION 0.20.0 LANGUAGES C CXX)
+project(GridTheory VERSION 0.24.1 LANGUAGES C CXX)
 # NB: C is required alongside CXX because juce_graphics pulls in SheenBidi,
 # which is a C library. Without `C` here, CMake never generates a C compile
 # rule and the linker chokes on the missing juce_graphics_Sheenbidi.c.o.
@@ -128,6 +128,10 @@ function(grid_theory_configure_target T)
             Source/Generators.cpp
             Source/Breakery.cpp
             Source/MidiExport.cpp
+            Source/MidiTake.cpp
+            Source/MidiImport.cpp
+            Source/AsHeard.cpp
+            Source/PluginEditorMidi.cpp
             Source/Controllers/ControllerHub.cpp
             Source/Controllers/LaunchpadSurface.cpp
             Source/Controllers/LinnStrumentGrid.cpp
@@ -334,6 +338,9 @@ add_executable(SequencerSongTests EXCLUDE_FROM_ALL
     Source/LFOEngine.cpp
     Source/PatternHelpers.cpp
     Source/MidiExport.cpp
+    Source/MidiTake.cpp
+    Source/MidiImport.cpp
+    Source/AsHeard.cpp
     Source/Generators.cpp
     Source/Breakery.cpp
 )
