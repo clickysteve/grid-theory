@@ -28,6 +28,7 @@ public:
     int  getCurrentActIndex() const { return currentActIndex; }
 
     std::function<void (int)> onActSelected;
+    int  actAt (juce::Point<int> pos) const { return chipAt (pos); }   // -1 = none
 
     // Right-click on a chip: UI binds these callbacks to the processor's
     // clipboard API. Kept as std::function rather than direct processor

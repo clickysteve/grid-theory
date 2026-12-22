@@ -1,5 +1,6 @@
 // ControllerHub.cpp
 
+#include "../StepValues.h"
 #include "ControllerHub.h"
 #include "../PluginProcessor.h"
 #include "../ChordTrack.h"
@@ -1234,29 +1235,7 @@ void ControllerHub::apply (const Command& c)
         case T::SetStepParam:
             edit ("lp-note", [&] (Act& a)
             {
-                auto& st = a.steps[(size_t) step];
-                const int filter = c.pitch;
-                auto forNotes = [&] (auto&& fn) { for (auto& n : st.notes) if (filter < 0 || n.pitch == filter) fn (n); };
-                switch ((launchpad::NoteParam) c.value)
-                {
-                    case launchpad::NoteParam::Velocity: forNotes ([&] (Note& n) { n.velocity    = juce::jlimit (0.01f, 1.0f, c.f); }); break;
-                    case launchpad::NoteParam::Gate:     forNotes ([&] (Note& n) { n.gate        = juce::jlimit (0.05f, 1.0f, c.f); }); break;
-                    case launchpad::NoteParam::Chance:   forNotes ([&] (Note& n) { n.probability = juce::jlimit (0.0f, 1.0f, c.f); }); break;
-                    case launchpad::NoteParam::Nudge:    st.timingNudge  = juce::jlimit (-0.5f, 0.5f, c.f); break;
-                    case launchpad::NoteParam::Ratchet:  st.ratchetCount = juce::jlimit (1, 8, (int) std::lround (c.f));
-                                                             if (st.ratchetCount == 1) st.ratchetSpan = 1;
-                                                             break;
-                    case launchpad::NoteParam::Cond:     st.trig = launchpad::condForLevel ((int) std::lround (c.f)); break;
-                    case launchpad::NoteParam::Slide:
-                    {
-                        bool any = false;
-                        forNotes ([&] (Note& n) { any = any || n.slide; });
-                        const bool on = c.flag ? ! any : c.f > 0.5f;
-                        forNotes ([&] (Note& n) { n.slide = on; });
-                        break;
-                    }
-                    case launchpad::NoteParam::Mute:     st.muted = c.flag ? ! st.muted : c.f > 0.5f; break;
-                }
+                applyNoteParam (a.steps[(size_t) step], (launchpad::NoteParam) c.value, c.pitch, c.f, c.flag);
             });
             break;
 
@@ -1305,8 +1284,9 @@ void ControllerHub::apply (const Command& c)
                     case launchpad::LfoField::Depth:  l.depth  = juce::jlimit (-1.0f, 1.0f, c.f); break;
                     case launchpad::LfoField::Target:
                     {
-                        static const char* ids[] { "", lfo_target::velocity, lfo_target::gate, lfo_target::probability };
-                        l.internalTargetParamID = ids[juce::jlimit (0, 3, c.step)];
+                        static const char* ids[] { "", lfo_target::velocity, lfo_target::gate, lfo_target::probability,
+                                                    lfo_target::pitch, lfo_target::ratchet, lfo_target::strum };
+                        l.internalTargetParamID = ids[juce::jlimit (0, 6, c.step)];
                         // A target with no depth does nothing: give it some.
                         if (l.internalTargetParamID.isNotEmpty() && std::abs (l.depth) < 1.0e-4f) l.depth = 0.5f;
                         break;

@@ -25,6 +25,7 @@ struct TrigEvalState
     bool prevFired      = false; // did the same cell fire on its previous evaluation?
     bool onceFiredEver  = false; // session-level flag for ONCE conditions
     bool fillActive     = false; // FILL engaged (button / host "fill" param)
+    bool heardNote      = true;  // the note Played / NotPlayed listens for was heard
 };
 
 // Returns true if the trig fires. Updates the onceFiredEver flag as a side
@@ -77,6 +78,9 @@ inline bool evaluateTrig (const TrigCondition& tc,
 
         // Same counter as Ratio: the ticked passes of a 1..8 pass cycle.
         case TrigConditionType::Recurrence: return recurrenceFires (tc, state.playCount);
+
+        case TrigConditionType::Played:    return state.heardNote;
+        case TrigConditionType::NotPlayed: return ! state.heardNote;
     }
     return true;
 }

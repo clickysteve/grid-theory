@@ -209,12 +209,9 @@ public:
             g.drawRoundedRectangle (r, 6.0f, 1.0f);
         }
 
-        static const auto& titleFontC = *new juce::Font (juce::FontOptions (12.0f, juce::Font::bold));
-        static const auto& bigFontC = *new juce::Font (juce::FontOptions (15.0f, juce::Font::bold));
-        static const auto& smallFontC = *new juce::Font (juce::FontOptions (11.0f));
-        const juce::Font& titleFont = oneBit ? gui::font (gui::Role::Ui, 12.0f, true) : titleFontC;
-        const juce::Font& bigFont   = oneBit ? gui::font (gui::Role::Ui, 16.0f, true) : bigFontC;
-        const juce::Font& smallFont = oneBit ? gui::font (gui::Role::Ui, 11.0f) : smallFontC;
+        const auto& titleFont = gui::font (gui::Role::Ui, 14.0f, true);
+        const auto& bigFont   = gui::font (gui::Role::Ui, 16.0f, true);
+        const auto& smallFont = gui::font (gui::Role::Ui, 13.5f);
 
         g.setFont (titleFont);
         g.setColour (oneBit ? T.text : juce::Colour (0xFF8FD8FF));
@@ -229,7 +226,7 @@ public:
         if (data.hasStep)
         {
             g.setFont (titleFont);
-            g.setColour (oneBit ? T.textMuted : juce::Colour (0xFF9A9A9A));
+            g.setColour (oneBit ? T.textMuted : juce::Colour (0xFFB4B4B4));
             juce::String s = "STEP " + juce::String (data.step + 1);
             if (data.noteCount > 1) s << "  (" << data.noteCount << " notes)";
             g.drawText (s, stepHeader, juce::Justification::centredLeft, false);
@@ -237,11 +234,11 @@ public:
         if (! data.hasNote)
         {
             g.setFont (smallFont);
-            g.setColour (oneBit ? T.textMuted : juce::Colour (0xFF8A8A8A));
+            g.setColour (oneBit ? T.textMuted : juce::Colour (0xFFB4B4B4));
             g.drawFittedText (data.hasStep ? "No note picked on this step.\nShift-click a note to inspect it."
                                            : "Shift-click a note to inspect it.\n\nPlacing a note or right-clicking "
                                              "one also shows it here.",
-                              hintArea, juce::Justification::centredTop, 5);
+                              hintArea, juce::Justification::centredTop, 6);
         }
     }
 
@@ -278,7 +275,7 @@ public:
         }
         else
         {
-            hintArea = r.removeFromTop (60);
+            hintArea = r.removeFromTop (118);
         }
 
         stepHeader = r.removeFromTop (18);

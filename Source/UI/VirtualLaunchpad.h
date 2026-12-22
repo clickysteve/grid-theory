@@ -24,7 +24,7 @@
 namespace gridtheory
 {
 
-class VirtualLaunchpad : public juce::Component, private juce::Timer
+class VirtualLaunchpad : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
     std::function<void()> onClose;
@@ -95,9 +95,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        static const auto& titleFont = *new juce::Font (juce::FontOptions (13.0f, juce::Font::bold));
-        static const auto& hintFont = *new juce::Font (juce::FontOptions (11.0f));
-        static const auto& padFont = *new juce::Font (juce::FontOptions (8.5f, juce::Font::bold));
+        static const auto& padFont = *new juce::Font (juce::FontOptions ("Arial", 10.0f, juce::Font::bold));
 
         // 1-bit themes theme the chrome only: the pads below show the real
         // LED colours, because this panel mirrors the hardware.
@@ -115,13 +113,13 @@ public:
         {
             auto top = r.removeFromTop (22);
             g.setColour (oneBit ? T.text : juce::Colours::white.withAlpha (0.9f));
-            g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 13.0f, true) : titleFont);
+            g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 14.0f, true));
             g.drawText (viewShown, top.withTrimmedRight (120), juce::Justification::centredLeft);
         }
         if (g.getClipBounds().intersects (hintArea))
         {
-            g.setColour (oneBit ? T.textMuted : juce::Colours::white.withAlpha (0.55f));
-            g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 11.0f) : hintFont);
+            g.setColour (oneBit ? T.textMuted : juce::Colours::white.withAlpha (0.75f));
+            g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 13.0f));
             g.drawFittedText (hintShown, hintArea, juce::Justification::topLeft, 5, 1.0f);
         }
 
@@ -155,16 +153,26 @@ public:
             {
                 const float lum = col.getPerceivedBrightness();
                 g.setColour (lit && lum > 0.55f ? juce::Colours::black.withAlpha (0.8f)
-                                                : juce::Colours::white.withAlpha (lit ? 0.95f : 0.6f));
-                g.drawFittedText (p.label, p.bounds.reduced (1), juce::Justification::centred, 1, 0.5f);
+                                                : juce::Colours::white.withAlpha (lit ? 0.95f : 0.8f));
+                if (const int dir = arrowFor (p.label); dir >= 0)
+                {
+                    // Up, down, left, right, as on the real buttons.
+                    juce::Path a;
+                    a.addTriangle (0.0f, -4.0f, 5.0f, 4.0f, -5.0f, 4.0f);
+                    static constexpr float turn[] = { 0.0f, 0.5f, 0.75f, 0.25f };
+                    g.fillPath (a, juce::AffineTransform::rotation (juce::MathConstants<float>::twoPi * turn[dir])
+                                       .translated (b.getCentreX(), b.getCentreY()));
+                }
+                else
+                    g.drawFittedText (p.label, p.bounds, juce::Justification::centred, 1, 0.5f);
             }
         }
 
         if (g.getClipBounds().intersects (footArea))
         {
-            g.setColour (oneBit ? T.textMuted : juce::Colours::white.withAlpha (0.4f));
-            g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 11.0f) : hintFont);
-            g.drawFittedText (footShown, footArea, juce::Justification::topLeft, 3, 1.0f);
+            g.setColour (oneBit ? T.textMuted : juce::Colours::white.withAlpha (0.7f));
+            g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 13.0f));
+            g.drawFittedText (footShown, footArea, juce::Justification::topLeft, 5, 1.0f);
         }
     }
 
@@ -264,6 +272,16 @@ private:
     }
 
     // Short label for each labelled button on this model (nullptr = none).
+    juce::String getTooltip() override
+    {
+        return hintArea.isEmpty() ? hintShown + "\n" + footShown : footShown;
+    }
+
+    static int arrowFor (juce::StringRef label)
+    {
+        return juce::StringArray { "UP", "DOWN", "LEFT", "RIGHT" }.indexOf (label);
+    }
+
     static const char* labelFor (launchpad::Model m, int id)
     {
         using B = launchpad::Button;
@@ -315,8 +333,9 @@ private:
 
         auto r = getLocalBounds().reduced (6);
         r.removeFromTop (26);
-        hintArea = r.removeFromTop (58);
-        footArea = r.removeFromBottom (44);   // moved under the pads below
+        // In a short window the pads need the room: the hint is then only in
+        // the hover text.
+        hintArea = r.getHeight() >= 260 ? r.removeFromTop (58) : juce::Rectangle<int>();
 
         int x0 = 99, x1 = -1, y0 = 99, y1 = -1;
         for (int y = 0; y <= 10; ++y)
@@ -332,7 +351,10 @@ private:
         const int cell = juce::jmax (8, juce::jmin ((r.getWidth() - 12) / cols, (r.getHeight() - 12) / rows));
         bodyArea = juce::Rectangle<int> (cell * cols + 12, cell * rows + 12).withCentre (r.getCentre())
                        .withY (r.getY());
-        footArea = footArea.withY (bodyArea.getBottom() + 8);
+        // How to hold a pad: under the pads when there is room, and always in
+        // the hover text. The pads get the space first.
+        footArea = r.withTop (bodyArea.getBottom() + 8);
+        if (footArea.getHeight() < 90) footArea = {};
         const int gap = juce::jmax (1, cell / 12);
         for (int y = y0; y <= y1; ++y)
             for (int x = x0; x <= x1; ++x)

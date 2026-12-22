@@ -142,6 +142,53 @@ inline int applyTransportMode (int rawIdx, int length, TransportMode mode)
 // boundary carries it. That is also how a non-polymetric reader can tell the
 // primary group apart.
 
+namespace plock_id
+{
+    constexpr const char* velocity  = "velocity";   // override: absolute 0..1
+    constexpr const char* gate      = "gate";       // override: absolute 0..1
+    constexpr const char* transpose = "transpose";  // offset: semis, added
+    constexpr const char* octave    = "octave";     // offset: semis * 12
+    constexpr const char* ratchet   = "ratchet";    // override: 1..8
+    constexpr const char* degree    = "degree";     // offset: steps of the Act's scale, added
+
+    constexpr const char* strum     = "strum";      // override: -1..1 of a step, a chord's spread
+    constexpr const char* channel   = "channel";    // override: 1..16
+    constexpr const char* program   = "program";    // 0..127, sent before the note
+    constexpr const char* chance    = "chance";     // override: absolute 0..1
+    constexpr const char* swing     = "swing";      // override: 0..1, Block and Song cells only
+
+    // How long the step lasts (StepTimes below).
+    constexpr const char* ticks     = "ticks";      // 1..8 grid steps
+    constexpr const char* skip      = "skip";       // left out on the last of every N passes, 1 = always
+
+    // Step only, see StepFx.h.
+    constexpr const char* accDeg    = "acc.deg";
+    constexpr const char* accVel    = "acc.vel";
+    constexpr const char* accLimit  = "acc.limit";
+    constexpr const char* accMode   = "acc.mode";
+    constexpr const char* elseVel   = "else.vel";
+    constexpr const char* elseDeg   = "else.deg";
+    constexpr const char* elsePitch = "else.pitch";
+    constexpr const char* orn       = "orn";
+    constexpr const char* ornSize   = "orn.size";
+    constexpr const char* ornPitch  = "orn.pitch";
+    constexpr const char* shape     = "shape";
+    constexpr const char* shapeDest = "shape.dest";
+    constexpr const char* shapeAmt  = "shape.amt";
+    constexpr const char* glide     = "glide";      // the velocity lock slides to the next one
+    constexpr const char* move      = "move";       // PitchMove, see ActVoices.h
+}
+
+// The locks that replace a setting, as opposed to the step's extras.
+inline bool isPlainLock (const juce::String& id)
+{
+    for (auto* k : { plock_id::velocity, plock_id::gate, plock_id::transpose, plock_id::octave, plock_id::ratchet,
+                     plock_id::degree, plock_id::strum, plock_id::channel, plock_id::program, plock_id::chance,
+                     plock_id::swing, plock_id::glide })
+        if (id == k) return true;
+    return false;
+}
+
 constexpr int          kMaxDrumLanes  = 16;
 constexpr int          kOrphanLaneBit = 16;
 constexpr juce::uint32 kAllLanesMask  = 0xFFFFFFFFu;
@@ -170,8 +217,264 @@ inline int actTransport (const Act& act, int raw, int length)
     return g * applyTransportMode (whole, length / g, act.transportMode) + (raw - whole * g);
 }
 
+
+// ---------------------------------------------------------------------------
+// Steps of unequal length, and steps that are left out
+// ---------------------------------------------------------------------------
+//
+// A step normally lasts one step of the grid. It can last 2..8 of them
+// (plock_id::ticks) or be left out so the loop gets shorter (plock_id::skip),
+// always or on the last of every N passes. Both are the same thing to a
+// playhead: how many grid steps to stay. stepPosAt is the only place that
+// turns a raw count into a step; anything that shows or plays a position goes
+// through it. Drum lanes with a loop length of their own keep even steps.
+
+struct StepTimes
+{
+    std::array<juce::uint8, 64> ticks {}, every {};
+    bool any   = false;
+    int  period = 1;                     // steps in one pass (PingPong counts its middle twice)
+    int  cycle = 1;                      // passes until the skips repeat
+    std::array<int, 24> passLen {};      // grid steps in each of those passes
+    int  total = 1;                      // and in all of them
+};
+
+// Raw steps after which a plain transport starts over.
+inline int plainPeriod (const Act& act, int length)
+{
+    if (act.transportMode != TransportMode::PingPong) return juce::jmax (1, length);
+    const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    return g * juce::jmax (1, 2 * (length / g - 1));
+}
+
+inline bool skippedOnPass (const StepTimes& t, int step, int pass)
+{
+    const int n = t.every[(size_t) step];
+    return n > 0 && pass % n == n - 1;
+}
+
+inline StepTimes stepTimes (const Act& act, int length)
+{
+    StepTimes t;
+    length = juce::jlimit (1, 64, length);
+    for (int s = 0; s < length; ++s)
+    {
+        t.ticks[(size_t) s] = 1;
+        for (const auto& pl : act.steps[(size_t) s].pLocks)
+        {
+            const int v = (int) std::lround (juce::jlimit (0.0f, 8.0f, pl.value));
+            if (pl.paramID == plock_id::ticks)     t.ticks[(size_t) s] = (juce::uint8) juce::jmax (1, v);
+            else if (pl.paramID == plock_id::skip) t.every[(size_t) s] = (juce::uint8) (v == 5 ? 4 : v == 7 ? 8 : v);
+        }
+        if (t.ticks[(size_t) s] != 1 || t.every[(size_t) s] != 0) t.any = true;
+    }
+    t.period = plainPeriod (act, length);
+    t.passLen[0] = t.total = t.period;
+    if (! t.any) return t;
+
+    for (int s = 0; s < length; ++s)
+        if (t.every[(size_t) s] > 1) t.cycle = std::lcm (t.cycle, (int) t.every[(size_t) s]);   // 1,2,3,4,6,8: 24 at most
+
+    const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    const int whole = length / g;
+    for (int tries = 0; tries < 2; ++tries)
+    {
+        t.total = 0;
+        for (int p = 0; p < t.cycle; ++p)
+        {
+            int len = 0;
+            for (int s = 0; s < length; ++s)
+            {
+                if (skippedOnPass (t, s, p)) continue;
+                const bool twice = act.transportMode == TransportMode::PingPong && s / g > 0 && s / g < whole - 1;
+                len += (twice ? 2 : 1) * t.ticks[(size_t) s];
+            }
+            t.passLen[(size_t) p] = len;
+            t.total += len;
+        }
+        if (t.total > 0) return t;
+        t.every.fill (0);                // everything skipped: play it all instead
+    }
+    return t;
+}
+
+struct StepPos
+{
+    int step = 0;
+    int offset = 0;                      // grid steps into it: only 0 plays
+    int ticks = 1;                       // how long it lasts
+    int pass = 0;                        // times round, from 0
+};
+
+// One step through the transport, `virt` steps from the start.
+inline int orderedStep (const Act& act, int virt, int length, bool reverse)
+{
+    const int idx = juce::jlimit (0, length - 1, actTransport (act, virt, length));
+    if (! reverse) return idx;
+    const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    return g * (length / g - 1 - idx / g) + idx % g;
+}
+
+// Calls f (step, ticks) for every step pass number `pass` plays, in order,
+// until f returns false. One pass at a time because Random has to shuffle the
+// whole pass to know any of it: asking step by step costs far too much on the
+// audio thread.
+template <typename Fn>
+inline void walkPass (const Act& act, int length, const StepTimes& t, int pass, bool reverse, Fn&& f)
+{
+    const int inCycle = ((pass % t.cycle) + t.cycle) % t.cycle;
+    const int g = length % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+    const bool shuffled = act.transportMode == TransportMode::Random;
+    int perm[64];
+    if (shuffled)
+    {
+        // The same shuffle as applyTransportMode, all of it.
+        const int n = length / g;
+        juce::Random r ((juce::int64) pass * 0x9E3779B1 + (juce::int64) n * 17);
+        for (int i = 0; i < n; ++i) perm[i] = i;
+        for (int i = n - 1; i > 0; --i) std::swap (perm[i], perm[r.nextInt (i + 1)]);
+    }
+    for (int i = 0; i < t.period; ++i)
+    {
+        int s;
+        if (shuffled)
+        {
+            const int whole = perm[i / g];
+            s = g * (reverse ? length / g - 1 - whole : whole) + i % g;
+        }
+        else
+            s = orderedStep (act, pass * t.period + i, length, reverse);
+        if (skippedOnPass (t, s, inCycle)) continue;
+        if (! f (s, (int) t.ticks[(size_t) s])) return;
+    }
+}
+
+inline StepPos stepPosAt (const Act& act, int raw, int length, const StepTimes& t, bool reverse = false)
+{
+    StepPos p;
+    if (! t.any)
+    {
+        p.step = orderedStep (act, raw, length, reverse);
+        p.pass = floorDiv (raw, t.period);
+        return p;
+    }
+    const int round = floorDiv (raw, t.total);
+    int left = raw - round * t.total, pass = 0;
+    while (pass < t.cycle - 1 && left >= t.passLen[(size_t) pass]) left -= t.passLen[(size_t) pass++];
+    p.pass = round * t.cycle + pass;
+    walkPass (act, length, t, p.pass, reverse, [&] (int s, int ticks)
+    {
+        p.step  = s;
+        p.ticks = ticks;
+        if (left < ticks) { p.offset = left; return false; }
+        left -= ticks;
+        return true;
+    });
+    return p;
+}
+
+inline StepPos stepPosAt (const Act& act, int raw, int length)
+{ return stepPosAt (act, raw, length, stepTimes (act, length)); }
+
 // The original step a grid step belongs to (velocity curves accent these).
 inline int accentStep (const Act& act, int step) { return step / gridSplitOf (act); }
+
+// ---------------------------------------------------------------------------
+// Bars
+// ---------------------------------------------------------------------------
+
+// The host's bar. barPpq is its length in quarter notes; anchorPpq is where
+// the bar lines sit relative to ppq 0, which is only non-zero after a bar of
+// another length earlier in the song.
+struct BarGrid
+{
+    int    num = 4, den = 4;
+    double barPpq = 4.0;
+    double anchorPpq = 0.0;
+};
+
+inline BarGrid barGridFor (int num, int den)
+{
+    BarGrid b;
+    if (num >= 1 && num <= 64 && den >= 1 && den <= 64)
+    {
+        b.num = num; b.den = den;
+        b.barPpq = 4.0 * (double) num / (double) den;
+    }
+    return b;
+}
+
+// With the start of the current bar, as the host reports it. A bar start that
+// does not contain the position is ignored rather than trusted.
+inline BarGrid barGridFor (int num, int den, double barStartPpq, double ppq)
+{
+    BarGrid b = barGridFor (num, den);
+    if (barStartPpq > ppq + 1.0e-3 || barStartPpq < ppq - b.barPpq - 1.0e-3) return b;
+    const double a = barStartPpq - std::floor (barStartPpq / b.barPpq) * b.barPpq;
+    if (a > 1.0e-3 && b.barPpq - a > 1.0e-3) b.anchorPpq = std::round (a * 960.0) / 960.0;
+    return b;
+}
+
+// Length of one Block cell. Rate 1 is a whole bar, whatever the time
+// signature; the others are note values (4 = a quarter note).
+inline double blockCellPpq (const Block& block, double barPpq)
+{
+    return block.seqRateDivision <= 1 ? barPpq : 4.0 / (double) block.seqRateDivision;
+}
+
+// ---------------------------------------------------------------------------
+// Host automation
+// ---------------------------------------------------------------------------
+
+// Offsets on top of whatever the pattern says, from the plugin's automatable
+// parameters. The defaults change nothing.
+struct LiveMods
+{
+    int   semis    = 0;        // Mono / Poly / Arp
+    int   degrees  = 0;        // scale steps, likewise
+    float density  = 1.0f;     // 0..1, see densityWeight
+    float chance   = 1.0f;     // multiplies every note's chance
+    float velocity = 1.0f;     // multiplies
+    float length   = 1.0f;     // multiplies
+    float swing    = 0.0f;     // added to the Act's swing
+    int   act      = -1;       // Act to play, -1 = leave it alone
+};
+
+// How much a note matters, 0..1: strong beats and loud notes most, with a
+// little per-step variety so equal notes do not all go at once. A note plays
+// while its weight is at least 1 - density, so sweeping the density up only
+// ever adds notes, and it is the same ones every time.
+inline float densityWeight (const Act& act, int step, float velocity)
+{
+    const int g = gridSplitOf (act);
+    float metric = 0.0f;
+    if (step % g == 0)
+    {
+        const int s = step / g;
+        metric = s % 16 == 0 ? 1.0f : s % 8 == 0 ? 0.85f : s % 4 == 0 ? 0.7f : s % 2 == 0 ? 0.4f : 0.15f;
+    }
+    const auto h = (juce::uint32) (step + 1) * 2654435761u;
+    const float variety = (float) (h >> 16) / 65536.0f;
+    return 0.55f * metric + 0.3f * juce::jlimit (0.0f, 1.0f, velocity) + 0.15f * variety;
+}
+
+inline bool densityKeeps (const Act& act, int step, float velocity, float density)
+{
+    if (density >= 0.999f) return true;
+    if (density <= 0.001f) return false;
+    return densityWeight (act, step, velocity) >= 1.0f - density;
+}
+
+// The Act's swing with the automated amount on top. Lanes with a swing of
+// their own keep it.
+// cellSwing: a Block or Song cell's lock, < 0 = none.
+inline float modSwing (const Act& act, float groupSwing, float add, float cellSwing = -1.0f)
+{
+    if (cellSwing >= 0.0f && groupSwing == juce::jlimit (0.0f, 1.0f, act.microTiming))
+        return juce::jlimit (0.0f, 1.0f, cellSwing + add);
+    if (add == 0.0f || groupSwing != juce::jlimit (0.0f, 1.0f, act.microTiming)) return groupSwing;
+    return juce::jlimit (0.0f, 1.0f, groupSwing + add);
+}
 
 // Step number for a locked-chance roll: an original step keeps the number it
 // had before the split, the steps in between get numbers of their own.
@@ -313,6 +616,13 @@ inline bool noteInLaneMask (const Act& act, const Note& n, juce::uint32 mask)
     return (mask >> bit) & 1u;
 }
 
+// The step a drum lane is on at its own clock's raw count.
+inline int laneStepAt (const Act& act, const DrumLane& lane, int laneRaw)
+{
+    const int len = laneLength (act, lane);
+    return len == actLength (act) ? stepPosAt (act, laneRaw, len).step : actTransport (act, laneRaw, len);
+}
+
 struct LaneStepGroup
 {
     int          stepIdx  = 0;
@@ -331,10 +641,12 @@ inline int laneStepGroups (const Act& act, int raw,
                            LaneClock clock = {})
 {
     const int al       = actLength (act);
-    const int mainStep = actTransport (act, raw, rhythmLength (act));
+    const auto main    = stepPosAt (act, raw, rhythmLength (act));
+    const int mainStep = main.step;
+    const bool held    = main.offset > 0;    // a long step is still going: nothing starts
     if (! actIsPolymetric (act))
     {
-        if (! clock.isUnity()) return 0;
+        if (! clock.isUnity() || held) return 0;
         out[0] = { mainStep, kAllLanesMask, juce::jlimit (0.0f, 1.0f, act.microTiming) };
         return 1;
     }
@@ -352,7 +664,7 @@ inline int laneStepGroups (const Act& act, int raw,
 
     // Orphan notes first, so group 0 of the unity clock is always the
     // Act-length (primary) step.
-    if (clock.isUnity())
+    if (clock.isUnity() && ! held)
         addToGroup (mainStep, kOrphanLaneBit, juce::jlimit (0.0f, 1.0f, act.microTiming));
     const int n = juce::jmin (kMaxDrumLanes, (int) act.drum.lanes.size());
     for (int i = 0; i < n; ++i)
@@ -360,6 +672,7 @@ inline int laneStepGroups (const Act& act, int raw,
         const auto& lane = act.drum.lanes[(size_t) i];
         if (laneRate (lane) != clock) continue;
         const int len  = laneLength (act, lane);
+        if (len == al && held) continue;
         const int step = (len == al) ? mainStep
                                      : actTransport (act, raw, len);
         addToGroup (step, i, laneSwing (act, lane));
@@ -461,18 +774,16 @@ inline int snapPitchToScale (int pitch, Scale scale, int key)
 // we recognise a small set of param IDs that the sequencer consumes directly
 // at firing time. Anything else is a no-op (reserved for future parameter
 // automation via APVTS).
-namespace plock_id
-{
-    constexpr const char* velocity  = "velocity";   // override: absolute 0..1
-    constexpr const char* gate      = "gate";       // override: absolute 0..1
-    constexpr const char* transpose = "transpose";  // offset: semis, added
-    constexpr const char* octave    = "octave";     // offset: semis * 12
-    constexpr const char* ratchet   = "ratchet";    // override: 1..8
-    constexpr const char* degree    = "degree";     // offset: steps of the Act's scale, added
-}
+// (ids: near the top of this file)
 
 struct PLockResolved
 {
+    bool  overrideStrum    = false;
+    float strum            = 0.0f;
+    int   channel          = 0;        // 0 = not locked
+    int   program          = -1;       // -1 = not locked
+    float chance           = -1.0f;
+    float swing            = -1.0f;
     bool  overrideVelocity = false;
     float velocity         = 0.0f;
     bool  overrideGate     = false;
@@ -510,6 +821,11 @@ inline PLockResolved resolvePLocks (const std::vector<PLock>& locks)
         {
             r.transposeDegrees += (int) std::round (pl.value);
         }
+        else if (pl.paramID == plock_id::strum)   { r.overrideStrum = true; r.strum = juce::jlimit (-1.0f, 1.0f, pl.value); }
+        else if (pl.paramID == plock_id::channel) r.channel = juce::jlimit (1, 16, (int) std::round (pl.value));
+        else if (pl.paramID == plock_id::program) r.program = juce::jlimit (0, 127, (int) std::round (pl.value));
+        else if (pl.paramID == plock_id::chance)  r.chance  = juce::jlimit (0.0f, 1.0f, pl.value);
+        else if (pl.paramID == plock_id::swing)   r.swing   = juce::jlimit (0.0f, 1.0f, pl.value);
         else if (pl.paramID == plock_id::ratchet)
         {
             r.overrideRatchet  = true;
@@ -526,6 +842,11 @@ inline PLockResolved mergeLocks (PLockResolved inner, const PLockResolved& outer
     if (outer.overrideVelocity) { inner.overrideVelocity = true; inner.velocity = outer.velocity; }
     if (outer.overrideGate)     { inner.overrideGate     = true; inner.gate     = outer.gate;     }
     if (outer.overrideRatchet)  { inner.overrideRatchet  = true; inner.ratchet  = outer.ratchet;  }
+    if (outer.overrideStrum)    { inner.overrideStrum    = true; inner.strum    = outer.strum;    }
+    if (outer.channel > 0)      inner.channel = outer.channel;
+    if (outer.program >= 0)     inner.program = outer.program;
+    if (outer.chance >= 0.0f)   inner.chance  = outer.chance;
+    if (outer.swing >= 0.0f)    inner.swing   = outer.swing;
     inner.transposeSemis   += outer.transposeSemis;
     inner.transposeDegrees += outer.transposeDegrees;
     return inner;

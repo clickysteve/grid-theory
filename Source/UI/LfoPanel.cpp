@@ -24,7 +24,7 @@ namespace
     void styleCaptionLabel (juce::Label& l)
     {
         l.setColour (juce::Label::textColourId, ui::theme().textMuted);
-        l.setFont (ui::font (ui::Role::Caption, 11.5f));
+        l.setFont (ui::font (ui::Role::Caption, 13.0f));
     }
 
     constexpr const char* kLfoShapeNames[] = {
@@ -361,6 +361,9 @@ namespace
             targetBox.addItem ("Velocity",    2);
             targetBox.addItem ("Gate",        3);
             targetBox.addItem ("Probability", 4);
+            targetBox.addItem ("Pitch",       5);     // scale steps
+            targetBox.addItem ("Ratchet",     6);
+            targetBox.addItem ("Strum",       7);
             targetBox.onChange = [this] {
                 int id = targetBox.getSelectedId();
                 {
@@ -371,6 +374,9 @@ namespace
                         case 2:  cfg.internalTargetParamID = gridtheory::lfo_target::velocity;    break;
                         case 3:  cfg.internalTargetParamID = gridtheory::lfo_target::gate;        break;
                         case 4:  cfg.internalTargetParamID = gridtheory::lfo_target::probability; break;
+                        case 5:  cfg.internalTargetParamID = gridtheory::lfo_target::pitch;       break;
+                        case 6:  cfg.internalTargetParamID = gridtheory::lfo_target::ratchet;     break;
+                        case 7:  cfg.internalTargetParamID = gridtheory::lfo_target::strum;       break;
                         default: cfg.internalTargetParamID.clear();                               break;
                     }
                 }
@@ -423,7 +429,7 @@ namespace
             r.removeFromLeft (6);
 
             // One label row above one control row, vertically centred.
-            const int labelH = 11, ctlH = 22;
+            const int labelH = 15, ctlH = 22;
             int pad = juce::jmax (0, (r.getHeight() - labelH - ctlH - 2) / 2);
             r.removeFromTop (pad);
             auto labelRow = r.removeFromTop (labelH);
@@ -479,9 +485,9 @@ namespace
             if (cfg.crossModTarget >= 0 && std::abs (cfg.crossModAmount) >= 0.001f)
             {
                 g.setColour (accentColour);
-                g.setFont (ui::font (ui::Role::Mono, 8.0f, true));
+                g.setFont (ui::font (ui::Role::Mono, 11.0f));
                 g.drawText ("X" + juce::String (cfg.crossModTarget + 1),
-                            2, getHeight() - 14, 18, 10, juce::Justification::centred);
+                            1, getHeight() - 18, 20, 15, juce::Justification::centred);
             }
         }
 
@@ -516,6 +522,9 @@ namespace
             if      (cfg.internalTargetParamID == gridtheory::lfo_target::velocity)    tgtId = 2;
             else if (cfg.internalTargetParamID == gridtheory::lfo_target::gate)        tgtId = 3;
             else if (cfg.internalTargetParamID == gridtheory::lfo_target::probability) tgtId = 4;
+            else if (cfg.internalTargetParamID == gridtheory::lfo_target::pitch)       tgtId = 5;
+            else if (cfg.internalTargetParamID == gridtheory::lfo_target::ratchet)     tgtId = 6;
+            else if (cfg.internalTargetParamID == gridtheory::lfo_target::strum)       tgtId = 7;
             targetBox.setSelectedId (tgtId, juce::dontSendNotification);
 
             ccBox.setSelectedId (cfg.midiCCNumber < 1 ? 1 : cfg.midiCCNumber + 1,
@@ -709,7 +718,7 @@ public:
         // 4 were silently clipped off the bottom with no way to reach them.
         const int slots = juce::jmax (1, holder.strips.size());
         const int avail = juce::jmax (0, r.getHeight());
-        holder.stripH   = juce::jlimit (56, 96, avail / slots);
+        holder.stripH   = juce::jlimit (58, 96, avail / slots);
 
         const int wanted = holder.stripH * slots;
         const int sbW    = (wanted > avail) ? stripView.getScrollBarThickness() : 0;
@@ -792,7 +801,7 @@ void LfoPanel::paint (juce::Graphics& g)
     g.drawText ("MOD", 14, 8, 80, 22, juce::Justification::centredLeft);
 
     g.setColour (captionColour);
-    g.setFont (ui::font (ui::Role::Caption, 10.5f));
+    g.setFont (ui::font (ui::Role::Caption, 13.0f));
     g.drawText ("4 LFOs per Act - right-click a strip for cross-mod",
                 72, 10, juce::jmax (0, getWidth() - 86), 18,
                 juce::Justification::centredLeft);

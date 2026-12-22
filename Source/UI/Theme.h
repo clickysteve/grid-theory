@@ -39,7 +39,7 @@ enum class ButtonStyle
 enum class Face
 {
     System,
-    Tiny5, Tiny5Bold,               // pixel faces (1-bit themes): sizes are
+    Tiny5,                          // pixel faces (1-bit themes): sizes are
     Silkscreen, SilkscreenBold,     // snapped to whole font pixels
     Impact   // by name, system-installed (Classic logo)
 };
@@ -85,10 +85,10 @@ struct Theme
     // ---- text -------------------------------------------------------------
     juce::Colour text          { 0xFFD0D0D0 };
     juce::Colour textStrong    { 0xFFE0E0E0 };
-    juce::Colour textMuted     { 0xFF888888 };
-    juce::Colour textDim       { 0xFF666666 };
-    juce::Colour caption       { 0xFF6A6A6A };
-    juce::Colour textFaint     { 0xFF555555 };
+    juce::Colour textMuted     { 0xFFA8A8A8 };
+    juce::Colour textDim       { 0xFF8E8E8E };
+    juce::Colour caption       { 0xFF989898 };
+    juce::Colour textFaint     { 0xFF808080 };
 
     // ---- accent / signal --------------------------------------------------
     juce::Colour accent        { 0xFFFF5A3C };  // wordmark, active tabs, focus
@@ -103,8 +103,8 @@ struct Theme
     juce::Colour gridLine      { 0xFF3E3E3E };
     juce::Colour beatLine      { 0xFF5E5E5E };
     juce::Colour octaveLine    { 0xFF6A6A6A };
-    juce::Colour rowLabel      { 0xFF666666 };
-    juce::Colour rowLabelStrong{ 0xFF999999 };
+    juce::Colour rowLabel      { 0xFF999999 };
+    juce::Colour rowLabelStrong{ 0xFFDDDDDD };
     juce::Colour laneName      { 0xFFCCCCCC };
     juce::Colour shade         { 0xFF000000 };  // muted steps / past-lane-end cells (alpha applied)
     juce::Colour playheadFill  { 0x1AFF5A3C };
@@ -156,7 +156,7 @@ struct Theme
     juce::Colour songStampText  { 0xFF0F1A0F };
     bool         stampsOutlined = false;        // stamped cells as outlines instead of fills
     juce::Colour cellEmpty      { 0xFF3E3E3E };
-    juce::Colour cellNumber     { 0xFF777777 };
+    juce::Colour cellNumber     { 0xFF9C9C9C };
     juce::Colour cellPlayhead   { 0xFFF5CB3A };
     juce::Colour trigText       { 0xFF85B7EB };
     juce::Colour cellLock       { 0xFFFFC46B };  // per-cell transpose / lock tag
@@ -236,9 +236,20 @@ void              setShowNoteGaps (bool on, bool save = true);
 int               stepLines();
 void              setStepLines (int parts, bool save = true);
 
+// What a click on a note does: remove it (the default; Shift-click selects) or
+// select it (double-click removes). Per machine, as above.
+bool              clickSelects();
+void              setClickSelects (bool on, bool save = true);
+
+// Resting the mouse on a note explains it (StepExplain.h). Per machine.
+bool              explainNotes();
+void              setExplainNotes (bool on, bool save = true);
+
 // Font for a role, cached per (role, size, bold). Safe to call from paint:
 // returns a reference into a cache that is rebuilt only on setTheme().
 const juce::Font& font (Role role, float size, bool bold = false);
+// The same, or the small cut of it when `text` would not fit in `width`.
+const juce::Font& fontToFit (Role role, float size, bool bold, const juce::String& text, int width);
 inline const juce::Font& uiFont (float size, bool bold = false) { return font (Role::Ui, size, bold); }
 
 // Typeface the LookAndFeel should hand out for a default-sans Font.

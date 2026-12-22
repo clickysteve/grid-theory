@@ -9,21 +9,25 @@
 //   Arp:         8 note-index rows into the held chord
 //
 // Interaction:
-//   Left-click    — toggle note (in Mono, replaces; in Poly, replaces; in Drum, toggles lane)
-//   Shift+click   — add note to chord (Poly/Chord); unused in Mono/Drum/Arp
-//   Right-click   — per-step context menu (trig condition, ratchet, mute, clear)
-//   Drag up/down  — adjust velocity of the dragged note
-//   Drag right    — adjust gate length
-//
-// Plus a tools button (via right-click on empty cell label area, or toolbar)
-// for pattern generation and transforms.
+//   Click empty cell  - add a note (Mono replaces the step's note)
+//   Click a note      - remove it (Settings > Display can make it select)
+//   Drag a note       - velocity; from its end, length
+//   Shift-click       - select it
+//   Drag up/down      - velocity of the note under the mouse
+//   Drag a note's end - its length
+//   Cmd-drag          - select steps; Delete clears whatever is selected
+//   Hold E            - rub notes out
+//   Right-click       - menus
+//   Rest the mouse    - explain the note (StepExplain.h)
 
 #pragma once
 
 #include <JuceHeader.h>
 #include "../GridTheoryTypes.h"
+#include "../StepValues.h"
 
 class ActGridComponent : public juce::Component,
+                         public juce::TooltipClient,
                          public juce::Timer
 {
 public:
@@ -40,6 +44,7 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     void timerCallback() override;
+    juce::String getTooltip() override;
 
     // Programmatic vertical scroll. The grid scrolls per scale-row (smooth)
     // rather than jumping a full octave at a time. shiftOctave is kept for
@@ -91,17 +96,17 @@ public:
     void zoomRows (int delta);
 
     // ---- Eraser tool ----
-    // Armed from the left rail's Erase button. While armed, a left-press (and
+    // Armed while the E key is held. While armed, a left-press (and
     // any drag that follows) rubs out whatever note sits under the cursor
     // instead of placing/editing one. Right-click still opens the usual menus
     // so the escape hatches stay available.
     void setEraserArmed (bool shouldBeArmed);
     bool isEraserArmed() const { return eraserArmed; }
 
-    // ---- Inspector focus --------------------------------------------------
-    // The note (or bare step, noteIdx -1) the inspector shows. Set by placing
-    // a note, grabbing its edge, right-clicking it or Shift-clicking it (the
-    // plain click on a note removes it, so it cannot double as select).
+    // ---- Selected note ----------------------------------------------------
+    // The selected note (or bare step, noteIdx -1): what Delete removes and the
+    // Inspector shows. Set by clicking or placing a note, right-clicking, or
+    // Shift-clicking a step.
     // Stored as (step, index, pitch) and re-resolved on read: when the index
     // no longer holds that pitch the note is looked up by pitch in the step,
     // and when it is gone the focus falls back to the step alone.
@@ -110,16 +115,42 @@ public:
     void  setFocus (int absStep, int noteIdx);
     void  clearFocus();
     void  clearSelection();
-    void  setShowFocus (bool shouldShow) { if (showFocus != shouldShow) { showFocus = shouldShow; repaint(); } }
+    // Deletes the selected steps, else the selected note, else the selected
+    // step's contents. False when nothing was selected.
+    bool  deleteSelected();
+    bool  hasSelection() const { return selBegin >= 0 && selEnd >= selBegin; }
     std::function<void()> onFocusChanged;
 
-    // ---- CC lanes strip ---------------------------------------------------
-    // A strip under the condition strip where one of the Act's CC lanes is
-    // drawn: drag to paint values, right-click or Alt-drag to clear, click
-    // the label for the lane / controller menu.
-    void setCcStripVisible (bool shouldShow);
-    bool isCcStripVisible() const { return ccStripVisible; }
-    std::function<void()> onCcStripVisibilityChanged;
+    // ---- Value strip ------------------------------------------------------
+    // One bar per step under the grid, for the value its tabs pick: the
+    // Launchpad NOTE view's eight, then the CC lanes. Drag to draw,
+    // right-click or Alt-drag to put a step back to its default.
+    static constexpr int kStripCc = gridtheory::launchpad::kNumNoteParams;   // the tab after MUTE
+    void setValueStripVisible (bool shouldShow);
+    bool isValueStripVisible() const { return stripVisible; }
+    bool valueStripFits();           // false: the window leaves the grid too little room
+    void setStripTab (int tab);
+    int  getStripTab() const;        // SLIDE reads as VEL outside Mono
+    std::function<void()> onValueStripChanged;
+
+    // The note menu's "Inspect" item.
+    std::function<void()> onInspect;
+
+    // Where a cell / a strip column is, for tools/ui-snapshot's click test.
+    juce::Point<float> cellCentre (int col, int row) const { return cellBounds (col, row).getCentre().toFloat(); }
+    juce::Point<float> stripPoint (int col, float height01) const;
+    // The right edge of a column in the condition row, where a step is made longer.
+    juce::Point<float> stepEdgePoint (int col) const
+    { return { (float) (labelColumnWidth() + (col + 1) * columnWidth()), (float) conditionStripArea().getCentreY() }; }
+    // One line over the grid: while a file hovers, or for a few seconds to
+    // answer something the user just did. Never on its own accord.
+    void setDropHint (const juce::String& text);
+    void flash (const juce::String& text);
+    juce::String getMessage() const { return dropHint.isNotEmpty() ? dropHint : message; }
+
+    int columnWidthForTest() const { return columnWidth(); }
+    std::function<void (std::function<void (gridtheory::GridStep&)>)> stepEditorForTest (int s) { return stepEditor (s); }
+    juce::Point<float> stripTabCentre (int tab) const { return stripTabBounds (tab).getCentre().toFloat(); }
 
     // Step-record cursor: the column the next recorded note lands on while
     // the transport is stopped and Rec is armed (-1 = none).
@@ -213,7 +244,6 @@ private:
     bool selDragging  = false;
     std::vector<gridtheory::GridStep> stepClipboard;
 
-    bool hasSelection() const { return selBegin >= 0 && selEnd >= selBegin; }
     void showSelectionMenu (juce::Point<int> screenPos, int clickAbsStep);
     void paintSelectionOverlay (juce::Graphics& g);
     ControllerWindow controllerWindow;
@@ -234,6 +264,20 @@ private:
     int  laneDragIdx         = -1;     // lane being resized, -1 when idle
     bool laneDragDidSnapshot = false;
     int  laneHandleHover     = -1;     // lane whose end handle is under the pointer
+
+    // ---- Step length drag ----
+    // Grab a column's right edge in the condition row and drag right: the
+    // step lasts longer (plock_id::ticks). A press that never moves is a
+    // click on the row.
+    int  tickDragStep        = -1;     // step being stretched, -1 when idle
+    int  tickDragX           = 0;      // where the press was
+    int  tickDragFrom        = 1;      // how long it lasted then
+    bool tickDragMoved       = false;
+    int  stepEdgeAt (juce::Point<int> p) const;
+
+    // Edits one step on behalf of a menu: nothing happens if the Act changed
+    // while the menu was open. One undo step each.
+    std::function<void (std::function<void (gridtheory::GridStep&)>)> stepEditor (int absStep);
     // Lane index whose end handle sits under p (within a few px), or -1.
     int  laneEndHandleAt (juce::Point<int> p) const;
     // Lane length (1..Act length) a handle dropped at x would set.
@@ -243,17 +287,31 @@ private:
     int dragStep  = -1;
     int dragNoteIdx = -1;
     int  focusStep = -1, focusNoteIdx = -1, focusPitch = -1;
-    bool ccStripVisible = false;
     int  recCursor = -1;
+
+    // Value strip
+    bool stripVisible = false;
+    int  stripTab  = 0;
+    int  stripLane = 0;                // Drum: the lane it edits, -1 = every drum
     int  ccLaneShown = 0;
-    bool ccDrawing = false, ccErasing = false;
-    int  ccLastCol = -1, ccLastVal = -1;
-    int  ccStripHeight() const;
-    juce::Rectangle<int> ccStripArea() const;
-    void ccPaintAt (juce::Point<int> p);
+    bool stripDrawing = false, stripErasing = false, stripDidSnapshot = false;
+    float stripToggleTo = 1.0f;        // SLIDE / MUTE: what this stroke paints
+    int   stripLastCol = -1;
+    float stripLastY = 0.0f;           // 0 bottom .. 1 top
+    juce::String stripReadout;         // the value under the mouse
+    int  stripHeight() const;
+    juce::Rectangle<int> stripArea() const;
+    juce::Rectangle<int> stripBody() const;             // the bars, right of the label
+    juce::Rectangle<int> stripTabBounds (int tab) const;
+    int  stripPitchFilter() const;     // -1 = every note
+    float stripNudgeLimit() const;
+    juce::String stripValueText (int tab, float value) const;
+    void stripPaintAt (juce::Point<int> p);
+    void paintStrip (juce::Graphics& g);
+    void setStripReadout (const juce::String& t);
     void showCcLaneMenu (juce::Point<int> screenPos);
-    bool showFocus = false;
-    void notifyFocus() { repaint(); if (onFocusChanged) onFocusChanged(); }
+    void showStripLaneMenu (juce::Point<int> screenPos);
+    void notifyFocus();
     // Width of one column, padding included.
     int   columnWidth() const;
     // Does this note stop at its gate's share of the steps it covers? Not
@@ -263,15 +321,29 @@ private:
     static int  endSnapParts (const gridtheory::Act& act, const gridtheory::Note& n);
     // Is x on this note's end, where a drag resizes it?
     bool  onNoteEnd (int x, const gridtheory::Act& act, const gridtheory::Note& n, int originCol, int row) const;
+    // An existing note was grabbed: take the undo snapshot when the drag
+    // first changes it, so a plain click pushes nothing.
+    juce::String dropHint, message;
+    int   messageId = 0;
+    void  paintMessage (juce::Graphics&);
+    bool  clickRemoves = false;        // released without moving = delete the note
+    bool  dragNeedsSnapshot = false;
+    bool  dragVelocityOnly  = false;
+    int   placedStep = -1, placedPitch = -1;   // what the last click added (double-click guard)
+    // Explain-on-hover: the note under the mouse and since when.
+    int   tipCol = -1, tipRow = -1;
+    juce::uint32 tipSinceMs = 0;
     float dragStartVelocity = 0.0f;
     float dragStartGate     = 0.0f;
     int   dragStartLengthSteps = 1;
     // Drag modes:
     //   Undetermined — just placed a note, waiting to see which way the drag
     //                  goes. Resolves to Resize on horizontal, VelGate on vertical.
+    //   Grabbed      — clicked an existing note; becomes VelGate (velocity only)
+    //                  once the mouse has clearly moved up or down.
     //   Resize       — grabbed right edge, drag horizontally extends the note.
     //   VelGate      — velocity (vertical) + gate (horizontal) adjustment.
-    enum class DragMode { Undetermined, Resize, VelGate };
+    enum class DragMode { Undetermined, Resize, VelGate, Grabbed };
     DragMode dragMode = DragMode::VelGate;
     juce::Point<int> dragStartPos;
 

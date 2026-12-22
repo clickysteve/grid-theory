@@ -244,9 +244,7 @@ public:
             g.drawRoundedRectangle (r, 6.0f, 1.0f);
         }
 
-        static const auto& titleFont = *new juce::Font (juce::FontOptions (12.0f, juce::Font::bold));
-        static const auto& noteFont = *new juce::Font (juce::FontOptions (11.0f));
-        g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 12.0f, true) : titleFont);
+        g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 14.0f, true));
         g.setColour (oneBit ? T.text : juce::Colour (0xFFFFB27A));
         const char* title = kind == Kind::Beat ? (current.drumEngine == 1 ? "BREAKERY" : "BEAT")
                           : kind == Kind::Melody ? (current.melRole == 1 ? "BASS"
@@ -257,7 +255,7 @@ public:
 
         if (kind == Kind::Unavailable)
         {
-            g.setFont (oneBit ? gridtheory::ui::font (gridtheory::ui::Role::Ui, 11.0f) : noteFont);
+            g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 13.5f));
             g.setColour (oneBit ? T.textMuted : juce::Colour (0xFFAAAAAA));
             g.drawText ("The generator writes Mono, Poly and Drum Acts. Switch mode, "
                         "or use TOOLS for the transforms.",
@@ -275,7 +273,7 @@ public:
         top.removeFromRight (6);
         moreBtn.setBounds (top.removeFromRight (56));
         top.removeFromRight (10);
-        titleArea = top.removeFromLeft (kind == Kind::Beat ? 72 : 58);
+        titleArea = top.removeFromLeft (kind == Kind::Beat ? 84 : 66);
         roleBox.setBounds (top.removeFromLeft (104));
         top.removeFromLeft (6);
         const int diceW = diceBtn.getButtonText().length() > 4 ? 84 : 52;

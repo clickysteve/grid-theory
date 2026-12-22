@@ -43,9 +43,11 @@ constexpr int kMaxExportSteps = 1024;
 // rate).
 int polymeterCycleSteps (const Act& act);
 
-juce::MidiFile exportAct   (const Project& p, int actIndex,   double bpm);
-juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm);
-juce::MidiFile exportSong  (const Project& p,                 double bpm);
+// tsNum / tsDen: the host's time signature. Sets the length of a one-bar
+// Block cell and of a Song cell's explicit bars, and is stamped in the file.
+juce::MidiFile exportAct   (const Project& p, int actIndex,   double bpm, int tsNum = 4, int tsDen = 4);
+juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm, int tsNum = 4, int tsDen = 4);
+juce::MidiFile exportSong  (const Project& p,                 double bpm, int tsNum = 4, int tsDen = 4);
 
 // Write to disk. Returns false on any I/O failure.
 bool writeMidiFile (const juce::MidiFile& mf, const juce::File& dest);

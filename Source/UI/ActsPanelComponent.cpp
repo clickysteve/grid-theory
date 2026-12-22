@@ -140,8 +140,8 @@ void ActsPanelComponent::paint (juce::Graphics& g)
     auto firstChip = chipBounds (0);
     int labelY = juce::jmax (0, firstChip.getY() - kHeaderH + 2);
     g.setColour (labelColour);
-    g.setFont   (ui::font (ui::Role::Caption, 11.0f));
-    g.drawText  ("Acts", 0, labelY, getWidth(), kHeaderH,
+    g.setFont   (ui::font (ui::Role::Caption, 13.0f));
+    g.drawText  (ui::theme().oneBit ? "ACTS" : "Acts", 0, labelY, getWidth(), kHeaderH,
                  juce::Justification::centred);
 
     // Referenced-Act set computed ONCE for the whole paint. The old code asked
@@ -184,7 +184,7 @@ void ActsPanelComponent::paint (juce::Graphics& g)
 
         // Label
         g.setColour (isCurrent ? accentText.get() : (isInUse ? labelInUse.get() : labelMuted.get()));
-        g.setFont (ui::font (ui::Role::Mono, 13.0f, true));
+        g.setFont (ui::font (ui::Role::Mono, 15.0f, true));
         char c = (char) ('A' + i);
         g.drawText (juce::String (&c, 1), r, juce::Justification::centred);
     }

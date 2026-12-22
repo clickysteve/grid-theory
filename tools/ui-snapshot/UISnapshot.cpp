@@ -6,11 +6,14 @@
 // with actual JUCE output instead of hand-drawn mockups.
 //
 //   UISnapshot <out.png> <scene> [theme] [scale]
-//     scene: poly | mono (every gate length + slides) | voices | drum | mod | arp | settings | gen (GEN + Inspector docks) | pads | padsdrum
+//     scene: poly | mono (every gate length + slides) | voices | stepfx (long, skipped and listening steps) | drum | mod | arp | settings | midi | state (saves and reloads, no picture) | clicks (mouse and keys, no picture) | values | drumvalues | gen (GEN + Inspector docks) | pads | padsdrum
 //     theme: index into gridtheory::ui::themeName() (default 0)
 //     scale: render scale, 1 or 2 (default 2)
 
 #include <JuceHeader.h>
+#include "MidiImport.h"
+#include "UI/ContextMenus.h"
+#include "StepExplain.h"
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "UI/Theme.h"
@@ -115,6 +118,360 @@ namespace
     }
 }
 
+// Drives the real editor with mouse and key events and checks what they did.
+int runClicks()
+{
+    int bad = 0;
+    auto check = [&] (bool ok, const char* what) { if (! ok) { ++bad; std::printf ("FAIL: %s\n", what); } };
+
+    auto proc = std::make_unique<GridTheoryProcessor>();
+    auto& p = proc->getProject();
+    proc->setActMode (0, Mode::Poly);
+    p.acts[0].length = 16;
+    p.chordAssistOn = false;
+    ui::setClickSelects (true, false);
+    std::unique_ptr<GridTheoryEditor> ed (dynamic_cast<GridTheoryEditor*> (proc->createEditor()));
+    ed->setSize (1020, 700);
+    ed->setSnapshotMode (Mode::Poly);
+    auto& grid = ed->gridForSnapshot();
+
+    auto event = [&] (juce::Point<float> at, juce::Point<float> down, int clicks, juce::ModifierKeys mods, bool dragged)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &grid, &grid, juce::Time::getCurrentTime(), down, juce::Time::getCurrentTime(), clicks, dragged);
+    };
+    const juce::ModifierKeys left (juce::ModifierKeys::leftButtonModifier), alt (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier),
+                             cmd (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::commandModifier);
+    auto drag = [&] (juce::Point<float> a, juce::Point<float> b, juce::ModifierKeys m, int clicks = 1)
+    {
+        grid.mouseDown (event (a, a, clicks, m, false));
+        if (a != b)
+            for (int i = 1; i <= 8; ++i) grid.mouseDrag (event (a + (b - a) * ((float) i / 8.0f), a, clicks, m, true));
+        grid.mouseUp (event (b, a, clicks, m, a != b));
+    };
+    auto click = [&] (int col, int row, int clicks = 1) { const auto c = grid.cellCentre (col, row); drag (c, c, left, clicks); };
+    auto key   = [&] (int code, int mods = 0) { return ed->keyPressed (juce::KeyPress (code, juce::ModifierKeys (mods), 0), nullptr); };
+    auto notes = [&] (int s) -> std::vector<Note>& { return p.acts[0].steps[(size_t) s].notes; };
+    auto undo  = [&] { key ('Z', juce::ModifierKeys::commandModifier); };
+    const int del = juce::KeyPress::deleteKey, back = juce::KeyPress::backspaceKey;
+
+    // --- Placing, selecting, deleting ---
+    click (2, 4);
+    check (notes (2).size() == 1 && grid.getFocus().noteIdx == 0, "a click on an empty cell places a note and selects it");
+    click (2, 4, 2);
+    check (notes (2).size() == 1, "double-clicking an empty cell leaves one note");
+    click (4, 4);
+    click (2, 4);
+    check (notes (2).size() == 1 && grid.getFocus().step == 2, "a click on a note selects it");
+    {
+        while (proc->canUndo()) undo();
+        check (notes (2).empty(), "undo to the start");
+        click (2, 4);
+        const auto c = grid.cellCentre (2, 4);
+        click (2, 4);
+        undo();
+        check (notes (2).empty(), "selecting takes no undo step");
+        click (2, 4);
+        const float v = notes (2)[0].velocity, g = notes (2)[0].gate;
+        drag (c, c.translated (0, 40), left);
+        check (notes (2)[0].velocity < v - 0.05f && notes (2)[0].gate == g, "dragging a note down lowers its velocity only");
+        undo();
+        check (notes (2)[0].velocity == v, "a velocity drag is one undo step");
+    }
+    click (2, 4);
+    click (2, 4, 2);
+    check (notes (2).empty(), "double-click deletes");
+    undo();
+    check (notes (2).size() == 1, "and can be undone");
+
+    click (2, 6);
+    check (notes (2).size() == 2, "a second note on the step");
+    check (key (back) && notes (2).size() == 1, "Delete removes the selected note only");
+    check (key (del) && notes (2).size() == 1, "pressed again it is swallowed and takes nothing more");
+    click (2, 4); key (juce::KeyPress::escapeKey); key (del);
+    check (notes (2).size() == 1, "Escape deselects");
+
+    click (3, 4); click (5, 4); click (9, 4);
+    drag (grid.cellCentre (2, 5), grid.cellCentre (5, 5), cmd);
+    key (del);
+    check (notes (2).empty() && notes (3).empty() && notes (5).empty() && notes (9).size() == 1, "Delete clears the selected steps");
+    undo();
+    check (notes (2).size() == 1 && notes (5).size() == 1, "in one undo step");
+    grid.setFocus (5, -1); key (back);
+    check (notes (5).empty() && notes (3).size() == 1, "Delete on a selected step clears it");
+    click (3, 4); undo(); key (del);
+    check (notes (9).size() == 1, "nothing is deleted once the selected note has gone");
+
+    // --- Erase, inspector ---
+    key ('E');
+    check (grid.isEraserArmed(), "E arms the eraser");
+    notes (3).clear(); notes (3).push_back ({});
+    ed->timerCallback();
+    check (! grid.isEraserArmed(), "and it lets go when the key is up");
+    click (9, 4); key (juce::KeyPress::returnKey);
+    check (ed->isInspectorVisible(), "Return opens the Inspector");
+    key (juce::KeyPress::returnKey);
+    check (! ed->isInspectorVisible(), "and closes it");
+
+    // --- The old behaviour, as a setting ---
+    ui::setClickSelects (false, false);
+    click (9, 4);
+    check (notes (9).empty(), "by default a click removes the note");
+    {
+        click (9, 4);
+        check (notes (9).size() == 1, "and a click puts one there");
+        const auto c = grid.cellCentre (9, 4);
+        const float v = notes (9)[0].velocity;
+        drag (c, c.translated (0, 40), left);
+        check (notes (9).size() == 1 && notes (9)[0].velocity < v - 0.05f && grid.getFocus().step == 9, "dragging it changes and selects it instead");
+        drag (c, c.translated (12, 1), left);
+        check (notes (9).size() == 1, "a sideways slip leaves it alone");
+        const auto end = c.translated (0.5f * (float) grid.columnWidthForTest() - 4.0f, 0);
+        drag (end, end.translated (2.0f * (float) grid.columnWidthForTest(), 0), left);
+        check (notes (9).size() == 1 && notes (9)[0].lengthSteps == 3, "dragging its end makes it longer");
+        click (11, 4);
+        check (notes (9).empty() && notes (11).empty(), "a click anywhere on a long note removes it");
+        undo();
+        check (notes (9).size() == 1 && notes (9)[0].lengthSteps == 3, "and undo brings it back");
+        drag (c, c, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier));
+        check (notes (9).size() == 1 && grid.getFocus().step == 9, "Shift-click selects");
+        p.chordAssistOn = true;
+        click (13, 6); check (notes (13).size() >= 3, "a chord goes in");
+        click (13, 6); check (notes (13).empty(), "and comes out in one click");
+        p.chordAssistOn = false;
+        click (9, 4);
+    }
+    ui::setClickSelects (true, false);
+
+    // --- Chord assist ---
+    p.chordAssistOn = true;
+    click (12, 6);
+    const auto stack = notes (12).size();
+    check (stack >= 3, "chord assist stamps a chord");
+    click (12, 6);
+    check (notes (12).size() == stack, "clicking it again keeps it");
+    click (12, 6, 2);
+    check (notes (12).empty(), "double-click takes the whole chord");
+    p.chordAssistOn = false;
+
+    // --- Every item of the step menu, in every mode ---
+    // Pick it, build the menu again, and it must be the ticked one. Items that
+    // switch a tick off, or clear things, only have to work.
+    int picked = 0;
+    for (const auto mode : { Mode::Mono, Mode::Poly, Mode::Drum, Mode::Arp })
+    {
+        auto act = std::make_unique<Act>();
+        act->mode = mode; act->length = 16;
+        for (const auto& [name, note] : { std::pair { "Kick", 36 }, { "Snare", 38 }, { "Hat", 42 } })
+        { DrumLane l; l.name = name; l.midiNote = note; act->drum.lanes.push_back (l); }
+        GridStep start;
+        Note a, b; a.pitch = mode == Mode::Drum ? 36 : 60; b.pitch = mode == Mode::Drum ? 38 : 64;
+        start.notes = { a, b };
+        start.ratchetCount = 2;
+        start.trig.type = TrigConditionType::Once;
+        // Something in every group, so that no submenu is disabled.
+        start.pLocks = { { plock_id::orn, 1.0f }, { plock_id::shape, 1.0f }, { plock_id::accVel, 0.07f }, { plock_id::velocity, 0.33f } };
+        using Path = juce::Array<int>;
+        std::function<void (const juce::PopupMenu&, Path, const std::function<void (const juce::PopupMenu::Item&, const Path&)>&)> walk
+            = [&] (const juce::PopupMenu& m, Path at, const std::function<void (const juce::PopupMenu::Item&, const Path&)>& f)
+        {
+            int i = 0;
+            for (juce::PopupMenu::MenuItemIterator it (m); it.next(); ++i)
+            {
+                auto here = at; here.add (i);
+                const auto& item = it.getItem();
+                if (item.subMenu != nullptr) walk (*item.subMenu, here, f);
+                else if (item.action && item.isEnabled) f (item, here);
+            }
+        };
+        auto build = [&] { return buildStepMenu (*act, 2, a.pitch, [&] (StepEdit e) { e (act->steps[2]); }); };
+        std::vector<Path> all;
+        act->steps[2] = start;
+        walk (build(), {}, [&] (const juce::PopupMenu::Item&, const Path& at) { all.push_back (at); });
+        for (const auto& at : all)
+        {
+            act->steps[2] = start;
+            juce::String name;
+            bool wasTicked = false, isTicked = false;
+            walk (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x)
+            { if (x == at) { name = item.text; wasTicked = item.isTicked; const auto act2 = item.action; act2(); } });
+            walk (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x) { if (x == at) isTicked = item.isTicked; });
+            const bool clears = name.startsWith ("Clear") || name == "Off" || name == "None" || name == "Nothing" || name == "(off)";
+            ++picked;
+            if (! clears && ! wasTicked && ! isTicked)
+                check (false, ("menu item takes effect: mode " + juce::String ((int) mode) + " " + name).toRawUTF8());
+            check (describeStep (*act, 2, act->steps[2].notes.empty() ? -1 : 0).isNotEmpty(), "and can be described");
+        }
+        // Clearing the locks keeps the step's other features.
+        act->steps[2] = start;
+        walk (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path&) { if (item.text == "Clear all") { const auto f = item.action; f(); } });
+        check (act->steps[2].pLocks.size() == 3, "clearing the locks keeps ornaments, shapes and build-ups");
+    }
+    std::printf ("menu items picked: %d\n", picked);
+
+    // --- MIDI out and in ---
+    {
+        auto noteCount = [&] (int act) { int n = 0; for (const auto& s : p.acts[(size_t) act].steps) n += (int) s.notes.size(); return n; };
+        auto put = [&] (int act, int steps)
+        {
+            auto& a = p.acts[(size_t) act];
+            for (auto& s : a.steps) s = GridStep();
+            a.length = steps;
+            for (int s = 0; s < steps; s += 2) { Note n; n.pitch = 60 + s % 12; n.gate = 0.5f; a.steps[(size_t) s].notes = { n }; }
+        };
+        while (proc->canUndo()) undo();
+        auto before = std::make_unique<Project> (p);
+        put (0, 16); put (1, 0); put (2, 0); put (3, 0); p.acts[1].length = p.acts[2].length = p.acts[3].length = 16;
+        p.acts[0].steps[2].trig.type = TrigConditionType::Ratio; p.acts[0].steps[2].trig.ratioN = 1; p.acts[0].steps[2].trig.ratioM = 2;
+        const auto drawn = ed->dragFileForTest (0, 1);
+        Take t;
+        check (takeFromMidiFile (drawn, {}, t) && notesOf (t).size() == 8, "dragging gives the Act as drawn");
+        const auto heard = ed->dragFileForTest (1, 4);
+        check (takeFromMidiFile (heard, {}, t) && notesOf (t).size() == 30 && std::abs (t.length - 16.0) < 0.001, "or as heard, conditions and all");
+        check (! ed->dragFileForTest (2, 4).existsAsFile() && grid.getMessage() == "Nothing played yet", "nothing played: it says so");
+
+        // Dropped on the grid: into the open Act, in one undo step.
+        const auto mid = ed->getLocalPoint (&grid, grid.getLocalBounds().getCentre());
+        check (ed->isInterestedInFileDrag ({ drawn.getFullPathName() }) && ! ed->isInterestedInFileDrag ({ "/x/y.wav" }), "takes MIDI files only");
+        ed->fileDragMove ({ drawn.getFullPathName() }, mid.x, mid.y);
+        check (grid.getMessage() == "Drop into " + p.acts[0].name, "says where it will go");
+        put (0, 4);
+        ed->filesDropped ({ drawn.getFullPathName() }, mid.x, mid.y);
+        check (noteCount (0) == 8 && p.acts[0].length == 16, "a dropped file fills the open Act");
+        check (! grid.getMessage().startsWith ("Drop"), "and the hint goes");
+        undo();
+        check (noteCount (0) == 2 && p.acts[0].length == 4, "one undo takes it out");
+        // On an Act's letter: into that Act.
+        juce::Point<int> chip;
+        for (int y = 0; y < ed->getHeight() && chip.isOrigin(); y += 4)
+            for (int x = 0; x < 120 && chip.isOrigin(); x += 4)
+            {
+                ed->fileDragMove ({}, x, y);
+                if (grid.getMessage() == "Drop into " + p.acts[2].name) chip = { x, y };
+            }
+        check (! chip.isOrigin(), "Act letters take files");
+        ed->filesDropped ({ drawn.getFullPathName() }, chip.x, chip.y);
+        check (noteCount (2) == 8 && noteCount (0) == 2, "into the Act it was dropped on");
+        ed->importForTest (t, 0, 1);
+        check (p.acts[0].length == 64 && noteCount (0) == 30, "four passes as heard, as steps");
+
+        // What just played, kept in another Act.
+        put (0, 16);
+        juce::AudioBuffer<float> audio (2, 512);
+        juce::MidiBuffer midi;
+        struct Head : juce::AudioPlayHead
+        {
+            double ppq = 0;
+            juce::Optional<PositionInfo> getPosition() const override
+            { PositionInfo i; i.setIsPlaying (true); i.setPpqPosition (ppq); i.setBpm (120.0); i.setTimeSignature (TimeSignature { 4, 4 }); return i; }
+        } head;
+        proc->setPlayHead (&head);
+        proc->prepareToPlay (44100.0, 512);
+        for (int b = 0; b < 44100 * 9 / 512; ++b) { midi.clear(); proc->processBlock (audio, midi); head.ppq += 512.0 / 22050.0; }
+        proc->setPlayHead (nullptr);
+        ed->keepLastBarsForTest (2, 3);
+        check (noteCount (3) == 16 && p.acts[3].length == 32 && noteCount (0) == 8, "the last two bars, in Act D");
+        check (grid.getMessage() == "Last 2 bars kept in " + p.acts[3].name, "and it says so");
+        check (takeFromMidiFile (ed->dragFileForTest (2, 4), {}, t) && notesOf (t).size() == 32, "or dragged out");
+        ed->dragFileForTest (0, 1);
+        while (proc->canUndo()) undo();
+        p = *before;
+        ed->refreshForTest();
+    }
+
+    // --- Making a step longer, and menu edits ---
+    {
+        auto length = [&] (int s) { for (const auto& l : p.acts[0].steps[(size_t) s].pLocks) if (l.paramID == plock_id::ticks) return (int) l.value; return 1; };
+        while (proc->canUndo()) undo();
+        const float cw = (float) grid.columnWidthForTest();
+        const auto edge = grid.stepEdgePoint (3);
+        drag (edge, edge.translated (2.0f * cw, 0), left);
+        check (length (3) == 3, "dragging a column's edge two columns right makes the step three long");
+        drag (edge, edge.translated (-cw, 0), left);
+        check (length (3) == 2, "and back");
+        undo();
+        check (length (3) == 3, "one drag, one undo");
+        undo();
+        check (length (3) == 1 && ! proc->canUndo(), "undone completely");
+        const auto last = grid.stepEdgePoint (15);
+        drag (last, last.translated (20.0f * cw, 0), left);
+        check (length (15) == 8, "eight steps at most, on the last column too");
+        undo();
+
+        auto edit = grid.stepEditorForTest (4);
+        edit ([] (GridStep& s) { s.pLocks.push_back ({ plock_id::orn, 1.0f }); });
+        check (p.acts[0].steps[4].pLocks.size() == 1, "a menu edit");
+        undo();
+        check (p.acts[0].steps[4].pLocks.empty(), "can be undone");
+        grid.setCurrentActIndex (1);
+        edit ([] (GridStep& s) { s.muted = true; });
+        check (! p.acts[0].steps[4].muted && ! p.acts[1].steps[4].muted, "a menu left open does nothing once another Act is showing");
+        grid.setCurrentActIndex (0);
+    }
+
+    // --- Value strip ---
+    for (int s = 0; s < 16; ++s) { p.acts[0].steps[(size_t) s] = {}; if (s % 2 == 0) { Note n; n.pitch = 60; notes (s) = { n }; } }
+    grid.setValueStripVisible (true);
+    auto tab = [&] (NoteParam t) { const auto c = grid.stripTabCentre ((int) t); drag (c, c, left); return grid.getStripTab() == (int) t; };
+    check (tab (NoteParam::Velocity), "VEL tab");
+    drag (grid.stripPoint (0, 0.1f), grid.stripPoint (14, 0.95f), left);
+    check (notes (0)[0].velocity < 0.2f && notes (14)[0].velocity > 0.85f && notes (6)[0].velocity > notes (4)[0].velocity, "drawing a velocity ramp");
+    check (notes (1).empty(), "empty steps stay empty");
+    undo();
+    check (notes (0)[0].velocity == Note{}.velocity && notes (14)[0].velocity == Note{}.velocity, "one stroke, one undo");
+    check (tab (NoteParam::Chance), "CHANCE tab");
+    drag (grid.stripPoint (2, 0.5f), grid.stripPoint (2, 0.5f), left);
+    check (std::abs (notes (2)[0].probability - 0.5f) < 0.03f, "chance at half height is 50%");
+    drag (grid.stripPoint (2, 0.5f), grid.stripPoint (2, 0.5f), alt);
+    check (notes (2)[0].probability == 1.0f, "Alt puts it back");
+    check (tab (NoteParam::Nudge), "NUDGE tab");
+    drag (grid.stripPoint (4, 1.0f), grid.stripPoint (4, 1.0f), left);
+    check (std::abs (p.acts[0].steps[4].timingNudge - 0.5f) < 0.02f, "nudge late");
+    check (tab (NoteParam::Ratchet), "RATCHET tab");
+    drag (grid.stripPoint (4, 0.99f), grid.stripPoint (4, 0.99f), left);
+    check (p.acts[0].steps[4].ratchetCount == 8, "ratchet 8 at the top");
+    check (tab (NoteParam::Mute), "MUTE tab");
+    drag (grid.stripPoint (0, 0.5f), grid.stripPoint (6, 0.5f), left);
+    check (p.acts[0].steps[0].muted && p.acts[0].steps[6].muted, "mute paints across");
+    drag (grid.stripPoint (0, 0.5f), grid.stripPoint (0, 0.5f), left);
+    check (! p.acts[0].steps[0].muted && p.acts[0].steps[6].muted, "and a click takes one off");
+    { const auto c = grid.stripTabCentre ((int) NoteParam::Slide); drag (c, c, left);
+      check (grid.getStripTab() == (int) NoteParam::Mute, "SLIDE is Mono only"); }
+    { const auto c = grid.stripTabCentre (ActGridComponent::kStripCc); drag (c, c, left);
+      drag (grid.stripPoint (0, 0.0f), grid.stripPoint (15, 1.0f), left);
+      const auto& cc = p.acts[0].ccLanes[0];
+      check (cc.cc >= 0 && cc.values[0] < 10 && cc.values[15] > 117, "CC still draws"); }
+
+    // Drum: one lane at a time.
+    proc->setActMode (0, Mode::Drum);
+    ed->setSnapshotMode (Mode::Drum);
+    const auto& lanes = p.acts[0].drum.lanes;
+    for (int l = 0; l < 2; ++l) { Note n; n.pitch = lanes[(size_t) l].midiNote; notes (0).push_back (n); }
+    check (tab (NoteParam::Velocity), "VEL tab in Drum");
+    grid.setFocus (0, 1);
+    drag (grid.stripPoint (0, 0.2f), grid.stripPoint (0, 0.2f), left);
+    check (notes (0)[0].velocity == Note{}.velocity && notes (0)[1].velocity < 0.3f, "the strip edits the selected drum only");
+
+    // --- Checkpoint ---
+    key ('K');
+    check (proc->hasCheckpoint(), "K saves a checkpoint");
+    for (int i = 0; i < 40; ++i) { grid.setFocus (0, 0); proc->pushUndoSnapshot(); notes (i % 16).clear(); }
+    key ('R');
+    check (notes (0).size() == 2, "R returns to it after more edits than undo holds");
+    undo();
+    check (notes (0).empty(), "and returning can be undone");
+    key ('R'); check (notes (0).size() == 2, "and repeated");
+    {
+        juce::MemoryBlock mb;
+        proc->getStateInformation (mb);
+        proc->setStateInformation (mb.getData(), (int) mb.getSize());
+        check (! proc->hasCheckpoint(), "loading a session drops it");
+        check (! proc->returnToCheckpoint(), "and then there is nothing to return to");
+    }
+    std::printf (bad == 0 ? "clicks: all ok\n" : "clicks: %d failed\n", bad);
+    return bad == 0 ? 0 : 1;
+}
+
 int main (int argc, char* argv[])
 {
     if (argc < 3)
@@ -132,17 +489,57 @@ int main (int argc, char* argv[])
     ui::setShowNoteGaps (std::getenv ("GT_NOTE_GAPS") != nullptr, false);
     if (const char* n = std::getenv ("GT_STEP_LINES")) ui::setStepLines (juce::String (n).getIntValue(), false);
 
+    if (scene == "clicks") return runClicks();
+
+    // Scene "state": no picture. Saves the settings that only the processor
+    // knows how to save, loads them into a second instance and compares.
+    if (scene == "state")
+    {
+        auto from = std::make_unique<GridTheoryProcessor>();
+        auto to   = std::make_unique<GridTheoryProcessor>();
+        from->getProject().noteInput = Project::NoteInput::ChooseAct;
+        auto set = [&] (const char* id, float v)
+        { auto* q = from->parameters.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+        set ("density", 60.0f); set ("transpose", -5.0f); set ("playAct", 3.0f);
+        auto& fa = from->getProject().acts[2];
+        fa.ccLanes[1].cc = 74; fa.ccLanes[1].glide = true; fa.ccLanes[1].values[3] = 9;
+        fa.steps[5].pLocks = { { plock_id::ticks, 3.0f }, { plock_id::orn, 2.0f }, { plock_id::accVel, -0.1f }, { plock_id::shapeDest, 174.0f } };
+        fa.steps[5].trig.type = TrigConditionType::NotPlayed; fa.steps[5].trig.ratioN = -1; fa.steps[5].trig.ratioM = 4;
+        juce::MemoryBlock mb;
+        from->getStateInformation (mb);
+        to->setStateInformation (mb.getData(), (int) mb.getSize());
+        const auto got = to->activeLiveMods().joinIntoString (", ");
+        const bool saved = to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
+                        && [&] { const auto& x = fa.steps[5]; const auto& y = to->getProject().acts[2].steps[5];
+                                 bool same = x.pLocks.size() == y.pLocks.size() && x.trig.type == y.trig.type && x.trig.ratioN == y.trig.ratioN && x.trig.ratioM == y.trig.ratioM;
+                                 for (size_t i = 0; same && i < x.pLocks.size(); ++i)
+                                     same = x.pLocks[i].paramID == y.pLocks[i].paramID && std::abs (x.pLocks[i].value - y.pLocks[i].value) < 1.0e-4f;
+                                 return same; }()
+                        && got == from->activeLiveMods().joinIntoString (", ") && to->activeLiveMods().size() == 3;
+        to->resetLiveMods();
+        const bool cleared = to->activeLiveMods().isEmpty();
+        std::printf ("state: %s | saved %s, cleared %s\n", got.toRawUTF8(), saved ? "ok" : "FAIL", cleared ? "ok" : "FAIL");
+        return saved && cleared ? 0 : 1;
+    }
+
     auto proc = std::make_unique<GridTheoryProcessor>();
     {
         auto& p = proc->getProject();
         fillArrangement (p);
         auto& a = p.acts[0];
-        if (scene == "drum" || scene == "padsdrum") { proc->setActMode (0, Mode::Drum); fillDrum (a); p.instanceMode = Mode::Drum; }
+        if (scene == "drum" || scene == "padsdrum" || scene == "drumvalues") { proc->setActMode (0, Mode::Drum); fillDrum (a); p.instanceMode = Mode::Drum; }
         else if (scene == "arp")   { fillPoly (a); a.mode = Mode::Arp; p.instanceMode = Mode::Arp; }
-        else if (scene == "mono" || scene == "voices")
+        else if (scene == "mono" || scene == "voices" || scene == "stepfx")
         {
             fillMono (a);
             p.instanceMode = Mode::Mono;
+            if (scene == "stepfx")
+            {
+                auto L = [&] (int s, const char* id, float v) { a.steps[(size_t) s].pLocks.push_back ({ id, v }); };
+                L (1, plock_id::ticks, 3.0f); L (3, plock_id::skip, 1.0f); L (5, plock_id::skip, 4.0f); L (6, plock_id::orn, 1.0f);
+                L (8, plock_id::ticks, 2.0f); a.steps[8].trig.type = TrigConditionType::Played;
+                a.steps[10].trig.type = TrigConditionType::NotPlayed; L (12, plock_id::ticks, 2.0f); L (12, plock_id::skip, 2.0f);
+            }
             if (scene == "voices")
             {
                 a.loops.rhythmLen = 24; a.loops.pitchLen = 5;
@@ -161,9 +558,24 @@ int main (int argc, char* argv[])
         if (std::getenv ("GT_SPLIT") != nullptr) gte->splitCurrentAct();
         if (scene == "mod") gte->setModPageVisible (true);
         if (scene == "settings") gte->showSettingsForSnapshot (3);
+        if (scene == "midi")     gte->showSettingsForSnapshot (1);
+        if (scene == "presets")  gte->showSettingsForSnapshot (0);
+        if (scene == "clock")    gte->showSettingsForSnapshot (2);
+        if (scene == "ctrl")     gte->showSettingsForSnapshot (4);
         if (scene == "gen")      gte->showDocksForSnapshot (true, true, false);
         if (scene.startsWith ("pads")) gte->showDocksForSnapshot (false, false, true);
+        if (scene.endsWith ("values"))
+        {
+            // One bar per kind of value: GT_TAB picks the tab.
+            auto& grid = gte->gridForSnapshot();
+            const char* t = std::getenv ("GT_TAB");
+            grid.setStripTab (t != nullptr ? juce::String (t).getIntValue() : 0);
+            grid.setValueStripVisible (true);
+            grid.setFocus (scene == "values" ? 8 : 4, 0);
+        }
         if (scene == "voices")   gte->showVoicesForSnapshot();
+        if (scene == "drop")     { gte->dragFileForTest (1, 4); gte->fileDragMove ({}, 400, 400); }
+        if (scene == "message")  { gte->dragFileForTest (2, 4); }
         gte->setSnapshotPlayhead (scene.contains ("drum") ? 6 : 9);
     }
     const bool small = std::getenv ("GT_SMALL") != nullptr;   // the smallest window
@@ -185,6 +597,18 @@ int main (int argc, char* argv[])
         }
 
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, scale);
+    if (scene == "tip")     // hover text, drawn over the picture
+    {
+        auto& lf = ed->getLookAndFeel();
+        const juce::String text ("C4, step 5\nPlays on pass 2 of 2, at velocity 100, for half a step. "
+                                 "Ratchet x3, getting faster. 60% chance.");
+        const auto b = lf.getTooltipBounds (text, { 300, 200 }, ed->getLocalBounds());
+        juce::Graphics g (img);
+        g.addTransform (juce::AffineTransform::scale (scale));
+        g.reduceClipRegion (b);
+        g.setOrigin (b.getPosition());
+        lf.drawTooltip (g, text, b.getWidth(), b.getHeight());
+    }
     out.deleteFile();
     juce::FileOutputStream os (out);
     juce::PNGImageFormat png;

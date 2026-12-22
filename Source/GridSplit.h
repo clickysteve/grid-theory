@@ -54,6 +54,10 @@ namespace split_detail
 
             s.timingNudge *= 2.0f;
             s.ratchetSpan  = (juce::int8) juce::jlimit (1, 8, s.ratchetCount > 1 ? 2 * s.ratchetSpan : 1);
+            // A long or skipped step stays so: both halves carry it.
+            for (const auto& pl : s.pLocks)
+                if (pl.paramID == plock_id::ticks || pl.paramID == plock_id::skip)
+                    steps[(size_t) (2 * i + 1)].pLocks.push_back (pl);
             const bool keep = keepSpan || locksGate (s.pLocks);
             for (auto& n : s.notes)
             {
@@ -103,6 +107,8 @@ inline bool splitSteps (Act& act, bool cellGateLocks = false)
     bool keepSpan = cellGateLocks;
     for (const auto& l : act.lfos)
         if (l.internalTargetParamID == lfo_target::gate) keepSpan = true;
+    // Columns of unequal length: fewer of them would not add up to the same.
+    if (stepTimes (act, actLength (act)).any) keepSpan = true;
 
     const int arpFires = arpRateMultiplier (act);
     split_detail::splitBank (act.steps, act.mode, keepSpan, arpFires);

@@ -160,12 +160,12 @@ namespace
 
         juce::Font getPopupMenuFont() override
         {
-            return themed (14.5f);
+            return themed (15.0f);
         }
 
         juce::Font getComboBoxFont (juce::ComboBox&) override
         {
-            return themed (14.5f);
+            return themed (15.0f);
         }
 
         juce::Font getLabelFont (juce::Label& l) override
@@ -186,6 +186,13 @@ namespace
         juce::Font getTabButtonFont (juce::TabBarButton&, float) override
         {
             return themed (15.0f);
+        }
+
+        // The stock width is measured in a font sized from the bar's depth.
+        int getTabButtonBestWidth (juce::TabBarButton& b, int depth) override
+        {
+            if (! ui::theme().oneBit) return LookAndFeel_V4::getTabButtonBestWidth (b, depth);
+            return juce::GlyphArrangement::getStringWidthInt (getTabButtonFont (b, (float) depth), b.getButtonText()) + 26;
         }
 
         // A mode button's colour (its buttonOnColourId, set from the theme's
@@ -269,7 +276,8 @@ namespace
             // 1-bit: text is always full ink (disabled shows by losing the frame),
             // inverted while held.
             const bool inverted = b.getToggleState() || down;
-            g.setFont (getTextButtonFont (b, b.getHeight()));
+            g.setFont (ui::fontToFit (ui::Role::Ui, getTextButtonFont (b, b.getHeight()).getHeight(), false,
+                                      b.getButtonText(), b.getWidth() - 6));
             if (b.getProperties()["gtModeTint"])
                 g.setColour (inverted ? textOn (modeTint (b)) : modeTint (b));
             else
@@ -384,6 +392,34 @@ namespace
                               label.getMinimumHorizontalScale());
         }
 
+        // Hover text: JUCE's own is a fixed 13 px bold.
+        static juce::TextLayout tooltipLayout (const juce::String& text, juce::Colour c)
+        {
+            juce::AttributedString s;
+            s.setJustification (juce::Justification::centredLeft);
+            s.append (text, themed (14.5f), c);
+            juce::TextLayout tl;
+            tl.createLayoutWithBalancedLineLengths (s, 420.0f);
+            return tl;
+        }
+        juce::Rectangle<int> getTooltipBounds (const juce::String& text, juce::Point<int> pos,
+                                               juce::Rectangle<int> area) override
+        {
+            const auto tl = tooltipLayout (text, juce::Colours::black);
+            const int w = (int) std::ceil (tl.getWidth()) + 18, h = (int) std::ceil (tl.getHeight()) + 12;
+            return juce::Rectangle<int> (pos.x > area.getCentreX() ? pos.x - (w + 12) : pos.x + 24,
+                                         pos.y > area.getCentreY() ? pos.y - (h + 6)  : pos.y + 6, w, h)
+                       .constrainedWithin (area);
+        }
+        void drawTooltip (juce::Graphics& g, const juce::String& text, int w, int h) override
+        {
+            g.fillAll (ui::theme().menuBg);
+            g.setColour (ui::theme().menuOutline);
+            g.drawRect (0, 0, w, h, ui::theme().oneBit ? 2 : 1);
+            tooltipLayout (text, ui::theme().menuText)
+                .draw (g, juce::Rectangle<int> (w, h).reduced (9, 6).toFloat());
+        }
+
         void drawPopupMenuBackgroundWithOptions (juce::Graphics& g,
                                                  int width, int height,
                                                  const juce::PopupMenu::Options&) override
@@ -455,7 +491,6 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         addAndMakeVisible (b);
     }
     for (auto* b : { &toolsButton, &songButton, &blockButton, &seqOnButton,
-                     &transposeUpBtn, &transposeDnBtn,
                      static_cast<juce::TextButton*> (&midiButton),
                      static_cast<juce::TextButton*> (&fillButton) })
     {
@@ -478,28 +513,9 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
 
     // MIDI export: drag the chip into the DAW (drops the current Act as a
     // .mid), or click it for the scope menu incl. Save As.
-    midiButton.setTooltip ("Drag onto a DAW track to drop the current Act as MIDI. "
-                           "Click for Block / Song export and Save As.");
     midiButton.onClick = [this] { showMidiExportMenu(); };
-    midiButton.makeDragFile = [this]() -> juce::File
-    {
-        // Snapshot the project under the lock, render OUTSIDE it — the
-        // audio thread spins on this lock every block, and a Song render
-        // is far too much work to hold it for.
-        auto snapshot = std::make_unique<gridtheory::Project>();
-        {
-            ScopedStateLock sl (processor.getStateLock());
-            *snapshot = processor.getProject();
-        }
-        const int actIdx = processor.getCurrentActIndex();
-        auto mf = gridtheory::midiexport::exportAct (
-                      *snapshot, actIdx, processor.getSequencer().getLastKnownBpm());
-        auto f = juce::File::getSpecialLocation (juce::File::tempDirectory)
-                     .getChildFile (juce::File::createLegalFileName (
-                         "Grid Theory - " + snapshot->acts[(size_t) juce::jlimit (0, 15, actIdx)].name
-                         + ".mid"));
-        return gridtheory::midiexport::writeMidiFile (mf, f) ? f : juce::File{};
-    };
+    midiButton.makeDragFile = [this] { return makeMidiDragFile(); };
+    setMidiDrag (MidiWhat::Drawn, 1);
     for (auto* b : { &scrollUpBtn, &scrollDnBtn, &zoomInBtn, &zoomOutBtn })
         addAndMakeVisible (b);   // GlyphButtons paint themselves (no LnF)
     for (auto* b : { &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn })
@@ -512,9 +528,9 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     for (auto* b : { &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn })
         b->getProperties().set ("gtModeTint", true);
     applyModeButtonColours();
-    for (auto* b : { &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
+    for (auto* b : { &scaleBtn, &keyBtn, &rateBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
-                     &modeConfigBtn, &clearBtn })
+                     &modeConfigBtn, &actMenuBtn, &makeBtn, &moveBtn, &playBtn })
     {
         stylise (*b, false);
         addAndMakeVisible (b);
@@ -535,14 +551,14 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
                           "snap to chord tones). The notes you wrote stay as they are.");
     followBtn.onClick = [this] { showFollowMenu(); };
 
-    stylise (ccBtn, true);
-    addAndMakeVisible (ccBtn);
-    ccBtn.setTooltip ("CC lanes: draw a controller value per step under the grid "
-                      "(4 lanes per Act; click the lane label to pick the CC)");
-    ccBtn.onClick = [this] { actGrid.setCcStripVisible (ccBtn.getToggleState()); };
-    actGrid.onCcStripVisibilityChanged = [this]
+    stylise (valuesBtn, true);
+    addAndMakeVisible (valuesBtn);
+    valuesBtn.setTooltip ("Draw velocity, gate, chance, nudge, ratchet, conditions or a CC "
+                          "across the steps, in a strip under the grid");
+    valuesBtn.onClick = [this] { showValueStrip (valuesBtn.getToggleState()); };
+    actGrid.onValueStripChanged = [this]
     {
-        ccBtn.setToggleState (actGrid.isCcStripVisible(), juce::dontSendNotification);
+        valuesBtn.setToggleState (actGrid.isValueStripVisible(), juce::dontSendNotification);
     };
 
     songButton.setToggleable (true);
@@ -647,7 +663,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // ---- Inline ARP bar ----------------------------------------------------
     {
         addChildComponent (arpBarLabel);
-        arpBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));
+        arpBarLabel.setFont (ui::font (ui::Role::Caption, 13.0f, true));
         arpBarLabel.setColour (juce::Label::textColourId, ui::theme().arpAccent);
         arpBarLabel.setJustificationType (juce::Justification::centredLeft);
 
@@ -737,7 +753,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         chordBtn.setVisible (false);   // stays wired for legacy Mode::Chord acts
 
         addChildComponent (chordBarLabel);
-        chordBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));
+        chordBarLabel.setFont (ui::font (ui::Role::Caption, 13.0f, true));
         chordBarLabel.setColour (juce::Label::textColourId, ui::theme().chordAccent);
         chordBarLabel.setJustificationType (juce::Justification::centredLeft);
 
@@ -790,28 +806,6 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         };
     }
 
-    // Transpose buttons — change the Act's actual playback transpose. After
-    // mutating, refresh the chip labels so "Oct +1 / -1 / +2" markers stay
-    // in sync with the live state.
-    transposeUpBtn.onClick = [this] {
-        auto& a = processor.getProject().acts[processor.getCurrentActIndex()];
-        {
-            ScopedStateLock sl (processor.getStateLock());
-            a.octaveTranspose = juce::jlimit (-4, 4, a.octaveTranspose + 1);
-        }
-        refreshScaleAndKeyButtons();
-        processor.markStateDirty();
-    };
-    transposeDnBtn.onClick = [this] {
-        auto& a = processor.getProject().acts[processor.getCurrentActIndex()];
-        {
-            ScopedStateLock sl (processor.getStateLock());
-            a.octaveTranspose = juce::jlimit (-4, 4, a.octaveTranspose - 1);
-        }
-        refreshScaleAndKeyButtons();
-        processor.markStateDirty();
-    };
-
     monoBtn .onClick = [this] { setMode (gridtheory::Mode::Mono); };
     polyBtn .onClick = [this] { setMode (gridtheory::Mode::Poly); };
     drumBtn .onClick = [this] { setMode (gridtheory::Mode::Drum); };
@@ -821,7 +815,6 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     scaleBtn  .onClick = [this] { showScaleMenu(); };
     keyBtn    .onClick = [this] { showKeyMenu(); };
     rateBtn   .onClick = [this] { showRateMenu(); };
-    channelBtn.onClick = [this] { showChannelMenu(); };
     feelBtn   .onClick = [this] { showFeelMenu(); };
     // Length stepper. Minus/Plus nudge by 1 each click (held for repeat via
     // setRepeatSpeed). Clicking the center text opens a numeric entry
@@ -856,31 +849,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
 
     lengthBtn.onClick = [this, setLength] { showLengthMenu(); juce::ignoreUnused (setLength); };
 
-    // Clear — wipes all placed notes in the current Act. Confirms via a
-    // small popup so it can't fire accidentally on a stray click.
-    clearBtn.onClick = [this] {
-        juce::PopupMenu m;
-        m.addSectionHeader ("Clear current Act");
-        m.addItem ("Clear all notes", [this] {
-            processor.pushUndoSnapshot();
-            {
-                ScopedStateLock sl (processor.getStateLock());
-                auto& a = processor.getProject().acts[processor.getCurrentActIndex()];
-                for (auto& s : a.steps)
-                {
-                    s.notes.clear();
-                    s.muted     = false;
-                    s.chordStab = false;
-                    s.ratchetCount = 1;
-                    s.ratchetSpan  = 1;
-                    s.pLocks.clear();
-                }
-            }
-            actGrid.repaint();
-            processor.markStateDirty();
-        });
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&clearBtn));
-    };
+    actMenuBtn.onClick = [this] { showActMenu(); };
     modeConfigBtn.onClick = [this] {
         auto mode = processor.getProject().acts[processor.getCurrentActIndex()].mode;
         if      (mode == gridtheory::Mode::Chord) showChordMenu();
@@ -950,7 +919,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     panicButton   .setTooltip ("Panic: all MIDI notes off");
     muteButton    .setTooltip ("Global mute: suppress sequencer output");
     freezeButton  .setTooltip ("Freeze: hold the Block on its current cell while the playing Act keeps looping. Needs SEQ ON.");
-    toolsButton   .setTooltip ("Settings: presets, MIDI, clock, display. LFOs live on MOD in the left rail now.");
+    toolsButton   .setTooltip ("Settings: presets, MIDI, clock, display. LFOs are under Move in the left rail.");
     songButton    .setTooltip ("Song mode: the Song strip arranges Blocks over time. Toggles the strip AND song playback.");
     blockButton   .setTooltip ("Show / hide the Block strip (the Block arranges Acts). View only - playback is unaffected.");
     seqOnButton   .setTooltip ("SEQ ON: the Block strip drives Act switching. SEQ OFF: only the Act you are editing loops.");
@@ -958,17 +927,13 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     scrollDnBtn   .setTooltip ("Scroll grid down one row (Shift = octave, hold to repeat)");
     zoomInBtn     .setTooltip ("Taller rows (Cmd+scroll on the grid)");
     zoomOutBtn    .setTooltip ("More rows visible (Cmd+scroll on the grid)");
-    transposeUpBtn.setTooltip ("Transpose Act up one octave");
-    transposeDnBtn.setTooltip ("Transpose Act down one octave");
     scaleBtn      .setTooltip ("Scale for the current Act");
     keyBtn        .setTooltip ("Key / tonic for the current Act");
     rateBtn       .setTooltip ("Step rate for the current Act");
-    channelBtn    .setTooltip ("MIDI channel for the current Act (1-16)");
     feelBtn       .setTooltip ("Feel: velocity curve, jitter, swing, transport direction");
     lengthMinusBtn.setTooltip ("Decrement Act length (hold to repeat)");
     lengthBtn     .setTooltip ("Pick a common step count or enter a custom value (1-64)");
     lengthPlusBtn .setTooltip ("Increment Act length (hold to repeat)");
-    clearBtn      .setTooltip ("Clear all notes in the current Act");
     modeConfigBtn .setTooltip ("Mode-specific settings (Chord voicing / Arp config)");
     monoBtn       .setTooltip ("Mono: single-note sequence");
     polyBtn       .setTooltip ("Poly: stacks notes per step");
@@ -987,56 +952,29 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         b->setRepeatSpeed (350, 80);
 
     // ---- Rail TOOLS group -----------------------------------------------
-    // Both of these are ADDED HERE, before the re-parenting block below —
-    // anything added after it stays outside `content` and won't scale.
-    stylise (eraseBtn, true);
-    addAndMakeVisible (eraseBtn);
-    eraseBtn.setTooltip ("Eraser: click or drag across the grid to rub out notes");
-    eraseBtn.onClick = [this]
-    {
-        const bool armed = eraseBtn.getToggleState();
-        actGrid.setEraserArmed (armed);
-        // Erasing and the MOD page are mutually exclusive views of the grid
-        // area, and arming the eraser while MOD is up would be a no-op the
-        // user can't see.
-        if (armed && isModPageVisible())
-            setModPageVisible (false);
-    };
-
-    // GEN is a momentary button, not a toggle — it drops a menu.
-    stylise (genBtn, false);
-    addAndMakeVisible (genBtn);
-    genBtn.setTooltip ("Generator: melody, bass or a 303-style acid line in Mono, melody, bass or chords "
-                       "in Poly, beats in Drum. Select steps first (Cmd-drag) to change only those. "
-                       "Right-click for the transform tools.");
-    genBtn.onClick = [this]
+    makeBtn.setTooltip ("Make: the Generator, Voices (separate loops and canons) and the pattern tools");
+    makeBtn.onClick = [this]
     {
         if (juce::ModifierKeys::currentModifiers.isPopupMenu()) showPatternToolsMenu();
-        else                                                    toggleGenPanel();
+        else if (genPanel.isVisible())                          toggleGenPanel();
+        else if (voicesPanel.isVisible())                       toggleVoicesPanel();
+        else                                                    showMakeMenu();
     };
-
-    stylise (voicesBtn, false);
-    addAndMakeVisible (voicesBtn);
-    voicesBtn.setTooltip ("Voices: loop the rhythm, the pitches and the velocities separately, and add "
-                          "up to three more playheads for canons and rounds (Mono and Poly).");
-    voicesBtn.onClick = [this] { toggleVoicesPanel(); };
-
-    stylise (inspectBtn, false);
-    addAndMakeVisible (inspectBtn);
-    inspectBtn.setTooltip ("Inspector: every setting of one note and its step. "
-                           "Shift-click a note to pick it.");
-    inspectBtn.onClick = [this] { toggleInspector(); };
-
-    stylise (lfoBtn, true);
-    addAndMakeVisible (lfoBtn);
-    lfoBtn.setTooltip ("MOD: the four LFO slots for this Act (was Settings > LFOs)");
-    lfoBtn.onClick = [this] { setModPageVisible (lfoBtn.getToggleState()); };
+    moveBtn.setTooltip ("Move: LFOs and CC lanes, for changes that happen while the Act plays");
+    moveBtn.onClick = [this]
+    {
+        if (isModPageVisible()) setModPageVisible (false);
+        else                    showMoveMenu();
+    };
+    playBtn.setTooltip ("Play: an on-screen Launchpad. Mirrors a connected one, or stands in "
+                        "for it so every view works with a mouse. Right-click a pad to hold it.");
+    playBtn.onClick = [this] { togglePads(); };
 
     // Hidden until MOD is pressed. Added before the re-parent block so it
     // scales with everything else.
     addChildComponent (lfoPanel);
 
-    // GEN panel: hidden until the rail's GEN button opens it.
+    // GEN panel: hidden until Make > Generator opens it.
     addChildComponent (genPanel);
     genPanel.onChange = [this] (const gridtheory::GenSettings&) { runGenerator (GenAction::Tweak); };
     genPanel.onDice   = [this] { runGenerator (GenAction::Dice); };
@@ -1083,14 +1021,13 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     };
     inspector.onClose     = [this] { toggleInspector(); };
 
-    stylise (padsBtn, false);
-    addAndMakeVisible (padsBtn);
-    padsBtn.setTooltip ("Pads: an on-screen Launchpad. Mirrors a connected one, or stands in "
-                        "for it so every view works with a mouse. Right-click a pad to hold it.");
-    padsBtn.onClick = [this] { togglePads(); };
     addChildComponent (padsPanel);
     padsPanel.onClose = [this] { togglePads(); };
     actGrid.onFocusChanged = [this] { refreshInspector(); };
+    actGrid.onInspect      = [this] { if (! inspector.isVisible()) toggleInspector(); };
+    // So Return, Delete and the letter keys come here after a click on the
+    // grid, rather than to whichever button was pressed last.
+    actGrid.setWantsKeyboardFocus (true);
 
     // ---- UI scale plumbing ----
     // Every child added above is re-parented into `content`, which the
@@ -1206,7 +1143,35 @@ bool GridTheoryEditor::keyPressed (const juce::KeyPress& k, juce::Component*)
             case '2': setMode (gridtheory::Mode::Poly);  return true;
             case '3': setMode (gridtheory::Mode::Drum);  return true;
             case '4': setMode (gridtheory::Mode::Arp);   return true;
+
+            // Checkpoint: keep this state / go back to it.
+            case 'K': saveCheckpoint();                  return true;
+            case 'R': returnToCheckpoint();              return true;
+
+            // Hold to rub notes out; the timer sees the key come up.
+            case 'E':
+                if (! isModPageVisible()) { eraseKeyHeld = true; actGrid.setEraserArmed (true); }
+                return true;
             default: break;
+        }
+
+        // Always ours, selection or not: passed on, the host would delete the
+        // region or track instead.
+        if (k.isKeyCode (juce::KeyPress::backspaceKey) || k.isKeyCode (juce::KeyPress::deleteKey))
+        {
+            if (! isModPageVisible()) actGrid.deleteSelected();
+            return true;
+        }
+        if (k.isKeyCode (juce::KeyPress::returnKey) && (inspector.isVisible() || actGrid.getFocus().step >= 0))
+        {
+            toggleInspector();
+            return true;
+        }
+        if (k.isKeyCode (juce::KeyPress::escapeKey) && (actGrid.hasSelection() || actGrid.getFocus().step >= 0))
+        {
+            actGrid.clearSelection();
+            actGrid.clearFocus();
+            return true;
         }
     }
 
@@ -1261,12 +1226,11 @@ GridTheoryEditor::~GridTheoryEditor()
     for (auto* b : { &panicButton, &muteButton, &freezeButton,
                      static_cast<juce::TextButton*> (&fillButton),
                      &toolsButton, &songButton, &blockButton, &seqOnButton,
-                     &transposeUpBtn, &transposeDnBtn,
                      &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn,
-                     &scaleBtn, &keyBtn, &rateBtn, &channelBtn, &feelBtn,
+                     &scaleBtn, &keyBtn, &rateBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
-                     &modeConfigBtn, &clearBtn, &ccBtn, &followBtn, &recButton, &arpLatchBtn, &chordAssistBtn,
-                     &eraseBtn, &genBtn, &voicesBtn, &inspectBtn, &lfoBtn, &padsBtn,
+                     &modeConfigBtn, &valuesBtn, &actMenuBtn, &followBtn, &recButton, &arpLatchBtn, &chordAssistBtn,
+                     &makeBtn, &moveBtn, &playBtn,
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
@@ -1293,19 +1257,13 @@ void GridTheoryEditor::setModPageVisible (bool shouldShow)
 {
     if (shouldShow == lfoPanel.isVisible())
     {
-        lfoBtn.setToggleState (shouldShow, juce::dontSendNotification);
         return;
     }
 
     if (shouldShow)
     {
-        // Arming the eraser and opening MOD both claim the grid area; MOD wins
-        // because it's the thing the user just asked for.
-        if (eraseBtn.getToggleState())
-        {
-            eraseBtn.setToggleState (false, juce::dontSendNotification);
-            actGrid.setEraserArmed (false);
-        }
+        eraseKeyHeld = false;
+        actGrid.setEraserArmed (false);
 
         lfoPanel.syncToCurrentAct();
         lfoPanel.setBounds (actGrid.getBounds());
@@ -1322,7 +1280,7 @@ void GridTheoryEditor::setModPageVisible (bool shouldShow)
         actGrid.setVisible (true);
     }
 
-    lfoBtn.setToggleState (shouldShow, juce::dontSendNotification);
+    refreshRailTools();
     resized();
 }
 
@@ -1333,29 +1291,19 @@ void GridTheoryEditor::refreshScaleAndKeyButtons()
     int k = juce::jlimit (0, 11, act.key);
     keyBtn.setButtonText (kKeyNames[k]);
     rateBtn.setButtonText (actRateLabel (act.seqRateDivision));
-    channelBtn.setButtonText ("Ch " + juce::String (juce::jlimit (1, 16, act.midiChannel)));
     // Length stepper centre chip — show the raw number; "steps" label was
     // crowding the layout once the +/− chips landed beside it.
     lengthBtn .setButtonText (juce::String (juce::jlimit (1, 64, act.length)));
 
-    // Transpose buttons — surface the current octave-transpose value so the
-    // user can see at a glance how far they've shifted. "Oct +1", "Oct -2",
-    // or plain "Oct +" / "Oct -" when at zero.
-    int t = juce::jlimit (-4, 4, act.octaveTranspose);
-    if (t > 0)
+    // The octave lives in the Act menu; when it is not 0 the chip says so.
+    if (actMenuFlashTicks == 0)
     {
-        transposeUpBtn.setButtonText ("Oct +" + juce::String (t));
-        transposeDnBtn.setButtonText ("Oct -");
-    }
-    else if (t < 0)
-    {
-        transposeUpBtn.setButtonText ("Oct +");
-        transposeDnBtn.setButtonText ("Oct " + juce::String (t));   // "-2" etc.
-    }
-    else
-    {
-        transposeUpBtn.setButtonText ("Oct +");
-        transposeDnBtn.setButtonText ("Oct -");
+        const int t = act.mode == gridtheory::Mode::Drum ? 0 : juce::jlimit (-4, 4, act.octaveTranspose);
+        actMenuBtn.setButtonText (t == 0 ? juce::String ("Act...")
+                                         : "Act... " + juce::String (t > 0 ? "+" : "") + juce::String (t));
+        actMenuBtn.setTooltip ("This Act: octave (" + juce::String (t > 0 ? "+" : "") + juce::String (t)
+                               + "), MIDI channel (" + juce::String (juce::jlimit (1, 16, act.midiChannel))
+                               + "), clear, and the checkpoint");
     }
 }
 
@@ -1654,80 +1602,6 @@ void GridTheoryEditor::refreshNavAndTransportButtons()
     blockView.setFrozen (frozen);
 }
 
-void GridTheoryEditor::showMidiExportMenu()
-{
-    juce::PopupMenu menu;
-    menu.addSectionHeader ("Export MIDI");
-
-    // Build the file UNDER the state lock, hand it to an async save dialog.
-    // Exports are the base pattern: trig conditions, probability rolls and
-    // LFO modulation are not baked in (see MidiExport.h).
-    auto saveAs = [this] (int scope)   // 0 = act, 1 = block, 2 = song
-    {
-        // Snapshot under the lock, render outside it (audio thread spins on
-        // this lock — a full Song render must not hold it).
-        auto snapshot = std::make_unique<gridtheory::Project>();
-        {
-            ScopedStateLock sl (processor.getStateLock());
-            *snapshot = processor.getProject();
-        }
-        const auto& proj = *snapshot;
-        const double bpm = processor.getSequencer().getLastKnownBpm();
-
-        juce::MidiFile mf;
-        juce::String name;
-        if (scope == 0)
-        {
-            const int idx = juce::jlimit (0, 15, processor.getCurrentActIndex());
-            name = "Grid Theory - " + proj.acts[(size_t) idx].name;
-            mf   = gridtheory::midiexport::exportAct (proj, idx, bpm);
-        }
-        else if (scope == 1)
-        {
-            const int idx = juce::jlimit (0, 15, processor.getCurrentBlockIndex());
-            name = "Grid Theory - " + proj.blocks[(size_t) idx].name;
-            mf   = gridtheory::midiexport::exportBlock (proj, idx, bpm);
-        }
-        else
-        {
-            name = "Grid Theory - Song";
-            mf   = gridtheory::midiexport::exportSong (proj, bpm);
-        }
-        auto chooser = std::make_shared<juce::FileChooser> (
-            "Save MIDI file",
-            juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
-                .getChildFile (juce::File::createLegalFileName (name + ".mid")),
-            "*.mid");
-        // Init-capture so the rendered file is MOVED into the callback rather
-        // than copied: a plain [mf] capture deep-copied every MidiMessage
-        // holder in every track (a Song export is a lot of events) purely to
-        // leave the original behind to be destroyed on the next line. `mf` is
-        // not touched again after this, so moving from it is safe.
-        chooser->launchAsync (juce::FileBrowserComponent::saveMode
-                                  | juce::FileBrowserComponent::canSelectFiles,
-            [chooser, mf = std::move (mf)] (const juce::FileChooser& fc)
-            {
-                auto f = fc.getResult();
-                if (f == juce::File{}) return;
-                gridtheory::midiexport::writeMidiFile (mf, f.withFileExtension ("mid"));
-            });
-    };
-
-    menu.addItem (juce::String::fromUTF8 ("Current Act \xe2\x86\x92 .mid\xe2\x80\xa6"),
-                  [saveAs] { saveAs (0); });
-    menu.addItem (juce::String::fromUTF8 ("Current Block \xe2\x86\x92 .mid\xe2\x80\xa6"),
-                  [saveAs] { saveAs (1); });
-    menu.addItem (juce::String::fromUTF8 ("Song \xe2\x86\x92 .mid\xe2\x80\xa6"),
-                  processor.getProject().songModeEnabled, false,
-                  [saveAs] { saveAs (2); });
-
-    menu.addSeparator();
-    menu.addItem ("Tip: drag the MIDI chip straight onto a DAW track",
-                  false, false, nullptr);
-
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&midiButton));
-}
-
 void GridTheoryEditor::showChordMenu()
 {
     using namespace gridtheory;
@@ -1982,26 +1856,157 @@ void GridTheoryEditor::showLengthMenu()
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&lengthBtn));
 }
 
-void GridTheoryEditor::showChannelMenu()
+// ---------------------------------------------------------------------------
+// The Act menu and the checkpoint
+// ---------------------------------------------------------------------------
+
+void GridTheoryEditor::showValueStrip (bool show)
 {
-    juce::PopupMenu menu;
-    auto& act = processor.getProject().acts[processor.getCurrentActIndex()];
-    menu.addSectionHeader ("MIDI channel");
-    for (int ch = 1; ch <= 16; ++ch)
+    // In a small window with Song and Block open there is no room for it: say
+    // so, rather than light a button that shows nothing.
+    if (show && ! actGrid.valueStripFits())
     {
-        menu.addItem ("Ch " + juce::String (ch), true, act.midiChannel == ch,
-                      [this, ch]
-                      {
-                          processor.pushUndoSnapshot();
-                          {
-                              ScopedStateLock sl (processor.getStateLock());
-                              processor.getProject().acts[processor.getCurrentActIndex()].midiChannel = ch;
-                          }
-                          refreshScaleAndKeyButtons();
-                          processor.markStateDirty();
-                      });
+        valuesBtn.setToggleState (false, juce::dontSendNotification);
+        juce::PopupMenu m;
+        m.addSectionHeader ("No room for the value strip");
+        m.addItem ("Hide the Block strip to fit it", blockButton.getToggleState(), false,
+                   [safe = juce::Component::SafePointer<GridTheoryEditor> (this)]
+        {
+            if (safe == nullptr) return;
+            safe->blockButton.triggerClick();
+            safe->actGrid.setValueStripVisible (true);
+        });
+        m.addItem ("Or make the window taller", false, false, nullptr);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&valuesBtn));
+        return;
     }
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&channelBtn));
+    actGrid.setValueStripVisible (show);
+}
+
+void GridTheoryEditor::showActMenu()
+{
+    using namespace gridtheory;
+    const auto& act = processor.getProject().acts[(size_t) processor.getCurrentActIndex()];
+    juce::Component::SafePointer<GridTheoryEditor> safe (this);
+
+    // Every item acts on the Act that is open when it is chosen.
+    auto edit = [safe] (std::function<void (Act&)> fn)
+    {
+        return [safe, fn]
+        {
+            if (safe == nullptr) return;
+            auto& proc = safe->processor;
+            proc.pushUndoSnapshot();
+            {
+                ScopedStateLock sl (proc.getStateLock());
+                fn (proc.getProject().acts[(size_t) proc.getCurrentActIndex()]);
+            }
+            safe->refreshScaleAndKeyButtons();
+            safe->actGrid.repaint();
+            proc.markStateDirty();
+        };
+    };
+
+    juce::PopupMenu m;
+    if (act.mode != Mode::Drum)
+    {
+        const int t = juce::jlimit (-4, 4, act.octaveTranspose);
+        m.addSectionHeader ("Octave: " + juce::String (t > 0 ? "+" : "") + juce::String (t));
+        m.addItem ("Octave up",   t < 4,  false, edit ([] (Act& a) { a.octaveTranspose = juce::jlimit (-4, 4, a.octaveTranspose + 1); }));
+        m.addItem ("Octave down", t > -4, false, edit ([] (Act& a) { a.octaveTranspose = juce::jlimit (-4, 4, a.octaveTranspose - 1); }));
+        if (t != 0) m.addItem ("Back to 0", edit ([] (Act& a) { a.octaveTranspose = 0; }));
+        m.addSeparator();
+    }
+    juce::PopupMenu channels;
+    for (int ch = 1; ch <= 16; ++ch)
+        channels.addItem (juce::String (ch), true, act.midiChannel == ch, edit ([ch] (Act& a) { a.midiChannel = ch; }));
+    m.addSubMenu ("MIDI channel: " + juce::String (juce::jlimit (1, 16, act.midiChannel)), channels);
+    m.addSeparator();
+    m.addItem ("Clear all notes", [safe] { if (safe != nullptr) safe->clearActNotes(); });
+
+    m.addSectionHeader ("Checkpoint (everything, not just this Act)");
+    m.addItem ("Save a checkpoint   K", [safe] { if (safe != nullptr) safe->saveCheckpoint(); });
+    m.addItem (processor.hasCheckpoint() ? "Return to " + processor.getCheckpointTime().toString (false, true, false, true) + "   R"
+                                         : juce::String ("Return to checkpoint   R"),
+               processor.hasCheckpoint(), false, [safe] { if (safe != nullptr) safe->returnToCheckpoint(); });
+
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&actMenuBtn));
+}
+
+void GridTheoryEditor::clearActNotes()
+{
+    processor.pushUndoSnapshot();
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        for (auto& s : processor.getProject().acts[(size_t) processor.getCurrentActIndex()].steps)
+        {
+            s.notes.clear();
+            s.muted     = false;
+            s.chordStab = false;
+            s.ratchetCount = 1;
+            s.ratchetSpan  = 1;
+            s.pLocks.clear();
+        }
+    }
+    actGrid.repaint();
+    processor.markStateDirty();
+}
+
+void GridTheoryEditor::saveCheckpoint()
+{
+    processor.saveCheckpoint();
+    flashActMenu ("Saved");
+}
+
+void GridTheoryEditor::returnToCheckpoint()
+{
+    if (! processor.returnToCheckpoint()) { flashActMenu ("None saved"); return; }
+    refreshAfterProjectSwap();
+    flashActMenu ("Restored");
+}
+
+void GridTheoryEditor::flashActMenu (const juce::String& text)
+{
+    actMenuFlashTicks = 75;   // 1.25 s of the 60 Hz timer
+    actMenuBtn.setButtonText (text);
+}
+
+// ---------------------------------------------------------------------------
+// Rail: Make / Move / Play
+// ---------------------------------------------------------------------------
+
+void GridTheoryEditor::showMakeMenu()
+{
+    juce::Component::SafePointer<GridTheoryEditor> safe (this);
+    const auto& act = processor.getProject().acts[(size_t) processor.getCurrentActIndex()];
+    juce::PopupMenu m;
+    m.addItem ("Generator", [safe] { if (safe != nullptr) safe->toggleGenPanel(); });
+    m.addItem ("Voices", gridtheory::actHasVoices (act), false, [safe] { if (safe != nullptr) safe->toggleVoicesPanel(); });
+    m.addSeparator();
+    m.addItem ("Pattern tools...", [safe] { if (safe != nullptr) safe->showPatternToolsMenu(); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&makeBtn));
+}
+
+void GridTheoryEditor::showMoveMenu()
+{
+    juce::Component::SafePointer<GridTheoryEditor> safe (this);
+    const bool ccShown = actGrid.isValueStripVisible() && actGrid.getStripTab() == ActGridComponent::kStripCc;
+    juce::PopupMenu m;
+    m.addItem ("LFOs", [safe] { if (safe != nullptr) safe->setModPageVisible (true); });
+    m.addItem ("CC lanes", true, ccShown, [safe, ccShown]
+    {
+        if (safe == nullptr) return;
+        safe->actGrid.setStripTab (ActGridComponent::kStripCc);
+        safe->showValueStrip (! ccShown);
+    });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&moveBtn));
+}
+
+void GridTheoryEditor::refreshRailTools()
+{
+    makeBtn.setToggleState (genPanel.isVisible() || voicesPanel.isVisible(), juce::dontSendNotification);
+    moveBtn.setToggleState (isModPageVisible(), juce::dontSendNotification);
+    playBtn.setToggleState (padsPanel.isVisible(), juce::dontSendNotification);
 }
 
 void GridTheoryEditor::showRateMenu()
@@ -2187,8 +2192,6 @@ void GridTheoryEditor::refreshModeButtons()
     scrollDnBtn   .setVisible (pitched);
     zoomInBtn     .setVisible (pitched);
     zoomOutBtn    .setVisible (pitched);
-    transposeUpBtn.setVisible (pitched);
-    transposeDnBtn.setVisible (pitched);
 
     refreshGenPanel();
     refreshVoicesPanel();
@@ -2348,7 +2351,7 @@ void GridTheoryEditor::toggleGenPanel()
     const bool show = ! genPanel.isVisible();
     if (show && voicesPanel.isVisible()) toggleVoicesPanel();   // one dock, one panel
     genPanel.setVisible (show);
-    genBtn.setToggleState (show, juce::dontSendNotification);
+    refreshRailTools();
     if (show) refreshGenPanel();
     layoutContent();
     content.repaint();
@@ -2359,7 +2362,7 @@ void GridTheoryEditor::toggleVoicesPanel()
     const bool show = ! voicesPanel.isVisible();
     if (show && genPanel.isVisible()) toggleGenPanel();
     voicesPanel.setVisible (show);
-    voicesBtn.setToggleState (show, juce::dontSendNotification);
+    refreshRailTools();
     if (show) refreshVoicesPanel();
     layoutContent();
     content.repaint();
@@ -2548,7 +2551,7 @@ void GridTheoryEditor::refreshFollowButton()
     const auto& a = p.acts[(size_t) ai];
     juce::String t = "Follow";
     if (ai == p.chordTrackAct)                t = "Chord track";
-    else if (p.chordTrackAct < 0)             t = "Chords...";
+    else if (p.chordTrackAct < 0)             t = "Follow chords";
     else if (a.chordFollow == kFollowTranspose) t = "Follow: key";
     else if (a.chordFollow == kFollowSnap)      t = "Follow: snap";
     else                                       t = "Follow: off";
@@ -2733,7 +2736,7 @@ void GridTheoryEditor::togglePads()
     const bool show = ! padsPanel.isVisible();
     if (show && inspector.isVisible()) toggleInspector();
     padsPanel.setVisible (show);
-    padsBtn.setToggleState (show, juce::dontSendNotification);
+    refreshRailTools();
     layoutContent();
     content.repaint();
 }
@@ -2744,11 +2747,9 @@ void GridTheoryEditor::toggleInspector()
     if (show && padsPanel.isVisible())
     {
         padsPanel.setVisible (false);
-        padsBtn.setToggleState (false, juce::dontSendNotification);
+        refreshRailTools();
     }
     inspector.setVisible (show);
-    inspectBtn.setToggleState (show, juce::dontSendNotification);
-    actGrid.setShowFocus (show);
     if (show) refreshInspector();
     layoutContent();
     content.repaint();
@@ -2868,7 +2869,7 @@ void GridTheoryEditor::applyInspectorEdit (gridtheory::InspectorPanel::Field fie
         }
     }
     if (newPitch >= 0) actGrid.setFocus (f.step, f.noteIdx);   // re-reads the pitch
-    if (deleted)       actGrid.setFocus (f.step, -1);
+    if (deleted)       actGrid.clearFocus();
     actGrid.repaint();
     processor.markStateDirty();
     refreshInspector();
@@ -2953,7 +2954,7 @@ void GridTheoryEditor::showPatternToolsMenu()
         // Legacy Chord acts can still be loaded from old sessions, and none
         // of these tools speak scale-degrees. Say so rather than corrupting.
         menu.addItem (1, "Not available in legacy Chord mode", false, false);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&genBtn));
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&makeBtn));
         return;
     }
 
@@ -3093,7 +3094,7 @@ void GridTheoryEditor::showPatternToolsMenu()
             withAct ([d] (Act& a) { rotateGrid (a, d); }, false));
     menu.addSubMenu ("Nudge / rotate", rotate);
 
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&genBtn));
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&makeBtn));
 }
 
 // The pads mirror two things only the editor knows: the step-record cursor
@@ -3124,6 +3125,15 @@ void GridTheoryEditor::publishScreenStateToPads()
 
 void GridTheoryEditor::timerCallback()
 {
+    // E released: stop erasing, once the stroke in progress has ended.
+    if (eraseKeyHeld && ! juce::KeyPress::isKeyCurrentlyDown ('E')
+        && ! juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+    {
+        eraseKeyHeld = false;
+        actGrid.setEraserArmed (false);
+    }
+    if (actMenuFlashTicks > 0 && --actMenuFlashTicks == 0) refreshScaleAndKeyButtons();
+
     auto& seq = processor.getSequencer();
     int actStep   = seq.getCurrentActStep();
     int blockCell = seq.getCurrentBlockCell();
@@ -3318,7 +3328,7 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         g.setColour (T.displayColour);
         g.setFont   (ui::font (ui::Role::Display, T.displaySize));
         g.drawFittedText (T.displayUpper ? "GRID THEORY" : "Grid Theory",
-                          x, 8, 196 - x, 34, juce::Justification::centredLeft, 1, 0.8f);
+                          x, 13, 188 - x, 34, juce::Justification::centredLeft, 1, 0.8f);
     }
 
     // Version tag — read straight off the build so it can never drift from
@@ -3331,15 +3341,15 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
     const juce::String versionText = "v?";
    #endif
     g.setColour (textMutedColour);
-    g.setFont   (ui::font (ui::Role::Mono, 11.0f));
-    g.drawText  (versionText, 200, 20, 44, 20, juce::Justification::left);
+    g.setFont   (ui::fontToFit (ui::Role::Mono, 11.0f, false, versionText, 50));
+    g.drawText  (versionText, 190, 20, 50, 20, juce::Justification::centredRight);
 
     // Transport LED (green) and MIDI-output activity LED (orange) — placed
     // AFTER the version tag (which ends at x≈244) so the dots never overlap
     // the version text. The title-strip reservation in resized() keeps the
     // mode-button row clear of this cluster.
     {
-        juce::Rectangle<float> ledTransport (246.0f, 25.0f, 7.0f, 7.0f);
+        juce::Rectangle<float> ledTransport (246.0f, 27.0f, 7.0f, 7.0f);
         g.setColour (transportActive ? T.ledTransport : T.ledOff);
         g.fillEllipse (ledTransport);
 
@@ -3347,7 +3357,7 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         // only invalidates this dot when that flag transitions, so reading the
         // counter here could render a state the timer never asked for (and
         // never scheduled a repaint to correct).
-        juce::Rectangle<float> ledMidi (258.0f, 25.0f, 7.0f, 7.0f);
+        juce::Rectangle<float> ledMidi (258.0f, 27.0f, 7.0f, 7.0f);
         g.setColour (midiActivityLedShown ? T.ledMidi : T.ledOff);
         g.fillEllipse (ledMidi);
 
@@ -3367,8 +3377,8 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         {
             if (r.isEmpty()) return;
             g.setColour (T.caption);
-            g.setFont (ui::font (ui::Role::Caption, 8.5f, true));
-            g.drawText (text, r.getX() + 1, r.getY() - 10, r.getWidth(), 9,
+            g.setFont (ui::font (ui::Role::Caption, 12.0f, true));
+            g.drawText (text, r.getX() + 1, r.getY() - 15, r.getWidth(), 14,
                         juce::Justification::centredLeft);
         };
         caption (modeClusterR,    "MODE");
@@ -3411,7 +3421,7 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         {
             if (r.isEmpty()) return;
             g.setColour (T.caption);
-            g.setFont (ui::font (ui::Role::Caption, 8.5f, true));
+            g.setFont (ui::font (ui::Role::Caption, 12.0f, true));
             g.drawText (text, r.withTrimmedLeft (1),
                         juce::Justification::bottomLeft);
         };
@@ -3523,7 +3533,7 @@ void GridTheoryEditor::layoutContent()
     // right. Mode selection moved to the left rail.
     auto topBar = bounds.removeFromTop (48);
     {
-        auto row = topBar.reduced (8, 10);
+        auto row = topBar.reduced (8, 0).withTrimmedTop (17).withTrimmedBottom (5);
         // Title area reserved by paint() — "GRID THEORY  v0.2.0  ●●".
         row.removeFromLeft (272);
 
@@ -3549,11 +3559,11 @@ void GridTheoryEditor::layoutContent()
         // for any external automation.
         panicButton.setVisible (false);
         // Narrower at the minimum window width, where 240 would run under Rec.
-        auto right = topBar.removeFromRight (juce::jmin (240, topBar.getRight() - row.getX())).reduced (8, 10);
+        auto right = topBar.removeFromRight (juce::jmin (240, topBar.getRight() - row.getX())).reduced (8, 0).withTrimmedTop (17).withTrimmedBottom (5);
         globalClusterR = right;
         int bw = (right.getWidth() - 16) / 3;
-        toolsButton.setBounds (right.removeFromLeft (bw)); right.removeFromLeft (8);
-        midiButton .setBounds (right.removeFromLeft (bw)); right.removeFromLeft (8);
+        toolsButton.setBounds (right.removeFromLeft (juce::jmax (66, bw))); right.removeFromLeft (8);
+        midiButton .setBounds (right.removeFromLeft ((right.getWidth() - 8) / 2)); right.removeFromLeft (8);
         muteButton .setBounds (right);
     }
 
@@ -3565,7 +3575,7 @@ void GridTheoryEditor::layoutContent()
         leftRailR = rail;
         auto r = rail.reduced (8, 0);
 
-        railModeCapR = r.removeFromTop (18);
+        railModeCapR = r.removeFromTop (23);
         for (auto* b : { &monoBtn, &polyBtn, &drumBtn, &arpBtn })
         {
             b->setBounds (r.removeFromTop (24));
@@ -3578,18 +3588,16 @@ void GridTheoryEditor::layoutContent()
         // carved ends up lowest). TOOLS is always visible, VIEW hides in Drum
         // mode, so keeping TOOLS anchored means the two buttons the user
         // reaches for don't move when the mode changes.
-        // 16 caption + 6 x (18 + 1) = 130, plus slack so the last button clears
-        // the rail's bottom frame in the 1-bit themes.
-        auto tools = r.removeFromBottom (138);
+        // 16 caption + 3 x (24 + 4), plus slack so the last button clears the
+        // rail's bottom frame in the 1-bit themes.
+        auto tools = r.removeFromBottom (106);
         {
             auto t = tools;
             railToolsCapR = t.removeFromTop (16);
-            // Six 18px buttons with 2px gaps fit the height the four 24px ones
-            // took, so the Acts panel above keeps its own.
-            for (auto* b : { &eraseBtn, &genBtn, &voicesBtn, &inspectBtn, &lfoBtn, &padsBtn })
+            for (auto* b : { &makeBtn, &moveBtn, &playBtn })
             {
-                b->setBounds (t.removeFromTop (18));
-                t.removeFromTop (1);
+                b->setBounds (t.removeFromTop (24));
+                t.removeFromTop (4);
             }
         }
 
@@ -3613,8 +3621,8 @@ void GridTheoryEditor::layoutContent()
     }
 
     // Settings row — per-Act config chips. Layout left-to-right:
-    //   Scale | Key | Rate | Ch | Feel | Length stepper | Mode-config |
-    //   <gap> | Clear | Oct − | Oct +
+    //   Scale | Key | Rate | Feel | Length stepper | <gap> | Values | Act |
+    //   Follow chords (not in Drum) | Mode-config (old Chord Acts only)
     // All Act-specific controls live on the left half of this row so the
     // user's eyes don't have to bounce between corners.
     auto modeRow = bounds.removeFromTop (32).reduced (12, 4);
@@ -3628,8 +3636,6 @@ void GridTheoryEditor::layoutContent()
         chipRowDividers.push_back (modeRow.getX() - 2);   // key & scale | timing
         rateBtn   .setBounds (modeRow.removeFromLeft (52));
         modeRow.removeFromLeft (4);
-        channelBtn.setBounds (modeRow.removeFromLeft (48));
-        modeRow.removeFromLeft (4);
         feelBtn   .setBounds (modeRow.removeFromLeft (48));
         modeRow.removeFromLeft (4);
         chipRowDividers.push_back (modeRow.getX() - 2);   // timing | length
@@ -3637,20 +3643,16 @@ void GridTheoryEditor::layoutContent()
         lengthMinusBtn.setBounds (modeRow.removeFromLeft (22));
         lengthBtn     .setBounds (modeRow.removeFromLeft (40));
         lengthPlusBtn .setBounds (modeRow.removeFromLeft (22));
-        modeRow.removeFromLeft (4);
-        modeConfigBtn.setBounds (modeRow.removeFromLeft (84));
         modeRow.removeFromLeft (12);    // visual gap before the action chips
         chipRowDividers.push_back (modeRow.getX() - 6);   // config | actions
 
-        clearBtn       .setBounds (modeRow.removeFromLeft (60));
-        modeRow.removeFromLeft (8);
-        transposeDnBtn .setBounds (modeRow.removeFromLeft (52));
+        valuesBtn    .setBounds (modeRow.removeFromLeft (64));
         modeRow.removeFromLeft (4);
-        transposeUpBtn .setBounds (modeRow.removeFromLeft (52));
-        modeRow.removeFromLeft (8);
-        ccBtn          .setBounds (modeRow.removeFromLeft (40));
+        actMenuBtn   .setBounds (modeRow.removeFromLeft (84));
         modeRow.removeFromLeft (4);
-        followBtn      .setBounds (modeRow.removeFromLeft (96));
+        followBtn    .setBounds (modeRow.removeFromLeft (112));
+        modeRow.removeFromLeft (4);
+        modeConfigBtn.setBounds (modeRow.removeFromLeft (84));
     }
 
     // Mode strip below the chip row — inline ARP bar in Arp mode, inline
@@ -3754,9 +3756,9 @@ void GridTheoryEditor::applyTheme()
 {
     sharedLF().applyThemeColours();
     applyModeButtonColours();
-    arpBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));
+    arpBarLabel.setFont (ui::font (ui::Role::Caption, 13.0f, true));
     arpBarLabel.setColour (juce::Label::textColourId, ui::theme().arpAccent);
-    chordBarLabel.setFont (ui::font (ui::Role::Caption, 11.0f, true));
+    chordBarLabel.setFont (ui::font (ui::Role::Caption, 13.0f, true));
     chordBarLabel.setColour (juce::Label::textColourId, ui::theme().chordAccent);
     lfoPanel.applyTheme();
     sendLookAndFeelChange();

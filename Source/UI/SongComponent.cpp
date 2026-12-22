@@ -9,7 +9,7 @@ using namespace gridtheory;
 namespace
 {
     constexpr int kCellsPerPage = 16;
-    constexpr int kLabelWidth   = 68;
+    constexpr int kLabelWidth   = 88;
     constexpr int kPageTabW     = 24;
     constexpr int kPageTabH     = 16;
 
@@ -152,7 +152,7 @@ void SongComponent::paint (juce::Graphics& g)
     else
     {
         g.setColour (labelColour);
-        g.setFont (ui::font (ui::Role::Caption, 11.0f));
+        g.setFont (ui::font (ui::Role::Caption, 13.0f));
         g.drawText ("Song", 8, 2, kLabelWidth - 8, 16, juce::Justification::centredLeft);
     }
 
@@ -176,7 +176,7 @@ void SongComponent::paint (juce::Graphics& g)
             g.setColour (labelMuted);
         }
         char c = (char) ('A' + p);
-        g.setFont (ui::font (ui::Role::Mono, 10.0f));
+        g.setFont (ui::font (ui::Role::Mono, 12.0f));
         g.drawText (juce::String::charToString ((juce_wchar) c), r, juce::Justification::centred);
     }
 
@@ -197,7 +197,7 @@ void SongComponent::paint (juce::Graphics& g)
         {
             auto fill = inactive ? stampFill.withAlpha (inactiveAlpha) : stampFill.get();
             drawStampCell (g, r.toFloat(), fill);
-            g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText.get());
+            g.setColour (inactive ? ui::theme().textDim : stampText.get());
             g.setFont (ui::font (ui::Role::Mono, 20.0f, true));
             // Song cells stamp a Block number (1-16). Show as "1"..."G" (hex)
             // when block.size > 9, or just the 1-based integer for <=9. We use
@@ -210,15 +210,15 @@ void SongComponent::paint (juce::Graphics& g)
             // over cycle count, mirroring the engine's precedence.
             if (cell.explicitBars.has_value())
             {
-                g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText.get());
-                g.setFont (ui::font (ui::Role::Mono, 9.0f, true));
+                g.setColour (inactive ? ui::theme().textDim : stampText.get());
+                g.setFont (ui::font (ui::Role::Mono, 11.0f, true));
                 g.drawText (juce::String (*cell.explicitBars) + "b",
                             r.reduced (2), juce::Justification::bottomRight);
             }
             else if (cell.cycleCount > 1)
             {
-                g.setColour (inactive ? stampText.withAlpha (0.5f) : stampText.get());
-                g.setFont (ui::font (ui::Role::Mono, 9.0f, true));
+                g.setColour (inactive ? ui::theme().textDim : stampText.get());
+                g.setFont (ui::font (ui::Role::Mono, 11.0f, true));
                 g.drawText (juce::String::fromUTF8 ("\xc3\x97") + juce::String (cell.cycleCount),
                             r.reduced (2), juce::Justification::bottomRight);
             }
@@ -259,8 +259,8 @@ void SongComponent::paint (juce::Graphics& g)
         {
             g.setColour (inkOnStamp ? stampText.get()
                                     : ui::theme().cellLock.withAlpha (inactive ? 0.4f : 1.0f));
-            g.setFont (ui::font (ui::Role::Mono, 9.0f, true));
-            g.drawText (gridtheory::lockSummary (cell.pLocks), r.reduced (3, 1).removeFromTop (11),
+            g.setFont (ui::font (ui::Role::Mono, 11.0f, true));
+            g.drawText (gridtheory::lockSummary (cell.pLocks), r.reduced (3, 1).removeFromTop (14),
                         juce::Justification::topLeft, false);
         }
 
@@ -279,10 +279,10 @@ void SongComponent::paint (juce::Graphics& g)
                         (float) r.getRight(), (float) (r.getBottom() + 2), 1.5f);
         }
 
-        g.setColour (inactive ? labelMuted.withAlpha (0.4f) : labelMuted.get());
-        g.setFont (ui::font (ui::Role::Mono, 10.0f));
+        g.setColour (inactive ? labelMuted.withAlpha (0.75f) : labelMuted.get());
+        g.setFont (ui::font (ui::Role::Mono, 12.0f));
         g.drawText (juce::String (cellGlobalIdx + 1),
-                    r.getX(), r.getBottom() + 4, r.getWidth(), 12,
+                    r.getX(), r.getBottom() + 3, r.getWidth(), 16,
                     juce::Justification::centred);
     }
 }

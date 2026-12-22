@@ -1,7 +1,10 @@
 // ContextMenus.cpp
 
 #include "ContextMenus.h"
+#include "Theme.h"
 #include "../SeqHelpers.h"
+#include "../StepFx.h"
+#include "../StepExplain.h"
 
 namespace gridtheory
 {
@@ -54,11 +57,11 @@ namespace
         {
             const auto text = findColour (juce::PopupMenu::textColourId);
             const auto hi   = juce::Colour (0xFF9B7BE0);
-            g.setFont (juce::FontOptions (11.0f));
+            g.setFont (ui::uiFont (13.0f));
             for (int row = 0; row < 2; ++row)
             {
                 const int y = kPad + row * (kCell + kPad);
-                g.setColour (text.withAlpha (0.7f));
+                g.setColour (text.withAlpha (0.85f));
                 g.drawText (row == 0 ? "Length" : "Plays on",
                             juce::Rectangle<int> (kPad, y, kLabelW - 4, kCell),
                             juce::Justification::centredLeft);
@@ -244,13 +247,25 @@ juce::String trigConditionLabel (const TrigCondition& tc, bool compact)
                     passes << (passes.isEmpty() ? "" : ",") << (i + 1);
             return (passes.isEmpty() ? juce::String ("-") : passes) + "/" + juce::String (len);
         }
+        case TrigConditionType::Played:    return compact ? "L"  : "IF";
+        case TrigConditionType::NotPlayed: return compact ? "!L" : "!IF";
     }
     return {};
 }
 
+namespace
+{
+    std::vector<std::pair<juce::String, float>> strumChoices()
+    {
+        return { { "Up, tight", 0.1f }, { "Up", 0.25f }, { "Up, slow", 0.5f }, { "Up, a whole step", 1.0f },
+                 { "Down, tight", -0.1f }, { "Down", -0.25f }, { "Down, slow", -0.5f }, { "Down, a whole step", -1.0f } };
+    }
+}
+
 void addLockSubmenu (juce::PopupMenu& parent, const juce::String& title,
                      const std::vector<PLock>& current,
-                     std::function<void (std::vector<PLock>)> apply)
+                     std::function<void (std::vector<PLock>)> apply,
+                     bool forStep)
 {
     // The menu works on a copy and hands the whole new list back, so nothing
     // here points into the Project while it is open, and the vector is built
@@ -309,11 +324,55 @@ void addLockSubmenu (juce::PopupMenu& parent, const juce::String& title,
     v.clear();
     for (int r : { 1, 2, 3, 4, 6, 8 }) v.push_back ({ juce::String::fromUTF8 ("\xc3\x97") + juce::String (r), (float) r });
     add ("Ratchet", plock_id::ratchet, v);
+    v.clear();
+    for (int p : { 0, 10, 25, 33, 50, 66, 75, 90, 100 }) v.push_back ({ juce::String (p) + "%", p / 100.0f });
+    add ("Chance", plock_id::chance, v);
+    if (! forStep)      // a step has these in menus of their own
+    {
+        v.clear();
+        for (int p : { 0, 10, 20, 30, 40, 50, 60, 70, 80 }) v.push_back ({ p == 0 ? juce::String ("Straight") : juce::String (p) + "%", p / 100.0f });
+        add ("Swing", plock_id::swing, v);
+        add ("Strum (Poly)", plock_id::strum, strumChoices());
+    }
     menu.addSeparator();
-    menu.addItem ("Clear all", ! current.empty(), false, [apply] { apply ({}); });
+    v.clear();
+    for (int c = 1; c <= 16; ++c) v.push_back ({ "Channel " + juce::String (c), (float) c });
+    add ("MIDI channel", plock_id::channel, v);
+    {
+        // 128 programs in groups of 16. Numbered from 1, as most synths do.
+        const auto cur = valueOf (plock_id::program);
+        juce::PopupMenu m;
+        m.addItem ("(off)", true, ! cur.has_value(), [apply, l = with (plock_id::program, {})] { apply (l); });
+        m.addSeparator();
+        for (int g = 0; g < 128; g += 16)
+        {
+            juce::PopupMenu part;
+            for (int n = g; n < g + 16; ++n)
+                part.addItem (juce::String (n + 1), true, cur.has_value() && juce::roundToInt (*cur) == n,
+                              [apply, l = with (plock_id::program, (float) n)] { apply (l); });
+            m.addSubMenu (juce::String (g + 1) + "-" + juce::String (g + 16), part);
+        }
+        menu.addSubMenu ("Program change" + (cur.has_value() ? " (" + juce::String (juce::roundToInt (*cur) + 1) + ")" : juce::String()),
+                         m, true, nullptr, cur.has_value());
+    }
+    if (forStep)
+    {
+        menu.addSeparator();
+        const bool slides = valueOf (plock_id::glide).has_value();
+        menu.addItem ("Velocity slides to the next locked step", valueOf (plock_id::velocity).has_value() || slides, slides,
+                      [apply, l = with (plock_id::glide, slides ? std::optional<float>() : 1.0f)] { apply (l); });
+    }
 
-    parent.addSubMenu (title + (current.empty() ? juce::String() : " (" + juce::String ((int) current.size()) + ")"),
-                       menu, true, nullptr, ! current.empty());
+    // Only the locks this menu shows: a step's ornament and the like stay.
+    std::vector<PLock> rest;
+    for (const auto& pl : current)
+        if (! isPlainLock (pl.paramID) || (forStep && pl.paramID == plock_id::strum)) rest.push_back (pl);
+    const int count = (int) (current.size() - rest.size());
+    menu.addSeparator();
+    menu.addItem ("Clear all", count > 0, false, [apply, rest] { apply (rest); });
+
+    parent.addSubMenu (title + (count == 0 ? juce::String() : " (" + juce::String (count) + ")"),
+                       menu, true, nullptr, count > 0);
 }
 
 juce::String lockSummary (const std::vector<PLock>& locks)
@@ -327,118 +386,337 @@ juce::String lockSummary (const std::vector<PLock>& locks)
     return "*";
 }
 
-void showStepMenu (juce::Component* parent,
-                   GridStep* step,
-                   StateLockType* lock,
-                   std::function<void()> onChange,
-                   juce::Rectangle<int> anchorScreenArea)
+namespace
 {
+    std::optional<float> lockValue (const GridStep& s, const char* id)
+    {
+        for (const auto& pl : s.pLocks) if (pl.paramID == id) return pl.value;
+        return {};
+    }
+
+    void setLock (GridStep& s, const char* id, std::optional<float> v)
+    {
+        s.pLocks.erase (std::remove_if (s.pLocks.begin(), s.pLocks.end(), [id] (const PLock& p) { return p.paramID == id; }), s.pLocks.end());
+        if (v.has_value()) s.pLocks.push_back (PLock { id, *v });
+    }
+
+    void clearLocks (GridStep& s, std::initializer_list<const char*> ids) { for (auto* id : ids) setLock (s, id, {}); }
+
+    // One value of a step, as ticked items. `fallback` is what the value is
+    // when the step does not store it.
+    struct StepMenuBuilder
+    {
+        const GridStep& step;
+        ApplyStep apply;
+
+        void item (juce::PopupMenu& m, const juce::String& text, bool ticked, StepEdit edit, bool enabled = true) const
+        {
+            m.addItem (text, enabled, ticked, [a = apply, edit] { a (edit); });
+        }
+        void choices (juce::PopupMenu& m, const char* id, float fallback,
+                      const std::vector<std::pair<juce::String, float>>& values, bool enabled = true) const
+        {
+            const float cur = lockValue (step, id).value_or (fallback);
+            for (const auto& [text, v] : values)
+                item (m, text, std::abs (cur - v) < 0.01f, [id, v] (GridStep& s) { setLock (s, id, v); }, enabled);
+        }
+    };
+
+    juce::String noteName (const Act& act, int pitch)
+    {
+        if (act.mode == Mode::Drum)
+            for (const auto& l : act.drum.lanes) if (l.midiNote == pitch) return l.name;
+        return explain::pitchName (pitch);
+    }
+
+    // What there is to listen to: the drum lanes, or the pitches in use.
+    std::vector<int> notesOf (const Act& act)
+    {
+        std::vector<int> v;
+        if (act.mode == Mode::Drum)
+            for (const auto& l : act.drum.lanes) v.push_back (l.midiNote);
+        else
+            for (int s = 0; s < actLength (act); ++s)
+                for (const auto& n : act.steps[(size_t) s].notes) v.push_back (n.pitch);
+        if (act.mode != Mode::Drum) std::sort (v.begin(), v.end(), std::greater<int>());
+        std::vector<int> out;
+        for (int n : v) if (std::find (out.begin(), out.end(), n) == out.end()) out.push_back (n);
+        return out;
+    }
+
+    juce::String signedNumber (int n) { return (n > 0 ? "+" : "") + juce::String (n); }
+}
+
+void addListenItems (juce::PopupMenu& menu, const Act& act, const TrigCondition& current,
+                     std::function<void (TrigCondition)> apply)
+{
+    for (const auto type : { TrigConditionType::Played, TrigConditionType::NotPlayed })
+    {
+        const bool mine = current.type == type;
+        juce::PopupMenu sub;
+        auto distances = [&] (int note)
+        {
+            juce::PopupMenu m;
+            for (int back : { 1, 2, 3, 4, 8, 16 })
+            {
+                TrigCondition tc;
+                tc.type = type; tc.ratioN = note; tc.ratioM = back;
+                m.addItem (back == 1 ? juce::String ("On the step before") : "In the last " + juce::String (back) + " steps",
+                           true, mine && current.ratioN == note && current.ratioM == back, [apply, tc] { apply (tc); });
+            }
+            return m;
+        };
+        sub.addSubMenu ("Any note", distances (-1), true, nullptr, mine && current.ratioN < 0);
+        sub.addSeparator();
+        for (int n : notesOf (act))
+            sub.addSubMenu (noteName (act, n), distances (n), true, nullptr, mine && current.ratioN == n);
+        menu.addSubMenu (type == TrigConditionType::Played ? "Only if a note played" : "Only if a note stayed silent",
+                         sub, true, nullptr, mine);
+    }
+}
+
+void addStepTimingItems (juce::PopupMenu& menu, const Act& act, int step, ApplyStep apply)
+{
+    const auto& st = act.steps[(size_t) juce::jlimit (0, 63, step)];
+    const StepMenuBuilder b { st, apply };
+
+    // Otherwise: what plays when the condition, or a note's own chance, fails.
+    {
+        const auto fx = readStepFx (st);
+        juce::PopupMenu m;
+        b.item (m, "Nothing", ! fx.hasElse, [] (GridStep& s) { clearLocks (s, { plock_id::elseVel, plock_id::elseDeg, plock_id::elsePitch }); });
+        m.addSeparator();
+        m.addSectionHeader ("The same note");
+        for (const auto& [text, v] : { std::pair { "Softer", 0.6f }, { "Much softer", 0.3f }, { "Just as loud", 1.0f } })
+            b.item (m, text, fx.hasElse && std::abs (fx.elseVel - v) < 0.01f, [v = v] (GridStep& s) { setLock (s, plock_id::elseVel, v); });
+        m.addSectionHeader (act.mode == Mode::Drum ? "Another drum" : "Another note");
+        if (act.mode == Mode::Drum)
+            for (const auto& l : act.drum.lanes)
+                b.item (m, l.name, fx.elsePitch == l.midiNote, [n = l.midiNote] (GridStep& s) { setLock (s, plock_id::elsePitch, (float) n); });
+        else
+            for (int d : { 7, 4, 2, 1, -1, -2, -4, -7 })
+                b.item (m, signedNumber (d) + (std::abs (d) == 1 ? " scale step" : " scale steps"), fx.hasElse && fx.elseDeg == d,
+                        [d] (GridStep& s) { setLock (s, plock_id::elseDeg, (float) d); });
+        menu.addSubMenu ("Otherwise play", m, true, nullptr, fx.hasElse);
+    }
+
+    // Length and skipping. "Step" is a column of the grid as it is now.
+    {
+        juce::PopupMenu m;
+        std::vector<std::pair<juce::String, float>> v { { "1 step", 1.0f } };
+        for (int n = 2; n <= 8; ++n) v.push_back ({ juce::String (n) + " steps", (float) n });
+        const int ticks = juce::roundToInt (lockValue (st, plock_id::ticks).value_or (1.0f));
+        const int skip  = juce::roundToInt (lockValue (st, plock_id::skip).value_or (0.0f));
+        b.choices (m, plock_id::ticks, 1.0f, v);
+        menu.addSubMenu (ticks > 1 ? "This step lasts (" + juce::String (ticks) + " steps)" : juce::String ("This step lasts"), m, true, nullptr, ticks > 1);
+
+        juce::PopupMenu k;
+        b.choices (k, plock_id::skip, 0.0f, { { "Never", 0.0f }, { "Always (the loop gets shorter)", 1.0f },
+                                              { "Every 2nd pass", 2.0f }, { "Every 3rd pass", 3.0f }, { "Every 4th pass", 4.0f },
+                                              { "Every 6th pass", 6.0f }, { "Every 8th pass", 8.0f } });
+        menu.addSubMenu ("Skip this step", k, true, nullptr, skip > 0);
+    }
+}
+
+juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplyStep apply)
+{
+    const auto& st = act.steps[(size_t) juce::jlimit (0, 63, step)];
+    const StepMenuBuilder b { st, apply };
+    const auto fx = readStepFx (st);
+    const bool drum = act.mode == Mode::Drum, notes = ! st.notes.empty();
+    const bool pitched = act.mode == Mode::Mono || act.mode == Mode::Poly;
     juce::PopupMenu menu;
 
-    addTrigConditionSubmenu (menu, &step->trig, lock, onChange);
-
-    juce::PopupMenu ratchets;
-    int ratchetVals[] = { 1, 2, 3, 4, 6, 8 };
-    for (int r : ratchetVals)
+    // --- When it plays ---
+    menu.addSectionHeader ("When");
     {
-        ratchets.addItem (juce::String::fromUTF8 ("\xc3\x97") + juce::String (r), true,  // × = U+00D7
-                          step->ratchetCount == r,
-                          [step, r, lock, onChange] {
-                              { ScopedStateLock sl (*lock); step->ratchetCount = r; if (r == 1) step->ratchetSpan = 1; }
-                              onChange();
-                          });
+        auto set = [apply] (TrigCondition tc) { apply ([tc] (GridStep& s) { s.trig = tc; }); };
+        juce::PopupMenu m;
+        addTrigConditionItems (m, st.trig, set);
+        m.addSeparator();
+        addListenItems (m, act, st.trig, set);
+        const auto label = trigConditionLabel (st.trig, false);
+        menu.addSubMenu (label.isEmpty() ? juce::String ("Condition") : "Condition (" + label + ")", m, true, nullptr, label.isNotEmpty());
     }
-    ratchets.addSeparator();
-    ratchets.addSectionHeader ("Shape");
-    struct Shape { const char* name; int curve, fade, pitch; };
-    for (const auto& sh : { Shape { "Even",                      0,    0,  0 },
-                            Shape { "Speed up",                 70,    0,  0 },
-                            Shape { "Slow down",               -70,    0,  0 },
-                            Shape { "Fade out",                  0,  -80,  0 },
-                            Shape { "Build up",                  0,   80,  0 },
-                            Shape { "Climb",                     0,    0,  1 },
-                            Shape { "Fall",                      0,    0, -1 },
-                            Shape { "Bouncing ball (speed up, fade)",  80, -80, 0 },
-                            Shape { "Riser (speed up, build, climb)",  70,  70, 1 } })
-        ratchets.addItem (sh.name, step->ratchetCount > 1,
-                          step->ratchetCurve == sh.curve && step->ratchetFade == sh.fade
-                              && step->ratchetPitch == sh.pitch,
-                          [step, sh, lock, onChange]
-                          {
-                              {
-                                  ScopedStateLock sl (*lock);
-                                  step->ratchetCurve = (juce::int8) sh.curve;
-                                  step->ratchetFade  = (juce::int8) sh.fade;
-                                  step->ratchetPitch = (juce::int8) sh.pitch;
-                              }
-                              onChange();
-                          });
-    menu.addSubMenu ("Ratchet", ratchets);
+    addStepTimingItems (menu, act, step, apply);
 
-    // Note length — sets lengthSteps on ALL notes on this step. A step can
-    // contain multiple simultaneous notes (Poly/Chord/Drum), and the common
-    // case is treating them as a single polyphonic voice, so one length
-    // applies to all of them.
-    juce::PopupMenu lengths;
-    // Which length values to show? Reflect the current state of the first note
-    // if any, so the checked item actually matches what's in the step.
-    int currentLen = step->notes.empty() ? 1 : juce::jmax (1, step->notes.front().lengthSteps);
-    for (int L : { 1, 2, 3, 4, 6, 8, 12, 16 })
+    // --- How it plays ---
+    menu.addSectionHeader ("How");
     {
-        lengths.addItem (juce::String (L) + " step" + (L == 1 ? "" : "s"),
-                         ! step->notes.empty(),
-                         currentLen == L,
-                         [step, L, lock, onChange]
-                         {
-                             {
-                                 ScopedStateLock sl (*lock);
-                                 for (auto& n : step->notes)
-                                     n.lengthSteps = L;
-                             }
-                             onChange();
-                         });
-    }
-    menu.addSubMenu ("Note length", lengths, ! step->notes.empty());
-
-    menu.addItem ("Muted", true, step->muted, [step, lock, onChange] {
-        { ScopedStateLock sl (*lock); step->muted = ! step->muted; }
-        onChange();
-    });
-
-    // Slide / legato — only relevant in Mono mode, but we expose it here
-    // because the step menu has no mode context. If a synth isn't in mono/
-    // legato it just hears overlapping notes; harmless.
-    bool anySlide = false;
-    for (const auto& n : step->notes)
-        if (n.slide) { anySlide = true; break; }
-    menu.addItem ("Slide (Mono legato)", ! step->notes.empty(), anySlide,
-        [step, lock, onChange, anySlide] {
-            {
-                ScopedStateLock sl (*lock);
-                for (auto& n : step->notes) n.slide = ! anySlide;
-            }
-            onChange();
-        });
-
-    // P-lock submenu: per-step parameter overrides.
-    menu.addSeparator();
-    addLockSubmenu (menu, "P-locks", step->pLocks,
-                    [step, lock, onChange] (std::vector<PLock> locks)
+        juce::PopupMenu m;
+        for (int r : { 1, 2, 3, 4, 6, 8 })
+            b.item (m, juce::String::fromUTF8 ("\xc3\x97") + juce::String (r), st.ratchetCount == r,      // × = U+00D7
+                    [r] (GridStep& s) { s.ratchetCount = r; if (r == 1) s.ratchetSpan = 1; });
+        m.addSeparator();
+        m.addSectionHeader ("Shape");
+        struct Shape { const char* name; int curve, fade, pitch; };
+        for (const auto& sh : { Shape { "Even",                      0,    0,  0 },
+                                Shape { "Speed up",                 70,    0,  0 },
+                                Shape { "Slow down",               -70,    0,  0 },
+                                Shape { "Fade out",                  0,  -80,  0 },
+                                Shape { "Build up",                  0,   80,  0 },
+                                Shape { "Climb",                     0,    0,  1 },
+                                Shape { "Fall",                      0,    0, -1 },
+                                Shape { "Bouncing ball (speed up, fade)",  80, -80, 0 },
+                                Shape { "Riser (speed up, build, climb)",  70,  70, 1 } })
+            b.item (m, sh.name, st.ratchetCurve == sh.curve && st.ratchetFade == sh.fade && st.ratchetPitch == sh.pitch,
+                    [sh] (GridStep& s)
                     {
-                        { ScopedStateLock sl (*lock); std::swap (step->pLocks, locks); }
-                        onChange();
-                    });
+                        s.ratchetCurve = (juce::int8) sh.curve;
+                        s.ratchetFade  = (juce::int8) sh.fade;
+                        s.ratchetPitch = (juce::int8) sh.pitch;
+                    }, st.ratchetCount > 1);
+        menu.addSubMenu ("Ratchet", m, true, nullptr, st.ratchetCount > 1);
+    }
+    if (pitched || drum)
+    {
+        juce::PopupMenu m;
+        b.item (m, "None", fx.orn == Ornament::None,
+                [] (GridStep& s) { clearLocks (s, { plock_id::orn, plock_id::ornSize, plock_id::ornPitch }); });
+        m.addSeparator();
+        struct Orn { Ornament o; const char* name; bool drums; };
+        for (const auto& o : { Orn { Ornament::Flam,  "Flam (a soft hit just before)",  true },
+                               Orn { Ornament::Drag,  "Drag (two soft hits before)",    true },
+                               Orn { Ornament::RunUp, "Run-up (three notes climbing in)", false },
+                               Orn { Ornament::Trill, "Trill (with the note above)",    false },
+                               Orn { Ornament::Turn,  "Turn (above, note, below, note)", false },
+                               Orn { Ornament::Echo,  "Echo (three fading repeats)",    true } })
+            if (pitched || o.drums)
+                b.item (m, o.name, fx.orn == o.o, [k = o.o, drum, notePitch] (GridStep& s)
+                {
+                    const bool fresh = ! lockValue (s, plock_id::orn).has_value();
+                    setLock (s, plock_id::orn, (float) (int) k);
+                    if (fresh && drum && notePitch >= 0) setLock (s, plock_id::ornPitch, (float) notePitch);
+                });
+        m.addSeparator();
+        m.addSectionHeader ("Size");
+        b.choices (m, plock_id::ornSize, 0.5f, { { "Tight", 0.0f }, { "Close", 0.25f }, { "Medium", 0.5f }, { "Wide", 0.75f }, { "Widest", 1.0f } },
+                   fx.orn != Ornament::None);
+        if (drum && fx.orn != Ornament::None)
+        {
+            m.addSeparator();
+            if (notePitch >= 0)
+                b.item (m, "Only " + noteName (act, notePitch), fx.ornPitch == notePitch,
+                        [notePitch] (GridStep& s) { setLock (s, plock_id::ornPitch, (float) notePitch); });
+            b.item (m, "Every drum on this step", fx.ornPitch < 0, [] (GridStep& s) { setLock (s, plock_id::ornPitch, {}); });
+        }
+        menu.addSubMenu ("Ornament", m, notes, nullptr, fx.orn != Ornament::None);
+    }
+    if (act.mode == Mode::Poly)
+    {
+        juce::PopupMenu m;
+        const auto cur = lockValue (st, plock_id::strum);
+        b.item (m, "None", ! cur.has_value(), [] (GridStep& s) { setLock (s, plock_id::strum, {}); });
+        m.addSeparator();
+        b.choices (m, plock_id::strum, 0.0f, strumChoices());
+        menu.addSubMenu ("Strum", m, true, nullptr, cur.has_value());
+    }
+    if (pitched || drum)
+    {
+        juce::PopupMenu m, vel;
+        const bool on = fx.accumulates();
+        b.item (m, "Off", ! on, [] (GridStep& s) { clearLocks (s, { plock_id::accDeg, plock_id::accVel, plock_id::accLimit, plock_id::accMode }); });
+        m.addSeparator();
+        if (pitched)
+        {
+            juce::PopupMenu deg;
+            std::vector<std::pair<juce::String, float>> v;
+            for (int d : { 7, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -7 })
+                v.push_back ({ d == 0 ? juce::String ("Stays") : signedNumber (d) + (std::abs (d) == 1 ? " scale step" : " scale steps"), (float) d });
+            b.choices (deg, plock_id::accDeg, 0.0f, v);
+            m.addSubMenu ("Pitch, each time it plays", deg, true, nullptr, fx.accDeg != 0);
+        }
+        {
+            std::vector<std::pair<juce::String, float>> v;
+            for (int d : { 30, 20, 10, 5, 0, -5, -10, -20, -30 }) v.push_back ({ d == 0 ? juce::String ("Stays") : signedNumber (d) + "%", d / 100.0f });
+            b.choices (vel, plock_id::accVel, 0.0f, v);
+            m.addSubMenu ("Velocity, each time it plays", vel, true, nullptr, fx.accVel != 0.0f);
+        }
+        {
+            juce::PopupMenu lim;
+            std::vector<std::pair<juce::String, float>> v;
+            for (int n : { 1, 2, 3, 4, 5, 6, 7, 8, 12, 16 }) v.push_back ({ n == 1 ? juce::String ("once") : juce::String (n) + " times", (float) n });
+            b.choices (lim, plock_id::accLimit, 4.0f, v);
+            m.addSubMenu ("Builds up " + (fx.accLimit == 1 ? juce::String ("once") : juce::String (fx.accLimit) + " times"), lim, on);
+        }
+        m.addSectionHeader ("Then");
+        b.choices (m, plock_id::accMode, 0.0f, { { "Starts again", 0.0f }, { "Comes back down", 1.0f }, { "Stays there", 2.0f } }, on);
+        menu.addSubMenu ("Build up", m, notes, nullptr, on);
+    }
+    if (pitched || drum)
+    {
+        juce::PopupMenu m, dest, amt;
+        const bool on = fx.shape != NoteShape::None;
+        b.item (m, "None", ! on, [] (GridStep& s) { clearLocks (s, { plock_id::shape, plock_id::shapeDest, plock_id::shapeAmt }); });
+        m.addSeparator();
+        for (const auto& [k, name] : { std::pair { NoteShape::Swell, "Swell (up and back)" }, { NoteShape::Rise, "Rise" }, { NoteShape::Fall, "Fall" },
+                                       { NoteShape::Scoop, "Scoop (slides in from below)" }, { NoteShape::Vibrato, "Vibrato" } })
+            b.item (m, name, fx.shape == k, [k = k] (GridStep& s) { setLock (s, plock_id::shape, (float) (int) k); });
+        m.addSeparator();
+        std::vector<std::pair<juce::String, float>> v { { "Pitch bend", (float) kShapeBend }, { "Aftertouch", (float) kShapePressure } };
+        for (const auto& [cc, name] : { std::pair { 1, "Mod wheel" }, { 2, "Breath" }, { 11, "Expression" }, { 71, "Resonance" }, { 74, "Cutoff" } })
+            v.push_back ({ juce::String (name) + " (CC " + juce::String (cc) + ")", (float) (kShapeCc + cc) });
+        b.choices (dest, plock_id::shapeDest, (float) kShapeBend, v);
+        {
+            juce::PopupMenu all;
+            for (int g = 0; g < 120; g += 20)
+            {
+                juce::PopupMenu part;
+                v.clear();
+                for (int cc = g; cc < g + 20; ++cc) v.push_back ({ "CC " + juce::String (cc), (float) (kShapeCc + cc) });
+                b.choices (part, plock_id::shapeDest, (float) kShapeBend, v);
+                all.addSubMenu (juce::String (g) + "-" + juce::String (g + 19), part);
+            }
+            dest.addSubMenu ("Any controller", all);
+        }
+        m.addSubMenu ("Moves", dest, on);
+        v.clear();
+        for (int p : { 100, 75, 50, 25, 10, -10, -25, -50, -75, -100 }) v.push_back ({ juce::String (p) + "%" + (p == -100 ? " (upside down)" : ""), p / 100.0f });
+        b.choices (amt, plock_id::shapeAmt, 1.0f, v);
+        m.addSubMenu ("How far", amt, on);
+        menu.addSubMenu ("Shape over the note", m, notes, nullptr, on);
+    }
+    if (pitched)
+    {
+        // Pitches normally walk along with the rhythm; this step can send them
+        // somewhere else, and everything after it follows on from there.
+        juce::PopupMenu m;
+        const int cur = juce::roundToInt (lockValue (st, plock_id::move).value_or (0.0f));
+        b.choices (m, plock_id::move, 0.0f, { { "The next note", (float) (int) PitchMove::Next }, { "The same note again", (float) (int) PitchMove::Repeat },
+                                              { "Back one note", (float) (int) PitchMove::Back }, { "Skip two notes", (float) (int) PitchMove::SkipTwo },
+                                              { "Back to the first note", (float) (int) PitchMove::Restart } });
+        menu.addSubMenu ("Note order: play", m, notes, nullptr, cur != 0);
+    }
+    if (! drum)
+    {
+        juce::PopupMenu m;
+        const int now = notes ? juce::jmax (1, st.notes.front().lengthSteps) : 1;
+        for (int L : { 1, 2, 3, 4, 6, 8, 12, 16 })
+            b.item (m, juce::String (L) + (L == 1 ? " step" : " steps"), now == L,
+                    [L] (GridStep& s) { for (auto& n : s.notes) n.lengthSteps = L; });
+        menu.addSubMenu ("Note length", m, notes);
+    }
+    if (act.mode == Mode::Mono)
+    {
+        bool slide = false;
+        for (const auto& n : st.notes) slide = slide || n.slide;
+        b.item (menu, "Slide into the next note", slide, [slide] (GridStep& s) { for (auto& n : s.notes) n.slide = ! slide; }, notes);
+    }
+    addLockSubmenu (menu, "Lock a setting", st.pLocks,
+                    [apply] (std::vector<PLock> locks) { apply ([locks] (GridStep& s) { s.pLocks = locks; }); }, true);
 
     menu.addSeparator();
+    b.item (menu, "Muted", st.muted, [on = ! st.muted] (GridStep& s) { s.muted = on; });
+    b.item (menu, "Clear step", false, [] (GridStep& s) { s = GridStep{}; });
+    return menu;
+}
 
-    menu.addItem ("Clear step", [step, lock, onChange] {
-        { ScopedStateLock sl (*lock); *step = GridStep{}; }
-        onChange();
-    });
-
+void showStepMenu (juce::Component* parent, const Act& act, int step, int notePitch,
+                   ApplyStep apply, juce::Rectangle<int> anchorScreenArea)
+{
+    auto menu = buildStepMenu (act, step, notePitch, apply);
     auto opts = juce::PopupMenu::Options().withTargetComponent (parent);
-    if (! anchorScreenArea.isEmpty())
-        opts = opts.withTargetScreenArea (anchorScreenArea);
+    if (! anchorScreenArea.isEmpty()) opts = opts.withTargetScreenArea (anchorScreenArea);
     menu.showMenuAsync (opts);
 }
 

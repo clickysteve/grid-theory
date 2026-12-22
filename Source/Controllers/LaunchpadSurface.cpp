@@ -224,10 +224,10 @@ int lanePlayStep (const Act& a, int lane, const Context& c)
     {
         if (c.playPos < 0.0) return -1;
         const int raw = (int) std::floor (c.playPos * clk.num / clk.den + 1.0e-6);
-        return actTransport (a, raw, len);
+        return laneStepAt (a, l, raw);
     }
     if (len != actLength (a) && c.playRaw >= 0)
-        return actTransport (a, c.playRaw, len);
+        return laneStepAt (a, l, c.playRaw);
     return c.playStep;
 }
 
@@ -300,7 +300,8 @@ TrigCondition condForLevel (int level)
     switch (juce::jlimit (1, 7, level))
     {
         case 2: t.type = TrigConditionType::Ratio; t.ratioN = 1; t.ratioM = 2; break;
-        case 3: t.type = TrigConditionType::Ratio; t.ratioN = 2; t.ratioM = 2; break;
+        // The 2nd of 2. (Ratio 2:2 means the first two of two, which is always.)
+        case 3: t.type = TrigConditionType::Recurrence; t.ratioN = 0b10; t.ratioM = 2; break;
         case 4: t.type = TrigConditionType::Ratio; t.ratioN = 1; t.ratioM = 4; break;
         case 5: t.type = TrigConditionType::Fill;    break;
         case 6: t.type = TrigConditionType::NotFill; break;
@@ -317,18 +318,19 @@ int levelForCond (const TrigCondition& t)
         case TrigConditionType::None:    return 1;
         case TrigConditionType::Ratio:
             if (t.ratioN == 1 && t.ratioM == 2) return 2;
-            if (t.ratioN == 2 && t.ratioM == 2) return 3;
             if (t.ratioN == 1 && t.ratioM == 4) return 4;
             return 0;
         case TrigConditionType::Fill:    return 5;
         case TrigConditionType::NotFill: return 6;
         case TrigConditionType::First:   return 7;
+        case TrigConditionType::Recurrence: return t.ratioN == 0b10 && t.ratioM == 2 ? 3 : 0;
         case TrigConditionType::Percent:
         case TrigConditionType::Prev:
         case TrigConditionType::NotPrev:
         case TrigConditionType::Once:
-        case TrigConditionType::NotFirst:
-        case TrigConditionType::Recurrence: return 0;
+        case TrigConditionType::Played:
+        case TrigConditionType::NotPlayed:
+        case TrigConditionType::NotFirst: return 0;
     }
     return 0;
 }
@@ -903,6 +905,7 @@ void Surface::handleMod (const Project& proj, const Context& ctx, int id, bool i
         case 3:
             if (col == 0) lfo (LfoField::Reset,  a.lfos[(size_t) slot].resetOnSwitch ? 0 : 1, 0.0f);
             if (col == 1) lfo (LfoField::Smooth, a.lfos[(size_t) slot].drawnSmooth ? 0 : 1, 0.0f);
+            if (col >= 3 && col <= 5) lfo (LfoField::Target, col + 1, 0.0f);     // pitch, ratchet, strum
             if (col == 7)
             {
                 lfoDraw = true;
@@ -1505,6 +1508,11 @@ void Surface::renderMod (const Project& proj, const Context& ctx, Frame& f) cons
         if      (l.internalTargetParamID == lfo_target::velocity)    tgt = 1;
         else if (l.internalTargetParamID == lfo_target::gate)        tgt = 2;
         else if (l.internalTargetParamID == lfo_target::probability) tgt = 3;
+        else if (l.internalTargetParamID == lfo_target::pitch)       tgt = 4;
+        else if (l.internalTargetParamID == lfo_target::ratchet)     tgt = 5;
+        else if (l.internalTargetParamID == lfo_target::strum)       tgt = 6;
+        for (int c = 4; c < 7; ++c)
+            f[(size_t) padId (3, c - 1)] = c == tgt ? sc : dim (sc, 0.12f);
         const Rgb tc[4] { { 40, 40, 40 }, kParamCols[0], kParamCols[1], kParamCols[2] };
         for (int c = 0; c < 4; ++c)
             f[(size_t) padId (4, c)] = c == tgt ? tc[c] : dim (tc[c], 0.12f);

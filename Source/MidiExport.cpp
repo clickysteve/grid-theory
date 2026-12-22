@@ -16,7 +16,10 @@ namespace
     // Fixed RNG seed — exports are deterministic (same project, same file).
     constexpr juce::int64 kExportSeed = 0x47726964;   // "Grid"
 
-    struct RenderedNote { double on, off; int channel, pitch, vel; bool slide; };
+    struct RenderedNote { double on, off; int channel, pitch, vel; bool slide; int fireId; };
+
+    // A note shape or a gliding CC lane (see ActiveSweep in Sequencer.h).
+    struct RenderedSweep { double on, off; int channel; Sweep sweep; int fireId; int lane; double cut; };
 
     struct RenderState
     {
@@ -30,6 +33,14 @@ namespace
         // file holds the same change-only stream the engine sends.
         const Act* ccAct = nullptr;
         std::array<int, kNumCcLanes> ccLast {};
+        std::vector<RenderedSweep> sweeps;
+        int fireId = 0;
+        std::array<int, 17> lastProgram = [] { std::array<int, 17> a {}; a.fill (-1); return a; }();
+        // Nothing starts before this: where the section began.
+        double earliest = 0.0;
+        // Build-ups: plays per lane and step of the Act playing now.
+        const Act* accumAct = nullptr;
+        std::array<std::array<int, 64>, kMaxDrumLanes + 1> accum {};
         // The project being exported (for the song-wide chord track).
         const Project* proj = nullptr;
     };
@@ -39,17 +50,34 @@ namespace
     // note group, so a swung step's CC can sit a little later live).
     void renderCcLanes (const Act& act, int raw, double atPpq, RenderState& rs)
     {
-        if (rs.ccAct != &act) { rs.ccLast.fill (-1); rs.ccAct = &act; }
-        const int stepIdx = juce::jlimit (0, 63, actTransport (act, raw, actLength (act)));
+        auto endGlides = [&] (int lane)
+        {
+            for (auto& w : rs.sweeps)
+                if (w.lane >= 0 && (lane < 0 || w.lane == lane)) w.cut = juce::jmin (w.cut, atPpq);
+        };
+        if (rs.ccAct != &act) { rs.ccLast.fill (-1); rs.ccAct = &act; endGlides (-1); }
+        const auto pos = stepPosAt (act, raw, actLength (act));
+        if (pos.offset > 0) return;
         const int ch = juce::jlimit (1, 16, act.midiChannel);
         for (int li = 0; li < kNumCcLanes; ++li)
         {
             const auto& L = act.ccLanes[(size_t) li];
-            const int v = L.values[(size_t) stepIdx];
-            if (L.cc < 0 || L.cc > 127 || v < 0 || v == rs.ccLast[(size_t) li]) continue;
-            rs.seq.addEvent (juce::MidiMessage::controllerEvent (ch, L.cc, juce::jlimit (0, 127, v)),
-                             atPpq * kTicksPerQuarter);
+            const int v = L.values[(size_t) juce::jlimit (0, 63, pos.step)];
+            if (L.cc < 0 || L.cc > 127 || v < 0) continue;
+            endGlides (li);
+            if (v != rs.ccLast[(size_t) li])
+                rs.seq.addEvent (juce::MidiMessage::controllerEvent (ch, L.cc, juce::jlimit (0, 127, v)),
+                                 atPpq * kTicksPerQuarter);
             rs.ccLast[(size_t) li] = v;
+            int target = v;
+            const int away = ccGlideSteps (act, L, raw, target);
+            if (away > 0 && target != v)
+            {
+                const double to = atPpq + away * 4.0 / juce::jmax (1, act.seqRateDivision);
+                rs.sweeps.push_back ({ atPpq, to, ch, { kShapeCc + L.cc, NoteShape::None, 0.0f, (float) v, (float) target },
+                                       0, li, to });
+                rs.ccLast[(size_t) li] = -1;      // the glide moves it on
+            }
         }
     }
 
@@ -58,7 +86,7 @@ namespace
     {
         if (pitch < 0 || pitch > 127 || durPpq <= 0.0) return;
         rs.notes.push_back ({ onPpq, onPpq + durPpq, channel, pitch,
-                              juce::jlimit (1, 127, vel127), slide });
+                              juce::jlimit (1, 127, vel127), slide, rs.fireId });
     }
 
     // Writes the collected notes, resolving the same pitch overlapping itself
@@ -86,6 +114,8 @@ namespace
                 }
                 prev.off = n.on;
             }
+            else if (it != last.end())
+                ns[it->second].off = juce::jmin (ns[it->second].off, n.on);   // rounding must not put it after n's start
             last[key] = i;
         }
         for (const auto& n : ns)
@@ -95,6 +125,33 @@ namespace
                              n.on * kTicksPerQuarter);
             rs.seq.addEvent (juce::MidiMessage::noteOff (n.channel, n.pitch), n.off * kTicksPerQuarter);
         }
+
+        // Movements stop where the next step's note starts on their channel,
+        // and bend and pressure go back to rest there.
+        for (const auto& w : rs.sweeps)
+        {
+            double cut = w.cut;
+            const bool settles = w.sweep.dest < kShapeCc;
+            if (settles)
+                for (const auto& n : ns)
+                    if (n.channel == w.channel && n.fireId != w.fireId && n.off > n.on && n.on > w.on - 1.0e-9)
+                    { cut = juce::jmin (cut, n.on); break; }
+            int last = -1;
+            const double len = juce::jmax (1.0e-9, w.off - w.on);
+            for (int k = 0;; ++k)
+            {
+                const double t = juce::jmin (w.off, w.on + k * kSweepStepPpq);
+                if (t > cut + 1.0e-9) break;
+                const int v = sweepValue (w.sweep, (t - w.on) / len, len);
+                if (v != last) rs.seq.addEvent (sweepMessage<juce::MidiMessage> (w.sweep, w.channel, v), t * kTicksPerQuarter);
+                last = v;
+                if (t >= w.off) break;
+            }
+            const int rest = w.sweep.dest == kShapeBend ? 8192 : 0;
+            if (settles && last != rest)
+                rs.seq.addEvent (sweepMessage<juce::MidiMessage> (w.sweep, w.channel, rest), cut * kTicksPerQuarter);
+        }
+        rs.sweeps.clear();
         ns.clear();
     }
 
@@ -166,7 +223,9 @@ namespace
                 const double base = anchor + (double) raw * clkPpq;
                 if (base >= to - 1.0e-9) break;
                 const int at = canonWrapRaw (act, raw);
-                renderStepGroup (act, at, rhythmStepAt (act, at, v.reverse), kAllLanesMask,
+                const auto pos = rhythmPosAt (act, at, v.reverse);
+                if (pos.offset > 0) continue;
+                renderStepGroup (act, at, pos.step, kAllLanesMask,
                                  base, outerLocks, rs, scale, act.microTiming, &v);
             }
         }
@@ -214,24 +273,36 @@ namespace
         if (evalStep->muted || evalStep->notes.empty()) return;
         // The export is the pattern as it plays with Fill OFF: FILL steps are
         // the variation you perform, so they stay out (and !FILL steps stay in).
-        if (evalStep->trig.type == TrigConditionType::Fill) return;
+        // Its Otherwise is what plays instead.
+        const StepFx fx = readStepFx (*evalStep);
+        const bool otherwise = evalStep->trig.type == TrigConditionType::Fill;
+        if (otherwise && ! fx.hasElse) return;
 
         // Swing + per-step humanise nudge shift the audible fire time.
-        const double firePpq = atPpq
-                             + actSwingPpq (act, raw, stepPpq, swing)
-                             + stepNudge (act, stepIdx) * stepPpq;
+        const double onBeat = atPpq
+                            + actSwingPpq (act, raw, stepPpq, modSwing (act, swing, 0.0f, outerLocks.swing))
+                            + stepNudge (act, stepIdx) * stepPpq;
+        // Grace notes start early; at the start of a section there is no
+        // earlier, so they are left out and nothing plays before it.
+        const double wantLead = ornamentLead (act, stepIdx) * stepPpq;
+        const double startPpq = juce::jmax (onBeat - wantLead, juce::jmin (atPpq, rs.earliest));
+        const double leadSteps = juce::jmax (0.0, onBeat - startPpq) / stepPpq;
+        const double firePpq = juce::jmax (onBeat, startPpq);
+        ++rs.fireId;
+        if (rs.accumAct != &act) { for (auto& row : rs.accum) row.fill (0); rs.accumAct = &act; }
 
         PLockResolved pl = mergeLocks (resolvePLocks (evalStep->pLocks), outerLocks);
 
         const int ratchet    = juce::jlimit (1, 8, pl.overrideRatchet ? pl.ratchet
                                                                       : evalStep->ratchetCount);
         const int arpRateMul = (act.mode == Mode::Arp) ? arpRateMultiplier (act) : 1;
-        const int totalFires = ratchet * arpRateMul;
+        const int stepTicks  = ticksOfStep (act, stepIdx);
+        const int totalFires = ratchet * arpRateMul * (act.mode == Mode::Arp ? stepTicks : 1);
         const int ratchetSpan = ratchetSpanOf (act, *evalStep, stepIdx, pl.overrideRatchet);
 
         const int leadChannel = juce::jlimit (1, 16, act.midiChannel);
         const int channel = voice != nullptr && voice->channel > 0
-                          ? juce::jlimit (1, 16, voice->channel) : leadChannel;
+                          ? juce::jlimit (1, 16, voice->channel) : pl.channel > 0 ? pl.channel : leadChannel;
         const int axis = voice != nullptr ? canonAxis (act) : 60;
         const bool pitched = act.mode != Mode::Drum && act.mode != Mode::Chord;
         const int totalSemiOffset = pl.transposeSemis + 12 * act.octaveTranspose;
@@ -319,16 +390,39 @@ namespace
 
         const bool arpSingleTrigger = (act.mode == Mode::Arp);
 
+        if (pl.program >= 0 && rs.lastProgram[(size_t) channel] != pl.program)
+        {
+            rs.seq.addEvent (juce::MidiMessage::programChange (channel, pl.program), startPpq * kTicksPerQuarter);
+            rs.lastProgram[(size_t) channel] = pl.program;
+        }
+        juce::uint32 played = 0;
+        bool elseSent = false, shapeSent = false;
+
         for (int r = 0; r < totalFires; ++r)
         {
             const RatchetHit hit = ratchetShapeAt (*evalStep, r, totalFires, ratchetSpan);
-            const double fireAt = firePpq + hit.start * stepPpq;
             bool firedThisRatchet = false;
 
-            for (const auto& n : evalStep->notes)
+            for (const auto& written : evalStep->notes)
             {
+                Note n = written;
                 if (arpSingleTrigger && firedThisRatchet) break;
                 if (! noteInLaneMask (act, n, laneMask)) continue;
+
+                const auto* lane = act.mode == Mode::Drum ? findDrumLane (written.pitch) : nullptr;
+                const int ticks = act.mode == Mode::Arp ? 1 : ticksOfStep (act, stepIdx, lane);
+                int bit = kOrphanLaneBit;
+                if (laneMask != kAllLanesMask)
+                    if (const int li = drumLaneIndexForPitch (act, written.pitch); li >= 0) bit = li;
+                if (otherwise && act.mode == Mode::Drum && fx.elsePitch >= 0)
+                {
+                    if (elseSent && r == 0) continue;
+                    elseSent = true;
+                    n.pitch = fx.elsePitch;
+                }
+                const int grown = otherwise || ! fx.accumulates() ? 0
+                                : accumulatorSteps (fx, voice != nullptr ? rhythmPosAt (act, raw, voice->reverse).pass
+                                                                         : rs.accum[(size_t) bit][(size_t) stepIdx]);
 
                 auto pitches = resolvePitches (n);
                 if (voice != nullptr)
@@ -337,11 +431,11 @@ namespace
                 if (chordNow.valid)
                     for (auto& r : pitches)
                         r.pitch = followPitch (r.pitch, act, chordNow, act.chordFollow);
-                const int effectiveSteps = arpSingleTrigger
-                                               ? 1 : juce::jmax (1, n.lengthSteps);
-                const double baseDur = (totalFires == 1)
-                    ? stepPpq * (double) effectiveSteps
-                    : hit.length * stepPpq;
+                const int noteTicks = arpSingleTrigger || act.mode == Mode::Drum
+                                    ? ticks * (act.mode == Mode::Drum ? juce::jmax (1, n.lengthSteps) : 1)
+                                    : columnsToTicks (act, raw, n.lengthSteps, voice != nullptr && voice->reverse);
+                const double hitScale = act.mode == Mode::Arp ? (double) stepTicks : (double) ticks;
+                const double baseSteps = totalFires == 1 ? (double) noteTicks : hit.length * hitScale;
                 const bool slide = act.mode == Mode::Mono && n.slide && r == totalFires - 1
                                 && (voice == nullptr || channel != leadChannel);
 
@@ -352,6 +446,9 @@ namespace
                                                   act.velocityJitter, rs.rng);
                     v *= res.velScale;
                     if (pl.overrideVelocity) v = pl.velocity;
+                    else if (const float slid = slidingVelocity (act, stepIdx); slid >= 0.0f) v = slid;
+                    v += fx.accVel * (float) grown;
+                    if (otherwise) v *= fx.elseVel;
                     v *= hit.velScale;
                     if (voice != nullptr) v *= juce::jlimit (0.0f, 1.0f, voice->level);
                     v = juce::jlimit (0.0f, 1.0f, v);
@@ -359,24 +456,51 @@ namespace
                     float gate = pl.overrideGate ? pl.gate : n.gate;
                     gate = juce::jlimit (0.05f, 1.0f, gate);
 
-                    const int emitPitch = juce::jlimit (0, 127,
-                        shiftDegrees (res.pitch, act, pitched ? pl.transposeDegrees + hit.degrees : 0)
-                        + totalSemiOffset);
-                    const int emitChan  = (res.channelOverride > 0)
-                                          ? juce::jlimit (1, 16, res.channelOverride)
-                                          : channel;
+                    const int degrees = pitched ? pl.transposeDegrees + hit.degrees + fx.accDeg * grown
+                                                + (otherwise ? fx.elseDeg : 0) : 0;
+                    const int emitChan = pl.channel <= 0 && res.channelOverride > 0
+                                       ? juce::jlimit (1, 16, res.channelOverride) : channel;
 
-                    addNote (rs, emitChan, emitPitch,
-                             (int) std::round (v * 127.0f),
-                             fireAt,
-                             ! slide ? baseDur * (double) gate
-                                     : (totalFires == 1 ? slideHoldSteps (act, raw, stepIdx, effectiveSteps)
-                                                        : slideHoldSteps (act, raw, stepIdx, ratchetSpan) - hit.start) * stepPpq,
-                             slide);
+                    // The same sums as Sequencer::fireStep, in steps.
+                    double hold = baseSteps * (double) gate;
+                    if (slide)
+                        hold = slideHoldSteps (act, raw, stepIdx, totalFires == 1 ? noteTicks : ratchetSpan * ticks,
+                                               modSwing (act, juce::jlimit (0.0f, 1.0f, act.microTiming), 0.0f, outerLocks.swing),
+                                               voice != nullptr && voice->reverse)
+                             - (totalFires == 1 ? 0.0 : hit.start * hitScale);
+                    const double late = strumDelay (act, *evalStep, written, pl.overrideStrum ? pl.strum : 0.0f)
+                                      * (totalFires == 1 ? 1.0 : juce::jmin (1.0, hit.length));
+                    hold = juce::jmax (juce::jmin (hold, 0.05), hold - late);
+                    const double at = hit.start * hitScale + late;
+
+                    StepFx ornament = fx;
+                    if (otherwise) ornament.orn = Ornament::None;
+                    NoteHit hits[kMaxNoteHits];
+                    const int nHits = ornamentHits (act, ornament, written.pitch,
+                                                    act.mode == Mode::Drum && fx.orn == Ornament::Trill ? baseSteps : hold,
+                                                    leadSteps, r == 0, totalFires > 1, hits);
+                    for (int h = 0; h < nHits; ++h)
+                        addNote (rs, emitChan,
+                                 juce::jlimit (0, 127, shiftDegrees (res.pitch, act, degrees + (pitched ? hits[h].degrees : 0))
+                                                       + totalSemiOffset),
+                                 (int) std::round (juce::jlimit (0.0f, 1.0f, v * hits[h].vel) * 127.0f),
+                                 firePpq + (at + hits[h].at) * stepPpq, hits[h].hold * stepPpq, slide && hits[h].last);
+                    if (r == 0 && ! otherwise && ! shapeSent && fx.shape != NoteShape::None
+                        && (voice == nullptr || channel != leadChannel))
+                    {
+                        shapeSent = true;
+                        const double on = firePpq + at * stepPpq;
+                        const double off = on + (totalFires == 1 ? hold : (double) (ratchetSpan * ticks)) * stepPpq;
+                        rs.sweeps.push_back ({ on, off, emitChan, { fx.shapeDest, fx.shape, fx.shapeAmt, 0.0f, 0.0f }, rs.fireId, -1, off });
+                    }
+                    if (! otherwise) played |= 1u << bit;
                     firedThisRatchet = true;
                 }
             }
         }
+        if (voice == nullptr)
+            for (int b = 0; b <= kOrphanLaneBit; ++b)
+                if ((played >> b) & 1u) ++rs.accum[(size_t) b][(size_t) stepIdx];
     }
 
     // Shared walking state for Block/Song rendering.
@@ -387,6 +511,7 @@ namespace
         double nextStepPpq = 0.0;     // absolute ppq of the next act step
         double actAnchorPpq = 0.0;    // where the current act section started (raw 0)
         double windowFrom  = 0.0;     // end of the last rendered window
+        double earliest    = 0.0;     // steps do not start before this (see RenderState)
         bool   silent      = false;   // inside a BLANK cell window
         PLockResolved cellLocks;      // Block-cell locks for the current cell
         PLockResolved songLocks;      // Song-cell locks for the current cell
@@ -402,6 +527,7 @@ namespace
         const auto& act = proj.acts[(size_t) juce::jlimit (0, 15, fs.activeAct)];
         const double stepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
         const auto locks = mergeLocks (fs.cellLocks, fs.songLocks);
+        rs.earliest = fs.earliest;
         while (fs.nextStepPpq < to - 1.0e-9)
         {
             renderOneStep (act, fs.actRaw, fs.nextStepPpq, locks, rs);
@@ -425,6 +551,8 @@ namespace
         fs.cellLocks = resolvePLocks (cell.pLocks);
 
         if (cell.actIndex == kBlockCellBlank) { fs.silent = true; return; }
+        // The step a new Act starts with cannot begin before the Act does.
+        if (fs.silent || (cell.actIndex >= 0 && cell.actIndex != fs.activeAct)) fs.earliest = cellStart;
         fs.silent = false;
 
         if (cell.actIndex >= 0 && cell.actIndex < (int) proj.acts.size())
@@ -445,7 +573,7 @@ namespace
         // ever been stamped, activeAct stays -1 and the window renders silence.
     }
 
-    juce::MidiFile finalise (RenderState& rs, double bpm, const juce::String& name)
+    juce::MidiFile finalise (RenderState& rs, double bpm, const juce::String& name, const BarGrid& bars)
     {
         flushNotes (rs);
         juce::MidiMessageSequence meta;
@@ -453,7 +581,7 @@ namespace
         if (bpm > 1.0)
             meta.addEvent (juce::MidiMessage::tempoMetaEvent (
                                (int) std::round (60000000.0 / bpm)), 0.0);
-        meta.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4), 0.0);
+        meta.addEvent (juce::MidiMessage::timeSignatureMetaEvent (bars.num, bars.den), 0.0);
 
         rs.seq.sort();
         rs.seq.updateMatchedPairs();
@@ -466,7 +594,7 @@ namespace
     }
 } // namespace
 
-int polymeterCycleSteps (const Act& act)
+static int lanesCycleSteps (const Act& act)
 {
     const int al = actLength (act);
     if (actHasVoices (act) && (loopsActive (act) || canonActive (act)))
@@ -490,7 +618,9 @@ int polymeterCycleSteps (const Act& act)
         if (cycle <= kMaxExportSteps) return (int) cycle;
         return juce::jmax (al, (kMaxExportSteps / al) * al);
     }
-    if (! actIsPolymetric (act)) return al;
+    const auto times = stepTimes (act, al);
+    const int actPeriod = times.any ? times.total : al;
+    if (! actIsPolymetric (act)) return actPeriod;
 
     // Least common multiple of every lane's period in Act steps (the Act's
     // own length is always one of them, via orphan notes). A lane of length L
@@ -516,11 +646,11 @@ int polymeterCycleSteps (const Act& act)
     { return swing > 0.0f ? len / gcd64 (len, swingPair) * swingPair : len; };
 
     const juce::int64 cap = (juce::int64) kMaxExportSteps * N;
-    juce::int64 cycle = swungPeriod (al, juce::jlimit (0.0f, 1.0f, act.microTiming)) * N;
+    juce::int64 cycle = swungPeriod (actPeriod, juce::jlimit (0.0f, 1.0f, act.microTiming)) * N;
     for (const auto& lane : act.drum.lanes)
     {
         const auto r = laneRate (lane);
-        const juce::int64 l = swungPeriod (laneLength (act, lane), laneSwing (act, lane))
+        const juce::int64 l = swungPeriod (laneLength (act, lane) == al ? actPeriod : laneLength (act, lane), laneSwing (act, lane))
                             * r.den * (N / r.num);
         cycle = cycle / gcd64 (cycle, l) * l;
         if (cycle > cap) break;
@@ -530,7 +660,22 @@ int polymeterCycleSteps (const Act& act)
     return juce::jmax (al, (kMaxExportSteps / al) * al);
 }
 
-juce::MidiFile exportAct (const Project& p, int actIndex, double bpm)
+int polymeterCycleSteps (const Act& act)
+{
+    const int base = lanesCycleSteps (act);
+    // Build-ups: long enough to hear them come round (or arrive).
+    juce::int64 times = 1;
+    for (int s = 0; s < actLength (act); ++s)
+    {
+        if (! stepIsOnset (act.steps[(size_t) s])) continue;
+        const auto fx = readStepFx (act.steps[(size_t) s]);
+        if (fx.accumulates()) times = std::lcm (times, (juce::int64) accumulatorPeriod (fx));
+        if (times * base > kMaxExportSteps) return juce::jmax (base, kMaxExportSteps / base * base);
+    }
+    return (int) (times * base);
+}
+
+juce::MidiFile exportAct (const Project& p, int actIndex, double bpm, int tsNum, int tsDen)
 {
     RenderState rs;
     rs.proj = &p;
@@ -544,7 +689,7 @@ juce::MidiFile exportAct (const Project& p, int actIndex, double bpm)
         const juce::int64 actRate = juce::jlimit (1, 64, act.seqRateDivision);
         const juce::int64 tRate   = juce::jlimit (1, 64, track->seqRateDivision);
         const juce::int64 a = (juce::int64) len * tRate;               // both in 1/(actRate*tRate) bars
-        const juce::int64 b = (juce::int64) actLength (*track) * actRate;
+        const juce::int64 b = (juce::int64) (stepTimes (*track, actLength (*track)).any ? stepTimes (*track, actLength (*track)).total : actLength (*track)) * actRate;
         juce::int64 g = a, h = b;
         while (h != 0) { const auto t = g % h; g = h; h = t; }
         const juce::int64 l = a / g * b;
@@ -555,16 +700,17 @@ juce::MidiFile exportAct (const Project& p, int actIndex, double bpm)
         renderOneStep (act, raw, (double) raw * stepPpq, {}, rs);
     renderRateLanes (act, 0.0, 0.0, (double) len * stepPpq, {}, rs);
     renderCanonVoices (act, 0.0, 0.0, (double) len * stepPpq, {}, rs);
-    return finalise (rs, bpm, act.name);
+    return finalise (rs, bpm, act.name, barGridFor (tsNum, tsDen));
 }
 
-juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm)
+juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm, int tsNum, int tsDen)
 {
+    const auto bars = barGridFor (tsNum, tsDen);
     RenderState rs;
     rs.proj = &p;
     FlattenState fs;
     const auto& block = p.blocks[(size_t) juce::jlimit (0, 15, blockIndex)];
-    const double cellPpq = 4.0 / (double) juce::jmax (1, block.seqRateDivision);
+    const double cellPpq = blockCellPpq (block, bars.barPpq);
     const int len = juce::jlimit (1, 64, block.length);
 
     for (int raw = 0; raw < len; ++raw)
@@ -573,11 +719,12 @@ juce::MidiFile exportBlock (const Project& p, int blockIndex, double bpm)
         enterBlockCell (p, block, raw, cellStart, fs);
         renderActWindow (p, fs, cellStart + cellPpq, rs);
     }
-    return finalise (rs, bpm, block.name);
+    return finalise (rs, bpm, block.name, bars);
 }
 
-juce::MidiFile exportSong (const Project& p, double bpm)
+juce::MidiFile exportSong (const Project& p, double bpm, int tsNum, int tsDen)
 {
+    const auto bars = barGridFor (tsNum, tsDen);
     RenderState rs;
     rs.proj = &p;
     FlattenState fs;
@@ -597,6 +744,7 @@ juce::MidiFile exportSong (const Project& p, double bpm)
                                                      song.transportMode);
         const auto& sc = song.cells[(size_t) juce::jlimit (0, 63, songIdx)];
         fs.songLocks = resolvePLocks (sc.pLocks);
+        fs.earliest  = cursor;
 
         // Stamp or carry the Block. A stamped DIFFERENT block restarts its
         // cell walk (mirrors the ppq-anchor retrigger in the live engine).
@@ -612,19 +760,20 @@ juce::MidiFile exportSong (const Project& p, double bpm)
             // silence for its CONFIGURED duration (explicit bars, else
             // cycleCount treated as bars — there's no carried block whose
             // cycle length could apply), so later cells stay on time.
-            cursor += 4.0 * (double) (sc.explicitBars.has_value()
+            cursor += bars.barPpq * (double) (sc.explicitBars.has_value()
                                           ? juce::jmax (1, *sc.explicitBars)
                                           : juce::jmax (1, sc.cycleCount));
             continue;
         }
 
         const auto& block = p.blocks[(size_t) activeBlock];
-        const double cellPpq = 4.0 / (double) juce::jmax (1, block.seqRateDivision);
+        const double cellPpq = blockCellPpq (block, bars.barPpq);
 
-        // Cell duration: explicit bars (1 bar = 4 quarters) beat cycles
-        // (length * cycleCount block-cell arrivals).
+        // Cell duration: explicit bars beat cycles (length * cycleCount
+        // block-cell arrivals). A Song cell can only end where a Block cell
+        // does, so bars that do not divide evenly round up, as they do live.
         const int arrivals = sc.explicitBars.has_value()
-            ? juce::jmax (1, *sc.explicitBars) * juce::jmax (1, block.seqRateDivision)
+            ? (int) std::ceil (juce::jmax (1, *sc.explicitBars) * bars.barPpq / cellPpq - 1.0e-6)
             : juce::jmax (1, block.length) * juce::jmax (1, sc.cycleCount);
 
         for (int a = 0; a < arrivals; ++a)
@@ -635,7 +784,7 @@ juce::MidiFile exportSong (const Project& p, double bpm)
             cursor += cellPpq;
         }
     }
-    return finalise (rs, bpm, "Song");
+    return finalise (rs, bpm, "Song", bars);
 }
 
 bool writeMidiFile (const juce::MidiFile& mf, const juce::File& dest)

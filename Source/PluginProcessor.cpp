@@ -391,11 +391,12 @@ namespace
             for (int li = 0; li < kNumCcLanes; ++li)
             {
                 const auto& L = act.ccLanes[(size_t) li];
-                if (L.cc < 0 && ! L.hasAny()) continue;
+                if (L.cc < 0 && ! L.hasAny() && ! L.glide) continue;
                 if (ccXml == nullptr) ccXml = new juce::XmlElement ("CCLanes");
                 auto* le = new juce::XmlElement ("CC");
                 le->setAttribute ("lane", li);
                 le->setAttribute ("cc", L.cc);
+                if (L.glide) le->setAttribute ("glide", 1);
                 juce::String vals;
                 for (int st = 0; st < 64; ++st)
                     if (L.values[(size_t) st] >= 0)
@@ -595,6 +596,7 @@ namespace
                 if (li < 0 || li >= kNumCcLanes) continue;
                 auto& L = act.ccLanes[(size_t) li];
                 L.cc = juce::jlimit (-1, 127, le->getIntAttribute ("cc", -1));
+                L.glide = le->getBoolAttribute ("glide", false);
                 for (const auto& tok : juce::StringArray::fromTokens (le->getStringAttribute ("values"), ",", ""))
                 {
                     const int st = tok.upToFirstOccurrenceOf (":", false, false).getIntValue();
@@ -717,6 +719,7 @@ namespace
         xml->setAttribute ("clockSource",   (int) p.clockSource);
         xml->setAttribute ("internalBPM",   p.internalBPM);
         xml->setAttribute ("arpInputChannel",       p.arpInputChannel);
+        xml->setAttribute ("noteInput",             (int) p.noteInput);
         xml->setAttribute ("ccForActSelect",        p.ccForActSelect);
         xml->setAttribute ("ccChannelForActSelect", p.ccChannelForActSelect);
         xml->setAttribute ("hasInteracted",         p.hasInteracted);
@@ -790,6 +793,8 @@ namespace
         p.clockSource     = (Project::ClockSource) xml.getIntAttribute ("clockSource", 0);
         p.internalBPM     = (float) xml.getDoubleAttribute ("internalBPM", 120.0);
         p.arpInputChannel        = xml.getIntAttribute ("arpInputChannel", 0);
+        p.noteInput              = (Project::NoteInput) juce::jlimit (0, (int) Project::NoteInput::Step,
+                                       xml.getIntAttribute ("noteInput", 0));
         p.ccForActSelect         = xml.getIntAttribute ("ccForActSelect", -1);
         p.ccChannelForActSelect  = xml.getIntAttribute ("ccChannelForActSelect", 0);
         p.hasInteracted          = xml.getBoolAttribute ("hasInteracted", false);
@@ -847,6 +852,10 @@ namespace
 // Construction
 // ----------------------------------------------------------------------------
 
+// Host automation, in the order readLiveMods takes them.
+static const char* const kLiveModIDs[] = { "transpose", "transposeInKey", "density", "chance",
+                                           "velocity", "noteLength", "swing", "playAct" };
+
 GridTheoryProcessor::GridTheoryProcessor()
     : AudioProcessor (
        #if JucePlugin_IsSynth
@@ -862,6 +871,8 @@ GridTheoryProcessor::GridTheoryProcessor()
       parameters     (*this, nullptr, "GridTheory", createParameterLayout()),
       sequencer      (project)
 {
+    for (size_t i = 0; i < liveModParams.size(); ++i)
+        liveModParams[i] = parameters.getRawParameterValue (kLiveModIDs[i]);
     initializeDefaultProject();
     liveScratch.ensureSize (256 * 3);
     controllers = std::make_unique<ControllerHub> (*this);
@@ -907,6 +918,42 @@ void GridTheoryProcessor::initializeDefaultProject()
 // ----------------------------------------------------------------------------
 // Lifecycle
 // ----------------------------------------------------------------------------
+
+gridtheory::LiveMods GridTheoryProcessor::readLiveMods() const
+{
+    auto v = [this] (int i) { return liveModParams[(size_t) i]->load (std::memory_order_relaxed); };
+    gridtheory::LiveMods m;
+    m.semis    = juce::roundToInt (v (0));
+    m.degrees  = juce::roundToInt (v (1));
+    m.density  = v (2) * 0.01f;
+    m.chance   = v (3) * 0.01f;
+    m.velocity = v (4) * 0.01f;
+    m.length   = v (5) * 0.01f;
+    m.swing    = v (6) * 0.01f;
+    m.act      = juce::roundToInt (v (7)) - 1;
+    return m;
+}
+
+juce::StringArray GridTheoryProcessor::activeLiveMods() const
+{
+    juce::StringArray names;
+    for (auto* id : kLiveModIDs)
+        if (auto* p = parameters.getParameter (id))
+            if (std::abs (p->getValue() - p->getDefaultValue()) > 1.0e-4f)
+                names.add (p->getName (32) + " " + p->getCurrentValueAsText());
+    return names;
+}
+
+void GridTheoryProcessor::resetLiveMods()
+{
+    for (auto* id : kLiveModIDs)
+        if (auto* p = parameters.getParameter (id))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->getDefaultValue());
+            p->endChangeGesture();
+        }
+}
 
 void GridTheoryProcessor::prepareToPlay (double sampleRate, int /*samplesPerBlock*/)
 {
@@ -1026,6 +1073,7 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         ScopedStateLock sl (stateLock);
         sequencer.setSongModeEnabled (project.songModeEnabled);
         sequencer.setFillActive (fill);
+        sequencer.setLiveMods (readLiveMods());
         sequencer.setCurrentBlockIndex (currentBlockIndex);
         sequencer.processBlock (midiMessages,
                                 buffer.getNumSamples(),
@@ -1037,8 +1085,11 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
         // Controller notes are heard even when Rec is off. Armed, the
         // Sequencer already echoes its input; in Arp mode the notes are the
-        // held chord, so they are not echoed either.
-        if (! liveScratch.isEmpty() && ! globalMute && ! sequencer.isRecordArmed()
+        // held chord, so they are not echoed either. Nor when the note input
+        // is set to something: Play through has passed them on already, and
+        // the other choices make them controls.
+        if (! liveScratch.isEmpty()
+            && project.noteInput == gridtheory::Project::NoteInput::Ignore && ! globalMute && ! sequencer.isRecordArmed()
             && project.acts[(size_t) juce::jlimit (0, 15, sequencer.getActiveActIndex())].mode != gridtheory::Mode::Arp)
             midiMessages.addEvents (liveScratch, 0, -1, 0);
     }
@@ -1119,7 +1170,12 @@ void GridTheoryProcessor::setCurrentActIndex (int i)
         // When the Block sequencer is bypassed (SEQ OFF), the engine should
         // follow the user's editing focus directly. Push the new focus into
         // the Sequencer so playback re-aims immediately.
-        if (! project.blockSequencerEnabled)
+        // Already playing it (the editor following a switch made by a key,
+        // a CC or automation): forcing it again would restart its step
+        // counters just after its first step.
+        if ((! project.blockSequencerEnabled
+             || project.noteInput == gridtheory::Project::NoteInput::ChooseAct)
+            && sequencer.getActiveActIndex() != i)
             sequencer.forceSwitchToAct (i);
     }
 }
@@ -1352,23 +1408,8 @@ void GridTheoryProcessor::pushUndoSnapshotCoalesced (const juce::String& tag)
     lastCoalesceMs  = now;
 }
 
-// Undo and redo are mirror images, so they share one implementation. `from`
-// is the stack we pop the restored project off; `to` is the stack the
-// project being replaced gets pushed onto.
-bool GridTheoryProcessor::swapProjectFromStack (std::deque<gridtheory::Project>& from,
-                                                std::deque<gridtheory::Project>& to)
+void GridTheoryProcessor::swapInKeepingView (gridtheory::Project& incoming)
 {
-    const juce::ScopedLock ul (undoLock);
-    if (from.empty()) return false;
-
-    // Pop OUTSIDE the lock. The old code did the pop, a full 538 KB copy of
-    // the live project onto the other stack, and a depth trim, all inside it.
-    // Heap, not stack: a Project is over half a megabyte and this would
-    // otherwise sit in the same frame as the swap temporary.
-    auto incomingPtr = std::make_unique<gridtheory::Project> (std::move (from.back()));
-    from.pop_back();
-    auto& incoming = *incomingPtr;
-
     // Allocated before the lock so the critical section contains only moves.
     auto swapScratch = std::make_unique<gridtheory::Project>();
 
@@ -1390,6 +1431,9 @@ bool GridTheoryProcessor::swapProjectFromStack (std::deque<gridtheory::Project>&
         // note edit would reopen it. songModeEnabled deliberately stays
         // undoable, because that one really does change playback.
         const bool  blockVis   = project.blockRegionVisible;
+        // A setting, like the view prefs: undoing a note must not change what
+        // the keyboard does.
+        const auto  noteInput  = project.noteInput;
 
         // A swap rather than a move-assign. A move-ASSIGN would free the
         // destination's several thousand note vectors right here, inside the
@@ -1404,7 +1448,57 @@ bool GridTheoryProcessor::swapProjectFromStack (std::deque<gridtheory::Project>&
         project.chordAssistVoicing   = caVoicing;
         project.chordAssistInversion = caInv;
         project.blockRegionVisible   = blockVis;
+        project.noteInput            = noteInput;
     }
+}
+
+void GridTheoryProcessor::saveCheckpoint()
+{
+    // Fill a fresh copy first, so the old checkpoint survives until the new
+    // one exists. Only the read of `project` needs the lock.
+    auto snap = std::make_unique<gridtheory::Project>();
+    {
+        ScopedStateLock sl (stateLock);
+        *snap = project;
+    }
+    const juce::ScopedLock ul (undoLock);
+    checkpoint.swap (snap);
+    checkpointTime = juce::Time::getCurrentTime();
+}
+
+bool GridTheoryProcessor::returnToCheckpoint()
+{
+    auto copy = std::make_unique<gridtheory::Project>();
+    {
+        const juce::ScopedLock ul (undoLock);
+        if (checkpoint == nullptr) return false;
+        *copy = *checkpoint;   // the checkpoint stays, to come back to again
+    }
+    pushUndoSnapshot();
+    swapInKeepingView (*copy);
+    bumpStateVersion();
+    markStateDirty();
+    return true;
+}
+
+// Undo and redo are mirror images, so they share one implementation. `from`
+// is the stack we pop the restored project off; `to` is the stack the
+// project being replaced gets pushed onto.
+bool GridTheoryProcessor::swapProjectFromStack (std::deque<gridtheory::Project>& from,
+                                                std::deque<gridtheory::Project>& to)
+{
+    const juce::ScopedLock ul (undoLock);
+    if (from.empty()) return false;
+
+    // Pop OUTSIDE the lock. The old code did the pop, a full 538 KB copy of
+    // the live project onto the other stack, and a depth trim, all inside it.
+    // Heap, not stack: a Project is over half a megabyte and this would
+    // otherwise sit in the same frame as the swap temporary.
+    auto incomingPtr = std::make_unique<gridtheory::Project> (std::move (from.back()));
+    from.pop_back();
+    auto& incoming = *incomingPtr;
+
+    swapInKeepingView (incoming);
 
     // `incoming` now holds the project we just replaced, which is exactly
     // the entry the opposite stack needs. No copy is made anywhere.
@@ -1612,6 +1706,7 @@ void GridTheoryProcessor::setStateInformation (const void* data, int sizeInBytes
         undoStack.clear();
         redoStack.clear();
         snapshotPool.clear();
+        checkpoint.reset();
     }
     lastCoalesceTag.clear();
 
@@ -1644,6 +1739,36 @@ GridTheoryProcessor::createParameterLayout()
     // any controller the host maps to it works too.
     params.push_back (std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { "fill",        1 }, "Fill",         false));
+
+    // Automation with no knobs on our own screen: these exist for the host's
+    // automation lanes and Smart Controls. Each sits on top of the pattern and
+    // its default changes nothing. Append only, and give later additions a
+    // higher version hint: Audio Unit hosts number parameters in that order.
+    using FloatAttr = juce::AudioParameterFloatAttributes;
+    auto percent = [&params] (const char* id, const char* name, float lo, float hi, float def)
+    {
+        params.push_back (std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID { id, 2 }, name, juce::NormalisableRange<float> (lo, hi, 1.0f), def,
+            FloatAttr().withLabel ("%")
+                       .withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v)); })));
+    };
+    params.push_back (std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID { "transpose",      2 }, "Transpose",        -24, 24, 0,
+        juce::AudioParameterIntAttributes().withLabel ("semitones")));
+    params.push_back (std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID { "transposeInKey", 2 }, "Transpose in Key", -14, 14, 0,
+        juce::AudioParameterIntAttributes().withLabel ("scale steps")));
+    percent ("density",    "Density",        0.0f, 100.0f, 100.0f);
+    percent ("chance",     "Chance",         0.0f, 100.0f, 100.0f);
+    percent ("velocity",   "Velocity",       0.0f, 200.0f, 100.0f);
+    percent ("noteLength", "Note Length",   10.0f, 200.0f, 100.0f);
+    percent ("swing",      "Added Swing", -100.0f, 100.0f,   0.0f);
+    {
+        juce::StringArray names { "As set" };
+        for (int i = 0; i < 16; ++i) names.add (juce::String::charToString ((juce_wchar) ('A' + i)));
+        params.push_back (std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID { "playAct", 2 }, "Play Act", names, 0));
+    }
 
     return { params.begin(), params.end() };
 }

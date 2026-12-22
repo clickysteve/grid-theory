@@ -103,6 +103,15 @@ public:
     bool swapProjectFromStack (std::deque<gridtheory::Project>& from,
                                std::deque<gridtheory::Project>& to);
     bool canUndo() const { return ! undoStack.empty(); }
+
+    // ---- Checkpoint ----
+    // One remembered state of the whole session, kept until the next one, a
+    // session load or the plugin closing (it is not saved with the project).
+    // Returning to it is itself undoable. Message thread.
+    void saveCheckpoint();
+    bool returnToCheckpoint();
+    bool hasCheckpoint() const         { return checkpoint != nullptr; }
+    juce::Time getCheckpointTime() const { return checkpointTime; }
     bool canRedo() const { return ! redoStack.empty(); }
 
     // ---- Preset browser ----
@@ -137,6 +146,9 @@ public:
 
     void markStateDirty() { updateHostDisplay(); }
 
+    // Gives a Drum Act without lanes the default kit.
+    static void ensureDrumLanes (gridtheory::Act& act);
+
     // Bumped every time the WHOLE Project is replaced rather than edited in
     // place: preset load, host setStateInformation, undo, redo. The editor
     // polls this and rebuilds all of its mode-dependent chrome when it
@@ -152,6 +164,11 @@ public:
     bool midiActivityFlag = false;
 
     juce::AudioProcessorValueTreeState parameters;
+
+    // Host automation without on-screen knobs (see createParameterLayout).
+    // activeLiveMods lists those away from their default, e.g. "Density 60".
+    juce::StringArray activeLiveMods() const;
+    void resetLiveMods();
 
     // ---- Hardware controllers (Launchpad, LinnStrument) ----
     //
@@ -175,7 +192,6 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void initializeDefaultProject();
-    static void ensureDrumLanes (gridtheory::Act& act);
 
     gridtheory::Project   project;
     gridtheory::Sequencer sequencer;
@@ -210,6 +226,11 @@ private:
     // user drags a note in an already-open editor could race a clear()
     // against a push_back() on a deque.
     juce::CriticalSection undoLock;
+    std::unique_ptr<gridtheory::Project> checkpoint;   // guarded by undoLock
+    juce::Time checkpointTime;
+    // Swaps `incoming` in under the state lock, keeping the view and tool
+    // preferences that are not edits.
+    void swapInKeepingView (gridtheory::Project& incoming);
     std::deque<gridtheory::Project> undoStack;
     std::deque<gridtheory::Project> redoStack;
 
@@ -239,6 +260,8 @@ private:
     juce::AbstractFifo        liveNoteFifo { 256 };
     juce::SpinLock            liveNoteProducerLock;   // two producers: MIDI thread + on-screen pads
     juce::MidiBuffer          liveScratch;
+    std::array<std::atomic<float>*, 8> liveModParams {};
+    gridtheory::LiveMods readLiveMods() const;
 
     // External MIDI output
     std::unique_ptr<juce::MidiOutput> externalMidiOut;

@@ -41,12 +41,27 @@ namespace
         juce::uint32 desktop, paper, ink, dim, activity, selection;
     };
 
+    // The colour for quiet TEXT (captions, row labels, notes, numbers). The
+    // palette's dim is chosen for guide lines and is far too faint to read, so
+    // lift it towards ink until it has real contrast on paper.
+    C readableDim (C dim, C ink, C paper)
+    {
+        const float target = juce::jlimit (4.5f, 7.5f, 0.6f * contrastRatio (ink, paper));
+        for (int i = 0; i < 20; ++i)
+        {
+            const auto c = dim.interpolatedWith (ink, (float) i / 20.0f);
+            if (contrastRatio (c, paper) >= target) return c;
+        }
+        return ink;
+    }
+
     Theme makeSlop (const SlopPalette& p)
     {
         Theme t;
         t.name = p.name;
         const C desk { p.desktop }, paper { p.paper }, ink { p.ink }, dim { p.dim },
                 act { p.activity }, sel { p.selection };
+        const C quiet = readableDim (dim, ink, paper);
 
         t.oneBit = true; t.desktop = desk;
         t.windowBg = paper; t.railBg = paper; t.toolbarBg = paper; t.inset = paper;
@@ -59,15 +74,15 @@ namespace
         t.menuBg = paper; t.menuText = ink; t.menuOutline = ink;
         t.sliderTrack = ink; t.sliderBg = paper;
 
-        t.text = ink; t.textStrong = ink; t.textMuted = dim;
-        t.textDim = dim; t.caption = dim; t.textFaint = dim;
+        t.text = ink; t.textStrong = ink; t.textMuted = quiet;
+        t.textDim = quiet; t.caption = quiet; t.textFaint = quiet;
 
         t.accent = sel; t.onAccent = paper;
         t.ledOff = paper; t.ledTransport = act; t.ledMidi = act;
 
         t.gridBg = paper; t.gridAlt = paper; t.gridLine = dim;
         t.beatLine = ink; t.octaveLine = ink;
-        t.rowLabel = dim; t.rowLabelStrong = ink; t.laneName = ink;
+        t.rowLabel = quiet; t.rowLabelStrong = ink; t.laneName = ink;
         t.shade = dim;
         t.playheadFill = act; t.playheadGlow = act; t.playheadCore = act; t.lanePlayhead = act;
 
@@ -84,7 +99,7 @@ namespace
 
         t.blockStamp = ink; t.blockStampText = paper;
         t.songStamp  = ink; t.songStampText  = paper;
-        t.cellEmpty = dim; t.cellNumber = dim; t.cellPlayhead = act; t.trigText = ink; t.cellLock = ink;
+        t.cellEmpty = dim; t.cellNumber = quiet; t.cellPlayhead = act; t.trigText = ink; t.cellLock = ink;
         t.cellFade = paper.withAlpha (0.75f);
         t.blankCell = paper; t.blankOutline = ink; t.blankGlyph = ink;
         t.chipFill = paper; t.chipOutline = ink; t.chipLabel = ink;
@@ -99,8 +114,10 @@ namespace
         t.noteStyle = NoteStyle::Block; t.buttonStyle = ButtonStyle::Outline;
         t.dashedEmptyCells = false;
 
-        t.uiFace = Face::Tiny5; t.uiBoldFace = Face::Tiny5Bold;
-        t.monoFace = Face::Silkscreen; t.captionFace = Face::Silkscreen;
+        t.uiFace = Face::Tiny5; t.uiBoldFace = Face::Tiny5;
+        // Tiny5 for the small text too: at the same width as Silkscreen its
+        // letters are twice as tall. Silkscreen is for the wordmark only.
+        t.monoFace = Face::Tiny5; t.captionFace = Face::Tiny5;
         t.displayFace = Face::SilkscreenBold; t.displaySize = 20.0f;
         t.displayUpper = false; t.displayColour = ink; t.displayMark = false;
         return t;
@@ -263,6 +280,7 @@ namespace
 
     bool noteGaps = false;
     int  stepParts = 1;
+    bool clickSelect = false, explainOn = true;
 
     juce::File noteGapsFile()
     {
@@ -271,6 +289,14 @@ namespace
     }
 
     juce::File stepLinesFile() { return noteGapsFile().getSiblingFile ("ui-step-lines.txt"); }
+    juce::File clickFile()     { return noteGapsFile().getSiblingFile ("ui-click-note.txt"); }
+    juce::File explainFile()   { return noteGapsFile().getSiblingFile ("ui-explain-notes.txt"); }
+
+    void saveText (const juce::File& f, const juce::String& text)
+    {
+        f.getParentDirectory().createDirectory();
+        f.replaceWithText (text);
+    }
 
     juce::File themeSettingsFile()
     {
@@ -288,7 +314,6 @@ namespace
         switch (f)
         {
             case Face::Tiny5:                 return make (BinaryData::Tiny5Regular_ttf,                BinaryData::Tiny5Regular_ttfSize);
-            case Face::Tiny5Bold:             return make (BinaryData::Tiny5Bold_ttf,                   BinaryData::Tiny5Bold_ttfSize);
             case Face::Silkscreen:            return make (BinaryData::SilkscreenRegular_ttf,           BinaryData::SilkscreenRegular_ttfSize);
             case Face::SilkscreenBold:        return make (BinaryData::SilkscreenBold_ttf,              BinaryData::SilkscreenBold_ttfSize);
             case Face::System:
@@ -432,6 +457,8 @@ void loadSavedThemeOnce()
     themeChosen = true;
     noteGaps = noteGapsFile().loadFileAsString().trim() == "on";
     stepParts = juce::jlimit (1, 4, stepLinesFile().loadFileAsString().getIntValue());
+    clickSelect = clickFile().loadFileAsString().trim() == "selects";
+    explainOn   = explainFile().loadFileAsString().trim() != "off";
     const auto f = themeSettingsFile();
     if (! f.existsAsFile()) return;
     const auto name = f.loadFileAsString().trim();
@@ -449,6 +476,12 @@ void setShowNoteGaps (bool on, bool save)
     f.getParentDirectory().createDirectory();
     f.replaceWithText (on ? "on" : "off");
 }
+
+bool clickSelects() { return clickSelect; }
+void setClickSelects (bool on, bool save) { clickSelect = on; if (save) saveText (clickFile(), on ? "selects" : "deletes"); }
+
+bool explainNotes() { return explainOn; }
+void setExplainNotes (bool on, bool save) { explainOn = on; if (save) saveText (explainFile(), on ? "on" : "off"); }
 
 int stepLines() { return stepParts; }
 
@@ -504,17 +537,25 @@ const juce::Font& font (Role role, float size, bool bold)
         case Role::Display: f = t.displayFace; kerning = t.displayKerning; break;
     }
 
-    // Pixel faces: bold picks the bold cut, and the size snaps so one font
+    // Pixel faces: Tiny5 has one weight (its bold cut fills in and smears),
+    // Silkscreen has a real bold, and the size snaps so one font
     // pixel is a whole number of device pixels at 2x (em in steps of 4;
     // both faces are drawn on an 8-per-em grid).
     if (bold && f == Face::Silkscreen) f = Face::SilkscreenBold;
-    if (bold && f == Face::Tiny5)      f = Face::Tiny5Bold;
-    if (f == Face::Tiny5 || f == Face::Tiny5Bold || f == Face::Silkscreen || f == Face::SilkscreenBold)
+    if (f == Face::Tiny5 || f == Face::Silkscreen || f == Face::SilkscreenBold)
     {
-        const float ratio = (f == Face::Tiny5 || f == Face::Tiny5Bold) ? 1.125f : 1.28f;
-        const float em = juce::jmax (8.0f, 4.0f * (float) juce::roundToInt (size / ratio / 4.0f));
+        const bool tiny = f == Face::Tiny5;
+        const float ratio = tiny ? 1.125f : 1.28f;
+        float em = juce::jmax (12.0f, 4.0f * (float) juce::roundToInt (size / ratio / 4.0f));
+        // A Tiny5 capital is only 5/8 of its em, so asking for "14" and
+        // getting em 12 looked like a 10px font. em 16 is the reading size;
+        // em 12 is only for text that asks for less than 10 (see fontToFit).
+        if (tiny)
+            em = size < 10.0f ? 12.0f : size < 19.0f ? 16.0f : size < 27.0f ? 24.0f : 32.0f;
         size = em * ratio;
     }
+    else if (role != Role::Display)
+        size = juce::jmax (size, size < 10.0f ? 10.5f : 12.0f);     // nothing smaller is readable
 
     juce::FontOptions opts;
     if (f == Face::Impact)
@@ -527,6 +568,13 @@ const juce::Font& font (Role role, float size, bool bold)
         opts = opts.withKerningFactor (kerning);
 
     return cache.emplace (key, juce::Font (opts)).first->second;
+}
+
+const juce::Font& fontToFit (Role role, float size, bool bold, const juce::String& text, int width)
+{
+    const auto& f = font (role, size, bold);
+    if (juce::GlyphArrangement::getStringWidth (f, text) <= (float) width) return f;
+    return font (role, 9.0f, bold);
 }
 
 juce::Colour laneColour (juce::uint32 storedArgb, int laneIndex)
