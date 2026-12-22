@@ -9,6 +9,8 @@
 #include "ArpHelpers.h"
 #include "ActVoices.h"
 #include "Develop.h"
+#include "BlockWalk.h"
+#include "Perform.h"
 
 namespace gridtheory::midiexport
 {
@@ -46,6 +48,9 @@ namespace
         std::array<std::array<int, 64>, kMaxDrumLanes + 1> accum {};
         // The project being exported (for the song-wide chord track).
         const Project* proj = nullptr;
+        // The Song's energy line, over [cellFrom, cellTo) of the timeline.
+        int energyCell = -1, energyNext = 0;
+        double cellFrom = 0.0, cellTo = 1.0;
     };
 
     // CC lane values for the Act step `raw` on the Act's own clock, at the
@@ -257,6 +262,12 @@ namespace
                           double stepScale, float swing, const CanonVoice* voice)
     {
         stepIdx = juce::jlimit (0, 63, stepIdx);
+        // What the arrangement adds here. (rs.proj is our own copy.)
+        const float energy = rs.energyCell < 0 ? -1.0f
+            : energyAt (rs.proj->song, rs.energyCell, rs.energyNext, (float) ((atPpq - rs.cellFrom) / (rs.cellTo - rs.cellFrom)));
+        const LiveMods mods = playMods (*rs.proj, {}, outerLocks, energy, 0);
+        const_cast<Act&> (act).driftLive = mods.drift;
+        const_cast<Act&> (act).fillLive  = mods.fill;
         GridStep loopScratch;
         const auto& step = (loopsActive (act) || voice != nullptr)
                          ? assembleStep (act, raw, loopScratch, voice != nullptr && voice->reverse)
@@ -307,7 +318,7 @@ namespace
 
         // Swing + per-step humanise nudge shift the audible fire time.
         const double onBeat = atPpq
-                            + actSwingPpq (act, raw, stepPpq, modSwing (act, swing, 0.0f, outerLocks.swing))
+                            + actSwingPpq (act, raw, stepPpq, modSwing (act, swing, mods.swing, outerLocks.swing))
                             + stepNudge (act, stepIdx) * stepPpq;
         // Grace notes start early; at the start of a section there is no
         // earlier, so they are left out and nothing plays before it.
@@ -333,7 +344,7 @@ namespace
                           ? juce::jlimit (1, 16, voice->channel) : pl.channel > 0 ? pl.channel : leadChannel;
         const int axis = voice != nullptr ? canonAxis (act) : 60;
         const bool pitched = act.mode != Mode::Drum && act.mode != Mode::Chord;
-        const int totalSemiOffset = pl.transposeSemis + 12 * act.octaveTranspose + ruleSemis;
+        const int totalSemiOffset = pl.transposeSemis + 12 * act.octaveTranspose + ruleSemis + (pitched ? mods.semis : 0);
 
         bool anyDrumSoloed = false;
         if (act.mode == Mode::Drum)
@@ -370,7 +381,7 @@ namespace
                     int p = juce::jlimit (0, 127, n.pitch);
                     if (auto* lane = findDrumLane (p))
                     {
-                        if (lane->muted) break;
+                        if (lane->muted || ((mods.lanesOff >> (lane - act.drum.lanes.data())) & 1) != 0) break;
                         if (anyDrumSoloed && ! lane->soloed) break;
                         result.push_back ({ p, juce::jmax (0.0f, lane->velocityScale),
                                             lane->channelOverride });
@@ -438,6 +449,7 @@ namespace
                 Note n = written;
                 if (arpSingleTrigger && firedThisRatchet) break;
                 if (! noteInLaneMask (act, n, laneMask)) continue;
+                if (! densityKeeps (act, stepIdx, n.velocity, mods.density)) continue;
 
                 const auto* lane = act.mode == Mode::Drum ? findDrumLane (written.pitch) : nullptr;
                 const int ticks = act.mode == Mode::Arp || (lane != nullptr && laneLength (act, *lane) != actLength (act)) ? 1 : stepTicks;
@@ -479,23 +491,23 @@ namespace
                     else if (const float slid = slidingVelocity (act, stepIdx); slid >= 0.0f) v = slid;
                     v += fx.accVel * (float) grown;
                     if (otherwise) v *= fx.elseVel;
-                    v *= hit.velScale;
+                    v *= hit.velScale * mods.velocity;
                     if (voice != nullptr) v *= juce::jlimit (0.0f, 1.0f, voice->level);
                     v = juce::jlimit (0.0f, 1.0f, v);
 
                     float gate = pl.overrideGate ? pl.gate : n.gate;
                     gate = juce::jlimit (0.05f, 1.0f, gate);
 
-                    const int degrees = pitched ? pl.transposeDegrees + hit.degrees + fx.accDeg * grown
+                    const int degrees = pitched ? pl.transposeDegrees + hit.degrees + mods.degrees + fx.accDeg * grown
                                                 + (otherwise ? fx.elseDeg : 0) : 0;
                     const int emitChan = pl.channel <= 0 && res.channelOverride > 0
                                        ? juce::jlimit (1, 16, res.channelOverride) : channel;
 
                     // The same sums as Sequencer::fireStep, in steps.
-                    double hold = baseSteps * (double) gate;
+                    double hold = baseSteps * (double) gate * (double) mods.length;
                     if (slide)
                         hold = slideHoldSteps (act, raw, stepIdx, totalFires == 1 ? noteTicks : ratchetSpan * ticks,
-                                               modSwing (act, juce::jlimit (0.0f, 1.0f, act.microTiming), 0.0f, outerLocks.swing),
+                                               modSwing (act, juce::jlimit (0.0f, 1.0f, act.microTiming), mods.swing, outerLocks.swing),
                                                voice != nullptr && voice->reverse)
                              - (totalFires == 1 ? 0.0 : hit.start * hitScale);
                     const double late = strumDelay (act, *evalStep, written, pl.overrideStrum ? pl.strum : 0.0f)
@@ -546,6 +558,8 @@ namespace
         bool   played      = false;   // since the section started
         PLockResolved cellLocks;      // Block-cell locks for the current cell
         PLockResolved songLocks;      // Song-cell locks for the current cell
+        BlockWalk walk;               // which cell comes when
+        juce::uint32 salt = 0;
     };
 
     // Fire all act steps that fall inside [from, to).
@@ -576,9 +590,7 @@ namespace
     void enterBlockCell (Project& proj, const Block& block, int rawCell,
                          double cellStart, FlattenState& fs)
     {
-        const int cellIdx = applyTransportMode (rawCell,
-                                                juce::jmax (1, block.length),
-                                                block.transportMode);
+        const int cellIdx = fs.walk.at (block, (int) (&block - proj.blocks.data()), fs.salt, rawCell);
         const auto& cell = block.cells[(size_t) juce::jlimit (0, 63, cellIdx)];
         fs.cellLocks = resolvePLocks (cell.pLocks);
 
@@ -779,7 +791,7 @@ juce::MidiFile exportBlock (const Project& source, int blockIndex, double bpm, i
     FlattenState fs;
     const auto& block = p.blocks[(size_t) juce::jlimit (0, 15, blockIndex)];
     const double cellPpq = blockCellPpq (block, bars.barPpq);
-    const int len = juce::jlimit (1, 64, block.length);
+    const int len = blockPassArrivals (block, (int) (&block - p.blocks.data()));
 
     for (int raw = 0; raw < len; ++raw)
     {
@@ -823,6 +835,7 @@ juce::MidiFile exportSong (const Project& source, double bpm, int tsNum, int tsD
         {
             activeBlock = sc.blockIndex;
             blockRaw    = 0;
+            fs.salt     = (juce::uint32) rawSong;
         }
         if (activeBlock < 0)
         {
@@ -842,9 +855,14 @@ juce::MidiFile exportSong (const Project& source, double bpm, int tsNum, int tsD
         // Cell duration: explicit bars beat cycles (length * cycleCount
         // block-cell arrivals). A Song cell can only end where a Block cell
         // does, so bars that do not divide evenly round up, as they do live.
-        const int arrivals = sc.explicitBars.has_value()
-            ? (int) std::ceil (juce::jmax (1, *sc.explicitBars) * bars.barPpq / cellPpq - 1.0e-6)
-            : juce::jmax (1, block.length) * juce::jmax (1, sc.cycleCount);
+        const int arrivals = songCellArrivals (sc, block, bars.barPpq);
+        if (song.energyOn)
+        {
+            rs.energyCell = juce::jlimit (0, 63, songIdx);
+            rs.energyNext = lo + applyTransportMode (rawSong + 1, loopLen, song.transportMode);
+            rs.cellFrom = cursor;
+            rs.cellTo   = cursor + arrivals * cellPpq;
+        }
 
         for (int a = 0; a < arrivals; ++a)
         {

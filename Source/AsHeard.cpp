@@ -3,6 +3,7 @@
 #include "AsHeard.h"
 #include "Sequencer.h"
 #include "Develop.h"
+#include "BlockWalk.h"
 
 namespace gridtheory
 {
@@ -56,7 +57,7 @@ Take renderAsHeard (const Project& source, const AsHeard& how)
     else if (how.scope == AsHeard::Block)
     {
         const auto& b = p->blocks[(size_t) index];
-        length = juce::jlimit (1, 64, b.length) * blockCellPpq (b, ph.bars.barPpq) * juce::jmax (1, how.passes);
+        length = blockPassArrivals (b, index) * blockCellPpq (b, ph.bars.barPpq) * juce::jmax (1, how.passes);
     }
     length = juce::jmin (length, kLongest);
 

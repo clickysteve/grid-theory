@@ -328,6 +328,9 @@ struct DrumLane
     // Padlock: the generators (Beat, Breakery, Thin, Thicken, Mutate...)
     // leave this lane's hits exactly as they are.
     bool         genLocked       = false;
+
+    // Runtime: this lane's mute flips on the next bar (not serialised).
+    bool         muteQueued      = false;
 };
 
 struct DrumSettings
@@ -683,6 +686,8 @@ struct Act
     float driftLive = 0.0f;                       // host automation, added to motion.drift
     int   holdFrom  = 0;                          // loop these steps while a key is held
     int   holdLen   = 0;                          // 0 = not held
+    bool  reverseLive = false;                    // backwards while an effect is held
+    float fillLive  = 0.0f;                       // extra notes, added to motion.density
     int  playCount      = 0;                      // Block counter for this Act
     int  lastFiredStep  = -1;
 };
@@ -698,12 +703,24 @@ struct Act
 constexpr int kBlockCellEmpty = -1;
 constexpr int kBlockCellBlank = -2;
 
+// What a Block cell leads to (BlockWalk.h).
+constexpr int kFollowOn  = -1;                    // the next one
+constexpr int kFollowAny = -2;                    // any other
+struct CellFollow
+{
+    juce::int8 plays  = 1;                        // 1..16 times first
+    juce::int8 then   = kFollowOn;                // kFollowOn, kFollowAny or a cell
+    juce::int8 orElse = kFollowAny;               // where to go one time in `oneIn` instead
+    juce::int8 oneIn  = 0;                        // 0 = never
+};
+
 struct BlockCell
 {
     int                 actIndex         = kBlockCellEmpty;
     TrigCondition       trig;
     std::optional<bool> retriggerOverride;       // nullopt = use default (true)
     std::vector<PLock>  pLocks;                  // Block-level p-locks on Act params
+    CellFollow          follow;
 };
 
 struct Block
@@ -747,6 +764,11 @@ struct Song
     int loopStart = 0;
     int loopEnd   = 15;
 
+    // Energy line (Perform.h): 0..100 a cell, 50 = as written.
+    bool energyOn    = false;
+    bool energySteps = false;                     // hold each cell's value instead of gliding
+    std::array<juce::int8, 64> energy = [] { std::array<juce::int8, 64> a {}; a.fill (50); return a; }();
+
     // Runtime
     int  lastFiredCell = -1;
 };
@@ -754,6 +776,19 @@ struct Song
 // ---------------------------------------------------------------------------
 // Project (one per plugin instance)
 // ---------------------------------------------------------------------------
+
+// One end of the scene fader: what it adds to the pattern. Defaults add nothing.
+struct Scene
+{
+    float density = 0.0f, chance = 1.0f, velocity = 1.0f, length = 1.0f, swing = 0.0f, drift = 0.0f;
+    int   degrees = 0, octave = 0;
+    int   lanesOff = 0;                           // drum lanes, a bit each
+    bool operator== (const Scene& o) const
+    {
+        return density == o.density && chance == o.chance && velocity == o.velocity && length == o.length
+            && swing == o.swing && drift == o.drift && degrees == o.degrees && octave == o.octave && lanesOff == o.lanesOff;
+    }
+};
 
 struct Project
 {
@@ -782,6 +817,15 @@ struct Project
     // Song-wide chord track: the Poly Act whose chords other Acts follow
     // (Act::chordFollow), -1 = none. Runs against the host timeline.
     int   chordTrackAct         = -1;
+
+    std::array<Scene, 2> scenes;                  // A and B
+
+    // When an Act you pick starts, with SEQ off and the transport running.
+    enum class Launch { Now, Beat, Bar, PatternEnd };
+    Launch launch         = Launch::Now;
+    bool   launchCarryOn  = false;                // go on from the same step instead of step 1
+
+    juce::String instrument;                      // name of its profile (InstrumentProfiles.h), empty = none
     // UI-only — collapses the Block region in the editor. Doesn't affect
     // the sequencer; just hides the strip so the Act grid takes its room.
     bool  blockRegionVisible    = true;

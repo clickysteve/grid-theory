@@ -166,9 +166,10 @@ namespace
     class MidiTab : public juce::Component
     {
     public:
-        explicit MidiTab (GridTheoryProcessor& p)
-            : processor (p),
+        MidiTab (GridTheoryProcessor& p, GridTheoryEditor& e)
+            : processor (p), editor (e),
               outRow    ("MIDI output device",                       "(none)"),
+              instrRow  ("Instrument: channel, drum notes, CC names", "None"),
               notesRow  ("Notes from Logic or a keyboard",            "Ignore"),
               inChRow   ("Note input channel",                       "Omni"),
               autoRow   ("Automation in use (click to clear)",       "None"),
@@ -176,6 +177,7 @@ namespace
                          juce::String::fromUTF8 ("\xe2\x80\x94"))
         {
             addAndMakeVisible (outRow);
+            addAndMakeVisible (instrRow);
             addAndMakeVisible (notesRow);
             addAndMakeVisible (inChRow);
             addAndMakeVisible (autoRow);
@@ -190,6 +192,8 @@ namespace
             auto r = getLocalBounds().reduced (12);
             r.removeFromTop (8);
             outRow  .setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
+            instrRow.setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
             notesRow.setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
@@ -268,6 +272,7 @@ namespace
                 add (NI::Step,           "Step: each key plays the next step");
                 menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&notesRow));
             };
+            instrRow.onClick = [this] { juce::Component::SafePointer<MidiTab> safe (this); editor.showInstrumentMenu (instrRow, [safe] { if (safe != nullptr) safe->refresh(); }); };
             autoRow.onClick = [this] { processor.resetLiveMods(); refresh(); };
 
             outRow  .onClick = makeOutAction;
@@ -283,6 +288,8 @@ namespace
             for (const auto& d : juce::MidiOutput::getAvailableDevices())
                 if (d.identifier == curId) { outVal = d.name; break; }
             outRow.setValue (outVal);
+            const auto instr = processor.getProject().instrument;
+            instrRow.setValue (instr.isEmpty() ? juce::String ("None") : instr);
 
             static const char* const kNoteInputNames[] =
                 { "Ignore", "Play through", "Transpose", "Transpose in key", "Choose Act", "Restart", "Step" };
@@ -303,7 +310,8 @@ namespace
         }
 
         GridTheoryProcessor& processor;
-        ClickRow outRow, notesRow, inChRow, learnRow, autoRow;
+        GridTheoryEditor& editor;
+        ClickRow outRow, instrRow, notesRow, inChRow, learnRow, autoRow;
     };
 
     // -----------------------------------------------------------------------
@@ -1083,7 +1091,7 @@ SettingsPanel::SettingsPanel (GridTheoryProcessor& p, GridTheoryEditor& e)
 
     auto tabColour = ui::themeIndex() == 0 ? juce::Colour (0xFF1F1F1F) : ui::theme().inset;
     tabs.addTab ("Presets", tabColour, new PresetsTab (processor),    true);
-    tabs.addTab ("MIDI",    tabColour, new MidiTab    (processor),    true);
+    tabs.addTab ("MIDI",    tabColour, new MidiTab    (processor, editor),    true);
     tabs.addTab ("Clock",   tabColour, new ClockTab   (processor, editor), true);
     // No "LFOs" tab any more — modulation moved out to the main UI's MOD page
     // (left rail > MOD, Source/UI/LfoPanel.cpp). It isn't a setting, it's part

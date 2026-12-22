@@ -172,6 +172,12 @@ namespace plock_id
     constexpr const char* key       = "key";        // 0..11
     constexpr const char* scale     = "scale";      // a Scale as a number
 
+    // How the section is played, Block and Song cells only (Perform.h).
+    constexpr const char* lanesOff  = "lanes.off";  // drum lanes left out, a bit each
+    constexpr const char* density   = "density";    // -1..1, less or more notes
+    constexpr const char* level     = "level";      // 0..2, multiplies the velocity
+    constexpr const char* scene     = "scene";      // 0..1, where the scene fader stands
+
     // How long the step lasts (StepTimes below).
     constexpr const char* ticks     = "ticks";      // 1..8 grid steps
     constexpr const char* skip      = "skip";       // left out on the last of every N passes, 1 = always
@@ -199,7 +205,8 @@ inline bool isPlainLock (const juce::String& id)
 {
     for (auto* k : { plock_id::velocity, plock_id::gate, plock_id::transpose, plock_id::octave, plock_id::ratchet,
                      plock_id::degree, plock_id::strum, plock_id::channel, plock_id::program, plock_id::chance,
-                     plock_id::swing, plock_id::glide, plock_id::key, plock_id::scale })
+                     plock_id::swing, plock_id::glide, plock_id::key, plock_id::scale,
+                     plock_id::lanesOff, plock_id::density, plock_id::level, plock_id::scene })
         if (id == k) return true;
     return false;
 }
@@ -484,6 +491,11 @@ struct LiveMods
     float swing    = 0.0f;     // added to the Act's swing
     int   act      = -1;       // Act to play, -1 = leave it alone
     float drift    = 0.0f;     // added to every Act's drift
+    float scene    = -1.0f;    // the scene fader, < 0 = none
+    // Not from the host: see Perform.h.
+    float fill     = 0.0f;     // 0..1, notes added in the gaps
+    float maybe    = 0.0f;     // -1..1, for what already has a chance under 100%
+    int   lanesOff = 0;        // drum lanes left out, a bit each
 };
 
 // How much a note matters, 0..1: strong beats and loud notes most, with a
@@ -688,6 +700,7 @@ inline int laneStepAt (const Act& act, const DrumLane& lane, int laneRaw, const 
     const int g = len % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
     const int whole = floorDiv (laneRaw, g);
     const int step = g * applyTransportMode (whole, len / g, act.transportMode) + (laneRaw - whole * g);
+    if (act.reverseLive) return len - 1 - step;
     return turnedLaneStep (act, lane, step, len, juce::jmax (0, floorDiv (laneRaw, len) + act.passBase));
 }
 
@@ -828,6 +841,10 @@ struct PLockResolved
     int   ratchet          = 1;
     int   newKey           = -1;     // -1 = no change
     int   newScale         = -1;
+    int   lanesOff         = 0;
+    float density          = 0.0f;
+    float level            = 1.0f;
+    float scene            = -1.0f;
 };
 
 inline PLockResolved resolvePLocks (const std::vector<PLock>& locks)
@@ -864,6 +881,10 @@ inline PLockResolved resolvePLocks (const std::vector<PLock>& locks)
         else if (pl.paramID == plock_id::swing)   r.swing   = juce::jlimit (0.0f, 1.0f, pl.value);
         else if (pl.paramID == plock_id::key)     r.newKey   = juce::jlimit (0, 11, (int) std::round (pl.value));
         else if (pl.paramID == plock_id::scale)   r.newScale = (int) scaleFromInt ((int) std::round (pl.value));
+        else if (pl.paramID == plock_id::lanesOff) r.lanesOff = (int) std::round (pl.value) & 0xFFFF;
+        else if (pl.paramID == plock_id::density)  r.density  = juce::jlimit (-1.0f, 1.0f, pl.value);
+        else if (pl.paramID == plock_id::level)    r.level    = juce::jlimit (0.0f, 2.0f, pl.value);
+        else if (pl.paramID == plock_id::scene)    r.scene    = juce::jlimit (0.0f, 1.0f, pl.value);
         else if (pl.paramID == plock_id::ratchet)
         {
             r.overrideRatchet  = true;
@@ -887,6 +908,10 @@ inline PLockResolved mergeLocks (PLockResolved inner, const PLockResolved& outer
     if (outer.swing >= 0.0f)    inner.swing   = outer.swing;
     if (outer.newKey >= 0)      inner.newKey   = outer.newKey;
     if (outer.newScale >= 0)    inner.newScale = outer.newScale;
+    if (outer.scene >= 0.0f)    inner.scene    = outer.scene;
+    inner.lanesOff |= outer.lanesOff;
+    inner.density   = juce::jlimit (-1.0f, 1.0f, inner.density + outer.density);
+    inner.level    *= outer.level;
     inner.transposeSemis   += outer.transposeSemis;
     inner.transposeDegrees += outer.transposeDegrees;
     return inner;

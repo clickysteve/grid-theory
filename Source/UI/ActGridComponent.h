@@ -195,6 +195,11 @@ public:
     void addChanceItems (juce::PopupMenu& menu);
 
     std::function<void()> onGridChanged;
+    std::function<void (int lane)> onQueueMute;       // Shift-click on a drum's name
+    // What the chosen instrument calls its controllers and drums.
+    using Names = std::vector<std::pair<int, juce::String>>;
+    void setInstrumentNames (Names ccs, Names drums) { ccNames = std::move (ccs); drumNoteNames = std::move (drums); repaint(); }
+    juce::String ccName (int cc) const { for (const auto& n : ccNames) if (n.first == cc) return n.second; return {}; }
     // Fired once, BEFORE a user mutation actually happens. Wired to the
     // processor's undo-snapshot call so Cmd-Z can roll back every edit.
     std::function<void()> onBeginEdit;
@@ -312,6 +317,7 @@ private:
     float stripToggleTo = 1.0f;        // SLIDE / MUTE: what this stroke paints
     int   stripLastCol = -1;
     float stripLastY = 0.0f;           // 0 bottom .. 1 top
+    Names ccNames, drumNoteNames;
     juce::String stripReadout;         // the value under the mouse
     int  stripHeight() const;
     struct ChordSpan { int x0, x1, chord; };
@@ -391,6 +397,7 @@ private:
     // Strip under the grid showing each step's trig condition ("1:4", "50%",
     // "PRE", ...). Click a column to set it. Sits above the page tabs.
     juce::Rectangle<int> conditionStripArea() const;
+    void changeLaneNote (int laneIdx, int note);
     void showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx);
     void showLaneRateMenu   (juce::PopupMenu& parent, int laneIdx);
     void showLaneTurnMenu (juce::PopupMenu& parent, int laneIdx);

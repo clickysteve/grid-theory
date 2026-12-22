@@ -25,6 +25,7 @@ namespace
     // View colours (the view buttons and the ACTS launcher use the same).
     constexpr Rgb kColActs    {  60,   0, 110 };
     constexpr Rgb kColArrange { 110,   0,  70 };
+    constexpr Rgb kColPerform { 127, 100,  0 };
     constexpr Rgb kColGen     { 127,  45,   0 };
     constexpr Rgb kColNote    { 115,  95,   0 };
     constexpr Rgb kColMod     {   0,  55, 127 };
@@ -249,6 +250,7 @@ const char* viewName (View v)
         case View::Scale:   return "SCALE";
         case View::Arrange: return "ARRANGE";
         case View::Chords:  return "CHORDS";
+        case View::Perform: return "PERFORM";
     }
     return "";
 }
@@ -265,6 +267,7 @@ const char* viewHint (View v)
         case View::Gen:     return "Style / role and faders up top, keep rhythm / keep pitch, DICE, NEXT and transforms on the bottom row. Undo / Redo step through takes.";
         case View::Scale:   return "Key on the piano rows, scale below, then chord assist voicing / inversion, chord track, octave. Row 6: how the Act follows the chords.";
         case View::Arrange: return "Paint Acts (bottom two rows) into the Block's cells (top four rows); painting past the end adds cells. Row 3: BLANK, ERASE, number of Acts.";
+        case View::Perform: return "Top: Acts, then drum mutes. Hold the middle row: loop, half loop, freeze, reverse, slow, fast, octave, thin. Below: scene fader, launch timing, record to Song. Hold the bottom left pad to collect mutes.";
         case View::Chords:  return "Chords in key: triad, 7th, 9th, sus 2, sus 4 upwards, borrowed on top. Bottom row: hold for spread / inversions. Hold a chord of the song (second row) and press another to replace it.";
     }
     return "";
@@ -280,7 +283,7 @@ void Surface::setView (View v)
 {
     if (v != view)
     {
-        const bool actView = v != View::Acts && v != View::Arrange;
+        const bool actView = v != View::Acts && v != View::Arrange && v != View::Perform;
         announce (viewName (v), actView);
     }
     view = v;
@@ -711,6 +714,7 @@ void Surface::handle (const Project& proj, const Context& ctx, int id, bool isDo
             case View::Scale:   handleScale   (proj, ctx, id, isDown, out);      break;
             case View::Acts:    handleActs    (proj, ctx, id, isDown, out);      break;
             case View::Arrange: handleArrange (proj, ctx, id, isDown, out);      break;
+            case View::Perform: handlePerform (proj, ctx, id, isDown, out);      break;
             case View::Chords:  handleChords  (proj, ctx, id, isDown, out);      break;
             case View::Keys:    break;   // played on the MIDI thread by the hub; lit from `pressed`
         }
@@ -1313,6 +1317,52 @@ void Surface::handleArrange (const Project& proj, const Context& ctx, int id, bo
     brush = (1 - row) * 8 + col;
 }
 
+juce::uint32 Surface::heldFx() const
+{
+    juce::uint32 m = 0;
+    if (view == View::Perform)
+        for (int c = 0; c < 8; ++c)
+            if (pressed[(size_t) padId (3, c)]) m |= 1u << c;
+    return m;
+}
+
+void Surface::handlePerform (const Project& proj, const Context& ctx, int id, bool isDown,
+                             std::vector<Command>& out)
+{
+    if (! isDown) return;                   // what is held is read by the hub
+    const int row = padRow (id), col = padCol (id);
+    Command c;
+    if (row >= 6)
+    {
+        c.type = Command::Type::SelectAct;
+        c.value = (7 - row) * 8 + col;
+    }
+    else if (row >= 4)
+    {
+        const auto& a = proj.acts[(size_t) ctx.focusAct];
+        const int lane = (5 - row) * 8 + col;
+        if (a.mode != Mode::Drum || lane >= (int) a.drum.lanes.size()) return;
+        c.type = Command::Type::ToggleLaneMute;
+        c.act = ctx.focusAct;
+        c.value = lane;
+        c.flag = holdsMutes();
+    }
+    else if (row == 2)
+    {
+        c.type = Command::Type::SetSceneFader;
+        c.f = (float) col / 7.0f;
+    }
+    else if (row == 1 && col < 5)
+    {
+        c.type = Command::Type::SetLaunch;
+        c.value = col < 4 ? col : (int) proj.launch;
+        c.flag = col < 4 ? proj.launchCarryOn : ! proj.launchCarryOn;
+    }
+    else if (row == 1 && col == 7) c.type = Command::Type::RecordSong;
+    else return;
+    out.push_back (c);
+}
+
 void Surface::pressViewButton (View primary, View again, View shifted)
 {
     if (shiftHeld)             setView (shifted);
@@ -1386,7 +1436,10 @@ void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit h
             }
             return;
         }
-        case Button::ViewActs:    if (isDown) pressViewButton (View::Acts, View::Arrange, View::Gen);   return;
+        case Button::ViewActs:
+            if (isDown && ! shiftHeld && view == View::Arrange) setView (View::Perform);
+            else if (isDown) pressViewButton (View::Acts, View::Arrange, View::Gen);
+            return;
         case Button::ViewStep:    if (isDown) pressViewButton (View::Step, View::Note,    View::Mod);   return;
         case Button::ViewKeys:    if (isDown) pressViewButton (View::Keys, View::Scale,   View::Chords); return;
         case Button::ViewGen:     if (isDown) setView (View::Gen);     return;
@@ -1950,6 +2003,43 @@ void Surface::renderArrange (const Project& proj, const Context& ctx, Frame& f) 
     }
 }
 
+void Surface::renderPerform (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const auto& a = proj.acts[(size_t) ctx.focusAct];
+    const float pulse = 0.5f + 0.5f * std::sin (ctx.pulse * juce::MathConstants<float>::twoPi);
+    const bool blink = std::fmod (ctx.pulse * 4.0f, 1.0f) < 0.5f;
+    const Rgb lit = ctx.palette.themed ? rgbFromARGB (ctx.palette.playhead) : kColPerform;
+
+    for (int i = 0; i < 16; ++i)
+    {
+        const auto& ai = proj.acts[(size_t) i];
+        Rgb col = dim (modeRgb (ctx, ai.mode), actHasNotes (ai) ? 0.35f : 0.06f);
+        if (i == ctx.focusAct) col = currentRgb (ctx, mix (modeRgb (ctx, ai.mode), kWhite, 0.25f));
+        if (ctx.playing && i == ctx.playingAct) col = playingMix (ctx, col, pulse);
+        if (i == ctx.queuedAct) col = blink ? kWhite : kOff;
+        f[(size_t) padId (7 - i / 8, i % 8)] = col;
+    }
+    if (a.mode == Mode::Drum)
+        for (int i = 0; i < juce::jmin (16, (int) a.drum.lanes.size()); ++i)
+        {
+            const auto& l = a.drum.lanes[(size_t) i];
+            const Rgb on = laneRgb (ctx, a, i);
+            // A mute that waits blinks between what it is and what it will be.
+            const bool muted = l.muteQueued && blink ? ! l.muted : l.muted;
+            f[(size_t) padId (5 - i / 8, i % 8)] = dim (on, muted ? 0.08f : 0.8f);
+        }
+    for (int c = 0; c < 8; ++c)
+        f[(size_t) padId (3, c)] = (ctx.holdFx & (1u << c)) != 0 || pressed[(size_t) padId (3, c)] ? kWhite : dim (lit, 0.3f);
+    const int at = juce::roundToInt (ctx.scene * 7.0f);
+    for (int c = 0; c < 8; ++c)
+        f[(size_t) padId (2, c)] = c == at ? kWhite : dim (kColMod, c < at ? 0.6f : 0.12f);
+    for (int c = 0; c < 4; ++c)
+        f[(size_t) padId (1, c)] = dim (kColKeys, (int) proj.launch == c ? 1.0f : 0.12f);
+    f[(size_t) padId (1, 4)] = dim (kColScale, proj.launchCarryOn ? 1.0f : 0.12f);
+    f[(size_t) padId (1, 7)] = dim (Rgb { 127, 0, 0 }, ctx.songRec ? 0.4f + 0.6f * pulse : 0.15f);
+    if (a.mode == Mode::Drum) f[(size_t) padId (0, 0)] = holdsMutes() ? kWhite : dim (lit, 0.3f);
+}
+
 void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
 {
     f.fill (kOff);
@@ -1968,6 +2058,7 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
         case View::Scale:   renderScale   (proj, ctx, f); break;
         case View::Acts:    renderActs    (proj, ctx, f); break;
         case View::Arrange: renderArrange (proj, ctx, f); break;
+        case View::Perform: renderPerform (proj, ctx, f); break;
         case View::Chords:  renderChords  (proj, ctx, f); break;
     }
 
@@ -2012,6 +2103,7 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
 
     // View buttons: lit in the colour of whichever of their views is showing.
     light (Button::ViewActs, view == View::Acts ? kColActs : view == View::Arrange ? kColArrange
+                           : view == View::Perform ? kColPerform
                            : view == View::Gen  ? kColGen  : dim (kColActs, 0.13f));
     light (Button::ViewStep, view == View::Step ? modeCol  : view == View::Note ? kColNote
                            : view == View::Mod  ? kColMod  : dim (modeCol, 0.12f));

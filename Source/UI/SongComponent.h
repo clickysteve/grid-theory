@@ -11,6 +11,7 @@
 #include "../GridTheoryTypes.h"
 
 class SongComponent : public juce::Component,
+                      public juce::TooltipClient,
                       public juce::Timer
 {
 public:
@@ -20,6 +21,9 @@ public:
     void paint    (juce::Graphics&) override;
     void resized  () override;
     void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp   (const juce::MouseEvent&) override;
+    juce::String getTooltip() override;
 
     void timerCallback() override;
 
@@ -28,6 +32,15 @@ public:
 
     std::function<void()> onSongChanged;
     std::function<void()> onBeginEdit;
+    std::function<void (int shape, int bars)> onGrow;      // SongTools.h
+
+    // The energy line (Perform.h) has a strip of its own under the cells while
+    // it is on; the editor makes the room.
+    static constexpr int kEnergyH = 30;
+    int extraHeight() const { return project.song.energyOn ? kEnergyH + 4 : 0; }
+    juce::Rectangle<int> energyArea() const;
+    juce::PopupMenu buildCellMenu (int globalIdx);
+    juce::PopupMenu buildSongMenu();
 
 private:
     gridtheory::Project&   project;
@@ -41,7 +54,12 @@ private:
     int cellAtPoint (juce::Point<int> pos) const;
     int pageTabAt   (juce::Point<int> pos) const;
 
-    void showCellMenu (int globalIdx, juce::Point<int> screenPos);
+    void edit (std::function<void (gridtheory::Song&)> change);
+    void paintEnergy (juce::Graphics&);
+    void drawEnergy (const juce::MouseEvent&);
+    bool energyDrawing = false;
+    int  energyLast = -1, energyLastV = 50;
+    juce::String energyReadout;
 
     // ---- Timer repaint gating ----
     // Snapshot of the state paint() reads that can change without an explicit

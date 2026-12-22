@@ -504,7 +504,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     for (auto* b : { &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn })
         b->getProperties().set ("gtModeTint", true);
     applyModeButtonColours();
-    for (auto* b : { &scaleBtn, &keyBtn, &rateBtn, &feelBtn,
+    for (auto* b : std::initializer_list<juce::TextButton*> { &scaleBtn, &keyBtn, &rateBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
                      &modeConfigBtn, &actMenuBtn, &makeBtn, &moveBtn, &playBtn })
     {
@@ -516,7 +516,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     recButton.setTooltip ("Record from your MIDI keyboard. Playing: notes land on the "
                           "steps of the Act that is playing (overdub, quantised). "
                           "Stopped: step input, each note or chord fills the red "
-                          "column and moves it on.");
+                          "column and moves it on. Right-click: record what you do into the Song.");
     recButton.onClick = [this] { setRecordArmed (recButton.getToggleState()); };
     recButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xFFD7372E));
 
@@ -931,8 +931,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     makeBtn.setTooltip ("Make: the Generator, Voices (separate loops and canons) and the pattern tools");
     makeBtn.onClick = [this]
     {
-        if (juce::ModifierKeys::currentModifiers.isPopupMenu()) showPatternToolsMenu();
-        else if (genPanel.isVisible())                          toggleGenPanel();
+        if (genPanel.isVisible())                          toggleGenPanel();
         else if (voicesPanel.isVisible())                       toggleVoicesPanel();
         else                                                    showMakeMenu();
     };
@@ -943,9 +942,13 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         else if (developPanel.isVisible()) toggleDevelopPanel();
         else                               showMoveMenu();
     };
-    playBtn.setTooltip ("Play: an on-screen Launchpad. Mirrors a connected one, or stands in "
-                        "for it so every view works with a mouse. Right-click a pad to hold it.");
-    playBtn.onClick = [this] { togglePads(); };
+    playBtn.setTooltip ("Play: a Launchpad on the screen, and Perform: effects you hold, scenes and launching");
+    playBtn.onClick = [this]
+    {
+        if (padsPanel.isVisible())         togglePads();
+        else if (performPanel.isVisible()) togglePerformPanel();
+        else                               showPlayMenu();
+    };
 
     // Hidden until MOD is pressed. Added before the re-parent block so it
     // scales with everything else.
@@ -1008,6 +1011,8 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     refreshChordStrip();
         actGrid.repaint();
     };
+
+    wirePerforming();
 
     addChildComponent (inspector);
     inspector.onEdit      = [this] (gridtheory::InspectorPanel::Field f, double v) { applyInspectorEdit (f, v); };
@@ -1230,8 +1235,10 @@ GridTheoryEditor::~GridTheoryEditor()
 {
     cancelTap();
     endHold();
+    performPanel.letGo();
+    processor.getSequencer().setMutesWait (false);
     processor.getControllers().setScreenState (-1, -1, -1, -1);
-    for (auto* b : { &panicButton, &muteButton, &freezeButton,
+    for (auto* b : std::initializer_list<juce::TextButton*> { &panicButton, &muteButton, &freezeButton,
                      static_cast<juce::TextButton*> (&fillButton),
                      &toolsButton, &songButton, &blockButton, &seqOnButton,
                      &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn,
@@ -1973,7 +1980,7 @@ void GridTheoryEditor::refreshRailTools()
 {
     makeBtn.setToggleState (genPanel.isVisible() || voicesPanel.isVisible(), juce::dontSendNotification);
     moveBtn.setToggleState (isModPageVisible() || developPanel.isVisible(), juce::dontSendNotification);
-    playBtn.setToggleState (padsPanel.isVisible(), juce::dontSendNotification);
+    playBtn.setToggleState (padsPanel.isVisible() || performPanel.isVisible(), juce::dontSendNotification);
 }
 
 void GridTheoryEditor::showRateMenu()
@@ -2352,6 +2359,7 @@ void GridTheoryEditor::closeDock()
     if (genPanel.isVisible())     toggleGenPanel();
     if (voicesPanel.isVisible())  toggleVoicesPanel();
     if (developPanel.isVisible()) toggleDevelopPanel();
+    if (performPanel.isVisible()) togglePerformPanel();
 }
 
 void GridTheoryEditor::toggleDevelopPanel()
@@ -3209,6 +3217,7 @@ void GridTheoryEditor::timerCallback()
         actGrid.setVoiceMarks (m);
     }
     refreshDevelopPanel();
+    performTick();
     refreshVoicesPanel();   // a no-op unless the Act, its length or a pad changed it
     if (genPanel.isVisible())
     {
@@ -3341,7 +3350,7 @@ void GridTheoryEditor::timerCallback()
     // Follow-active-Act: when enabled, switch the Act grid to the Act that's
     // currently being played. Don't clobber the user's selection while they're
     // actively clicking, so we only swap when the active Act changes.
-    if (followActiveAct)
+    if (followActiveAct && seq.getQueuedAct() < 0)      // a picked Act is about to start
     {
         int playingIdx = seq.getActiveActIndex();
         if (playingIdx >= 0 && playingIdx != actGrid.getCurrentActIndex())
@@ -3648,7 +3657,7 @@ void GridTheoryEditor::layoutContent()
         {
             auto t = tools;
             railToolsCapR = t.removeFromTop (16);
-            for (auto* b : { &makeBtn, &moveBtn, &playBtn })
+            for (auto* b : std::initializer_list<juce::TextButton*> { &makeBtn, &moveBtn, &playBtn })
             {
                 b->setBounds (t.removeFromTop (24));
                 t.removeFromTop (4);
@@ -3751,7 +3760,7 @@ void GridTheoryEditor::layoutContent()
     // only when Song mode is on.
     if (songView.isVisible())
     {
-        auto songArea = mainArea.removeFromBottom (120);
+        auto songArea = mainArea.removeFromBottom (120 + songView.extraHeight());
         songView.setBounds (songArea.reduced (6, 6));
     }
 
@@ -3770,6 +3779,9 @@ void GridTheoryEditor::layoutContent()
 
     if (developPanel.isVisible())
         developPanel.setBounds (mainArea.removeFromBottom (gridtheory::DevelopPanel::kHeight).reduced (6, 2));
+
+    if (performPanel.isVisible())
+        performPanel.setBounds (mainArea.removeFromBottom (gridtheory::PerformPanel::kHeight).reduced (6, 2));
 
     // Inspector docks to the right of the grid when open.
     if (inspector.isVisible())

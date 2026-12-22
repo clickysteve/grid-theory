@@ -1,6 +1,7 @@
 // ActGridComponent.cpp
 
 #include "ActGridComponent.h"
+#include "../InstrumentProfiles.h"
 #include "ContextMenus.h"
 #include "../ScaleUtil.h"
 #include "../ChordUtil.h"
@@ -1133,7 +1134,14 @@ void ActGridComponent::paint (juce::Graphics& g)
                 // Status glyph: solo = filled circle in lane colour, mute = dim square.
                 int glyphX = 6;
                 int glyphY = y + (rh - 8) / 2;
-                if (lane.soloed)
+                if (lane.muteQueued)
+                {
+                    // Changes over on the next bar: blinks.
+                    g.setColour (ui::theme().text);
+                    if ((juce::Time::getMillisecondCounter() / 270) % 2 == 0) g.fillRect (glyphX, glyphY, 9, 9);
+                    else                                                     g.drawRect (glyphX, glyphY, 9, 9, 2);
+                }
+                else if (lane.soloed)
                 {
                     g.setColour (laneCol);
                     g.fillEllipse ((float) glyphX, (float) glyphY, 8.0f, 8.0f);
@@ -1183,7 +1191,8 @@ void ActGridComponent::paint (juce::Graphics& g)
                 g.setColour (lane.muted ? ui::theme().textDim : tintName ? laneCol : ui::theme().laneName);
                 int nameX = 18;
                 g.setFont (rh < 14 ? drumLaneFont : ui::fontToFit (ui::Role::Ui, 13.0f, true, label, nameRight - nameX));
-                g.drawText (label, nameX, y, nameRight - nameX, rh,
+                if (rh >= 10 || r % 2 == 0)      // thinner rows than letters: every other name
+                    g.drawText (label, nameX, y, nameRight - nameX, rh,
                             juce::Justification::centredLeft);
                 continue;
             }
@@ -2436,6 +2445,15 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
         }
     }
 
+    // Shift-click on a drum's name: its mute changes on the next bar.
+    if (act.mode == Mode::Drum && e.mods.isShiftDown() && ! e.mods.isPopupMenu()
+        && e.x < labelColumnWidth() && gridArea().contains (e.getPosition()))
+    {
+        const int r = rowAtY (e.y);
+        if (r >= 0 && r < (int) act.drum.lanes.size() && onQueueMute) onQueueMute (r);
+        return;
+    }
+
     // Drum lane end handle: grab it to drag the lane's loop length. Checked
     // before colAtX, which rejects the grid's right edge where a full-length
     // lane's handle sits on the last page.
@@ -3586,6 +3604,8 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
                       repaint();
                       notifyGridChanged();
                   });
+    menu.addItem (lane.muted ? "Unmute on the next bar (or Shift-click the name)" : "Mute on the next bar (or Shift-click the name)",
+                  true, lane.muteQueued, [this, laneIdx] { if (onQueueMute) onQueueMute (laneIdx); });
     menu.addItem ("Soloed", true, lane.soloed,
                   [this, laneIdx] {
                       if (onBeginEdit) onBeginEdit();
@@ -3701,22 +3721,11 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
     menu.addSectionHeader ("MIDI note (currently " + chromaticNoteName (lane.midiNote)
                            + " / " + juce::String (lane.midiNote) + ")");
     juce::PopupMenu notes;
-    for (const auto& d : kCommonDrumNotes)
-    {
-        juce::String label = chromaticNoteName (d.note) + "  " + juce::String (d.name);
-        notes.addItem (label, true, lane.midiNote == d.note,
-                       [this, laneIdx, n = d.note]
-                       {
-                           {
-                               ScopedStateLock sl (stateLock);
-                               auto& a = project.acts[(size_t) currentActIndex];
-                               if (laneIdx < (int) a.drum.lanes.size())
-                                   a.drum.lanes[(size_t) laneIdx].midiNote = n;
-                           }
-                           repaint();
-                           notifyGridChanged();
-                       });
-    }
+    Names common = drumNoteNames;            // the instrument's own, when one is chosen
+    if (common.empty()) for (const auto& d : kCommonDrumNotes) common.push_back ({ d.note, d.name });
+    for (const auto& d : common)
+        notes.addItem (chromaticNoteName (d.first) + "  " + d.second, true, lane.midiNote == d.first,
+                       [this, laneIdx, n = d.first] { changeLaneNote (laneIdx, n); });
     notes.addSeparator();
     notes.addItem (juce::String::fromUTF8 ("Custom\xe2\x80\xa6"),
                    [this, laneIdx] { promptCustomDrumNote (laneIdx); });
@@ -3726,6 +3735,18 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
     menu.showMenuAsync (juce::PopupMenu::Options()
                         .withTargetComponent (this)
                         .withTargetScreenArea (anchor));
+}
+
+// The drum's hits go along to the new note. Undoable.
+void ActGridComponent::changeLaneNote (int laneIdx, int note)
+{
+    if (onBeginEdit) onBeginEdit();
+    {
+        ScopedStateLock sl (stateLock);
+        setLaneNote (project.acts[(size_t) currentActIndex], laneIdx, note);
+    }
+    repaint();
+    notifyGridChanged();
 }
 
 // Polymeter: per-lane loop length. Added to the lane menu as a submenu.
@@ -4105,7 +4126,7 @@ void ActGridComponent::paintStrip (juce::Graphics& g)
         auto lab = cs.withWidth (labelColumnWidth() - 4);
         const auto top = lab.removeFromTop (kStripTabsH);
         juce::String who;
-        if (tab == kStripCc) who = cc.cc >= 0 ? "CC " + juce::String (cc.cc) : juce::String ("CC -");
+        if (tab == kStripCc) who = cc.cc < 0 ? juce::String ("CC -") : ccName (cc.cc).isNotEmpty() ? ccName (cc.cc) : "CC " + juce::String (cc.cc);
         else if (drum)
             who = isPerNoteParam (param) ? (filter < 0 || act.drum.lanes.empty() ? juce::String ("All drums")
                                                 : act.drum.lanes[(size_t) juce::jlimit (0, (int) act.drum.lanes.size() - 1, stripLane)].name)
@@ -4254,6 +4275,14 @@ juce::String ActGridComponent::getTooltip()
     if (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()) return {};
     const auto pos = getMouseXYRelative();
 
+    if (const auto& a = project.acts[(size_t) currentActIndex];
+        a.mode == Mode::Drum && pos.x < labelColumnWidth() && gridArea().contains (pos))
+    {
+        const int r = rowAtY (pos.y);
+        if (r < 0 || r >= (int) a.drum.lanes.size()) return {};
+        return a.drum.lanes[(size_t) r].name + ". Right-click: mute, length, swing, note. Shift-click: mute on the next bar; "
+               "hold Shift and pick several to change them together.";
+    }
     if (chordStripArea().contains (pos))
         return project.chordTrackAct == currentActIndex ? "The song's chords. Click one to change it"
                                                         : "The chords this Act follows. Click one to change it";
@@ -4316,20 +4345,22 @@ void ActGridComponent::showCcLaneMenu (juce::Point<int> screenPos)
     {
         const auto& L = act.ccLanes[(size_t) i];
         juce::String t = "Lane " + juce::String (i + 1) + ": "
-                       + (L.cc >= 0 ? "CC " + juce::String (L.cc) : juce::String ("not set"));
+                       + (L.cc >= 0 ? "CC " + juce::String (L.cc) + " " + ccName (L.cc) : juce::String ("not set"));
         if (L.hasAny()) t << "  *";
         m.addItem (1 + i, t, true, i == lane);
     }
     m.addSeparator();
     juce::PopupMenu ctl;
-    for (const auto& [num, name] : common)
-        ctl.addItem (1000 + num, juce::String (num) + "  " + name, true, num == curCc);
+    if (ccNames.empty())
+        for (const auto& [num, name] : common) ctl.addItem (1000 + num, juce::String (num) + "  " + name, true, num == curCc);
+    else
+        for (const auto& [num, name] : ccNames) ctl.addItem (1000 + num, name + "  (CC " + juce::String (num) + ")", true, num == curCc);
     ctl.addSeparator();
     for (int g = 0; g < 8; ++g)
     {
         juce::PopupMenu sub;
         for (int c = g * 16; c < g * 16 + 16; ++c)
-            sub.addItem (1000 + c, "CC " + juce::String (c), true, c == curCc);
+            sub.addItem (1000 + c, "CC " + juce::String (c) + " " + ccName (c), true, c == curCc);
         ctl.addSubMenu (juce::String (g * 16) + "-" + juce::String (g * 16 + 15), sub);
     }
     m.addSubMenu ("Controller for lane " + juce::String (lane + 1), ctl);
@@ -4596,13 +4627,8 @@ void ActGridComponent::promptCustomDrumNote (int laneIdx)
                     int n = parseNoteOrNumber (raw);
                     if (n >= 0)
                     {
-                        ScopedStateLock sl (safe->stateLock);
-                        auto& a = safe->project.acts[(size_t) safe->currentActIndex];
-                        if (laneIdx < (int) a.drum.lanes.size())
-                            a.drum.lanes[(size_t) laneIdx].midiNote = juce::jlimit (0, 127, n);
+                        safe->changeLaneNote (laneIdx, juce::jlimit (0, 127, n));
                     }
-                    safe->repaint();
-                    safe->notifyGridChanged();
                 }
                 delete aw;
             }),

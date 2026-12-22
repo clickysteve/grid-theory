@@ -2,6 +2,7 @@
 
 #include "SongComponent.h"
 #include "../Motion.h"
+#include "../SongTools.h"
 #include "Theme.h"
 #include "ContextMenus.h"
 
@@ -112,7 +113,7 @@ void SongComponent::timerCallback()
 juce::Rectangle<int> SongComponent::cellBounds (int cellIndexInPage) const
 {
     int cellRowTop = 22;
-    int cellRowH   = juce::jmax (24, getHeight() - cellRowTop - 22);
+    int cellRowH   = juce::jmax (24, getHeight() - extraHeight() - cellRowTop - 22);
     int cw = (getWidth() - kLabelWidth - 20) / kCellsPerPage;
     int x  = kLabelWidth + cellIndexInPage * cw;
     return { x + 2, cellRowTop, cw - 4, cellRowH };
@@ -286,6 +287,7 @@ void SongComponent::paint (juce::Graphics& g)
                     r.getX(), r.getBottom() + 3, r.getWidth(), 16,
                     juce::Justification::centred);
     }
+    paintEnergy (g);
 }
 
 void SongComponent::resized() {}
@@ -300,6 +302,19 @@ void SongComponent::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    const auto menuAt = juce::PopupMenu::Options().withTargetComponent (this)
+                            .withTargetScreenArea ({ e.getScreenX(), e.getScreenY(), 1, 1 });
+    if (e.mods.isPopupMenu() && e.y < 20 && e.x < pageTabBounds (0).getX())
+    {
+        buildSongMenu().showMenuAsync (menuAt);
+        return;
+    }
+    if (energyArea().contains (e.getPosition()))
+    {
+        drawEnergy (e);
+        return;
+    }
+
     int cellInPage = cellAtPoint (e.getPosition());
     if (cellInPage < 0) return;
 
@@ -309,7 +324,7 @@ void SongComponent::mouseDown (const juce::MouseEvent& e)
 
     if (e.mods.isRightButtonDown())
     {
-        showCellMenu (cellGlobal, e.getScreenPosition());
+        buildCellMenu (cellGlobal).showMenuAsync (menuAt);
         return;
     }
 
@@ -329,141 +344,190 @@ void SongComponent::mouseDown (const juce::MouseEvent& e)
     if (onSongChanged) onSongChanged();
 }
 
-void SongComponent::showCellMenu (int globalIdx, juce::Point<int> screenPos)
+void SongComponent::edit (std::function<void (gridtheory::Song&)> change)
 {
-    auto& cell = project.song.cells[globalIdx];
+    if (onBeginEdit) onBeginEdit();
+    { ScopedStateLock sl (stateLock); change (project.song); }
+    repaint();
+    if (onSongChanged) onSongChanged();
+}
+
+juce::PopupMenu SongComponent::buildSongMenu()
+{
+    juce::Component::SafePointer<SongComponent> safe (this);
+    const auto& song = project.song;
+    auto change = [safe] (std::function<void (Song&)> f) { return [safe, f] { if (safe != nullptr) safe->edit (f); }; };
+    juce::PopupMenu menu;
+
+    juce::PopupMenu grow;
+    for (int shape = 0; shape < kNumSongShapes; ++shape)
+    {
+        juce::PopupMenu bars;
+        for (int n : { 16, 32, 64, 96 })
+            bars.addItem ("About " + juce::String (n) + " bars", [safe, shape, n] { if (safe != nullptr && safe->onGrow) safe->onGrow (shape, n); });
+        grow.addSubMenu (kSongShapeNames[shape], bars);
+    }
+    menu.addSubMenu ("Grow a song from Block " + juce::String (activeBlockIndex + 1), grow);
+
+    juce::PopupMenu energy;
+    energy.addItem ("Show the energy line", true, song.energyOn, change ([] (Song& x) { x.energyOn = ! x.energyOn; }));
+    energy.addSeparator();
+    energy.addItem ("Glide from cell to cell", song.energyOn, ! song.energySteps, change ([] (Song& x) { x.energySteps = false; }));
+    energy.addItem ("Hold each cell's level", song.energyOn, song.energySteps, change ([] (Song& x) { x.energySteps = true; }));
+    energy.addItem ("Back to the middle (as written)", song.energyOn, false, change ([] (Song& x) { x.energy.fill (50); }));
+    menu.addSubMenu ("Energy", energy, true, nullptr, song.energyOn);
+
+    juce::PopupMenu direction;
+    for (const auto& it : kDirections)
+        direction.addItem (it.label, true, song.transportMode == it.mode, change ([m = it.mode] (Song& x) { x.transportMode = m; }));
+    menu.addSubMenu ("Song direction", direction);
+    return menu;
+}
+
+juce::PopupMenu SongComponent::buildCellMenu (int globalIdx)
+{
+    juce::Component::SafePointer<SongComponent> safe (this);
+    const auto& cell = project.song.cells[(size_t) globalIdx];
+    // On a copy, so nothing allocates under the lock.
+    auto apply = [safe, globalIdx] (std::function<void (SongCell&)> f)
+    {
+        if (safe == nullptr) return;
+        auto copy = safe->project.song.cells[(size_t) globalIdx];
+        f (copy);
+        safe->edit ([&copy, globalIdx] (Song& x) { std::swap (x.cells[(size_t) globalIdx], copy); });
+    };
+    auto change = [apply] (std::function<void (SongCell&)> f) { return [apply, f] { apply (f); }; };
 
     juce::PopupMenu menu;
     menu.addSectionHeader ("Song cell " + juce::String (globalIdx + 1));
 
-    // Stamp Block submenu
     juce::PopupMenu blocks;
-    blocks.addItem (juce::String::fromUTF8 ("\xe2\x80\x94 (empty / carry)"),
-                    true, cell.blockIndex < 0,
-                    [this, globalIdx]
-                    {
-                        if (onBeginEdit) onBeginEdit();
-                        { ScopedStateLock sl (stateLock); project.song.cells[globalIdx].blockIndex = -1; }
-                        repaint(); if (onSongChanged) onSongChanged();
-                    });
+    blocks.addItem (juce::String::fromUTF8 ("\xe2\x80\x94 (empty / carry)"), true, cell.blockIndex < 0, change ([] (SongCell& c) { c.blockIndex = -1; }));
     blocks.addSeparator();
     for (int b = 0; b < (int) project.blocks.size(); ++b)
-    {
-        blocks.addItem ("Block " + juce::String (b + 1), true, cell.blockIndex == b,
-                        [this, globalIdx, b]
-                        {
-                            if (onBeginEdit) onBeginEdit();
-                            { ScopedStateLock sl (stateLock); project.song.cells[globalIdx].blockIndex = b; }
-                            repaint(); if (onSongChanged) onSongChanged();
-                        });
-    }
+        blocks.addItem ("Block " + juce::String (b + 1), true, cell.blockIndex == b, change ([b] (SongCell& c) { c.blockIndex = b; }));
     menu.addSubMenu ("Stamp Block", blocks);
 
-    // Cycle count — how many Block cycles this Song cell holds before advancing.
+    // How many times the Block plays before the Song moves on.
     juce::PopupMenu cycles;
-    for (int c : { 1, 2, 3, 4, 6, 8, 12, 16 })
-    {
-        cycles.addItem (juce::String (c) + " cycle" + (c == 1 ? "" : "s"),
-                        true, cell.cycleCount == c,
-                        [this, globalIdx, c]
-                        {
-                            if (onBeginEdit) onBeginEdit();
-                            { ScopedStateLock sl (stateLock); project.song.cells[globalIdx].cycleCount = c; }
-                            repaint(); if (onSongChanged) onSongChanged();
-                        });
-    }
+    for (int n : { 1, 2, 3, 4, 6, 8, 12, 16 })
+        cycles.addItem (juce::String (n) + " cycle" + (n == 1 ? "" : "s"), true, cell.cycleCount == n, change ([n] (SongCell& c) { c.cycleCount = n; }));
     menu.addSubMenu ("Cycles", cycles);
 
-    // Explicit bar count — alternative duration that overrides cycles.
+    // A length in bars, which wins over cycles.
     juce::PopupMenu bars;
-    bars.addItem ("(use cycles)", true, ! cell.explicitBars.has_value(),
-                  [this, globalIdx]
-                  {
-                      if (onBeginEdit) onBeginEdit();
-                      { ScopedStateLock sl (stateLock); project.song.cells[globalIdx].explicitBars.reset(); }
-                      repaint(); if (onSongChanged) onSongChanged();
-                  });
+    bars.addItem ("(use cycles)", true, ! cell.explicitBars.has_value(), change ([] (SongCell& c) { c.explicitBars.reset(); }));
     bars.addSeparator();
     for (int b : { 1, 2, 4, 8, 16, 32 })
-    {
-        bars.addItem (juce::String (b) + " bar" + (b == 1 ? "" : "s"),
-                      true, cell.explicitBars.has_value() && *cell.explicitBars == b,
-                      [this, globalIdx, b]
-                      {
-                          if (onBeginEdit) onBeginEdit();
-                          { ScopedStateLock sl (stateLock); project.song.cells[globalIdx].explicitBars = b; }
-                          repaint(); if (onSongChanged) onSongChanged();
-                      });
-    }
+        bars.addItem (juce::String (b) + " bar" + (b == 1 ? "" : "s"), true, cell.explicitBars.has_value() && *cell.explicitBars == b,
+                      change ([b] (SongCell& c) { c.explicitBars = b; }));
     menu.addSubMenu ("Explicit bars", bars);
 
-    // Trig condition — same grammar as Act steps and Block cells. Evaluated
-    // against the stamped Block's play counter; a failed roll carries the
-    // current Block forward like an empty cell.
-    gridtheory::addTrigConditionSubmenu (menu, &project.song.cells[globalIdx].trig, &stateLock,
-                                         [this] { repaint(); if (onSongChanged) onSongChanged(); });
+    // Counted on the stamped Block's own play counter; a cell whose condition
+    // fails carries the current Block on, like an empty one.
+    addTrigConditionSubmenu (menu, cell.trig, [apply] (TrigCondition tc) { apply ([tc] (SongCell& c) { c.trig = tc; }); });
+    addLockSubmenu (menu, "Change while this cell plays", cell.pLocks,
+                    [apply] (std::vector<PLock> locks) { apply ([locks] (SongCell& c) { c.pLocks = locks; }); },
+                    false, drumNames (project, -1));
 
-    gridtheory::addLockSubmenu (menu, "Change while this cell plays", project.song.cells[globalIdx].pLocks,
-        [this, globalIdx] (std::vector<gridtheory::PLock> locks)
-        {
-            if (onBeginEdit) onBeginEdit();
-            { ScopedStateLock sl (stateLock); std::swap (project.song.cells[globalIdx].pLocks, locks); }
-            repaint(); if (onSongChanged) onSongChanged();
-        });
+    menu.addSeparator();
+    menu.addItem ("Set loop start here", [safe, globalIdx]
+    { if (safe != nullptr) safe->edit ([globalIdx] (Song& x) { x.loopStart = globalIdx; x.loopEnd = juce::jmax (x.loopEnd, globalIdx); }); });
+    menu.addItem ("Set loop end here", [safe, globalIdx]
+    { if (safe != nullptr) safe->edit ([globalIdx] (Song& x) { x.loopEnd = globalIdx; x.loopStart = juce::jmin (x.loopStart, globalIdx); }); });
+    menu.addSubMenu ("Whole song", buildSongMenu());
+    menu.addSeparator();
+    menu.addItem ("Clear cell", change ([] (SongCell& c) { c = SongCell{}; }));
+    return menu;
+}
 
-    // Song-wide transport mode (not per-cell, but this is the Song's only menu).
+// ---- Energy line ---------------------------------------------------------
+
+juce::Rectangle<int> SongComponent::energyArea() const
+{
+    if (! project.song.energyOn) return {};
+    const auto first = cellBounds (0), last = cellBounds (kCellsPerPage - 1);
+    return { first.getX() - 2, getHeight() - kEnergyH - 4, last.getRight() - first.getX() + 4, kEnergyH };
+}
+
+void SongComponent::paintEnergy (juce::Graphics& g)
+{
+    const auto area = energyArea();
+    if (area.isEmpty()) return;
+    const auto& T = ui::theme();
+    const auto& song = project.song;
+    const int cw = area.getWidth() / kCellsPerPage, page = currentPage * kCellsPerPage;
+    const auto yFor = [&] (int v) { return (float) area.getBottom() - 1.0f - (float) v / 100.0f * (float) (area.getHeight() - 3); };
+
+    g.setColour (T.text);
+    g.setFont (ui::font (ui::Role::Ui, 13.0f));
+    g.drawText (energyReadout.isNotEmpty() ? energyReadout : juce::String ("Energy"), 8, area.getY(), kLabelWidth - 10, area.getHeight(),
+                juce::Justification::centredLeft, false);
+    g.setColour (T.gridLine);
+    g.drawRect (area, 1);
+    g.fillRect ((float) area.getX(), yFor (50), (float) area.getWidth(), 1.0f);      // as written
+
+    const auto line = T.oneBit ? (juce::Colour) T.text : (juce::Colour) T.accent;
+    for (int i = 0; i < kCellsPerPage; ++i)
     {
-        juce::PopupMenu transport;
-        for (const auto& it : gridtheory::kDirections)
-        {
-            transport.addItem (it.label, true, project.song.transportMode == it.mode,
-                               [this, m = it.mode]
-                               {
-                                   if (onBeginEdit) onBeginEdit();
-                                   { ScopedStateLock sl (stateLock); project.song.transportMode = m; }
-                                   repaint(); if (onSongChanged) onSongChanged();
-                               });
-        }
-        menu.addSubMenu ("Song direction", transport);
+        const int c = page + i;
+        if (c >= juce::jlimit (1, 64, song.length)) break;
+        const float x0 = (float) (area.getX() + i * cw), x1 = x0 + (float) cw;
+        const int next = c == song.loopEnd ? song.loopStart : juce::jmin (63, c + 1);
+        const float y0 = yFor (song.energy[(size_t) c]);
+        const float y1 = song.energySteps ? y0 : yFor (song.energy[(size_t) juce::jlimit (0, 63, next)]);
+        juce::Path fill;
+        fill.startNewSubPath (x0, (float) area.getBottom() - 1.0f);
+        fill.lineTo (x0, y0); fill.lineTo (x1, y1); fill.lineTo (x1, (float) area.getBottom() - 1.0f);
+        fill.closeSubPath();
+        g.setColour (T.oneBit ? line : line.withAlpha (0.35f));
+        g.fillPath (fill);
+        if (! T.oneBit) { g.setColour (line); g.drawLine (x0, y0, x1, y1, 2.0f); }
+        if (c == playheadCell) { g.setColour (playheadOutln); g.fillRect (x0, (float) area.getY(), 2.0f, (float) area.getHeight()); }
     }
+}
 
-    // Loop region controls — set loopStart / loopEnd from this cell.
-    menu.addSeparator();
-    menu.addItem ("Set loop start here",
-                  [this, globalIdx]
-                  {
-                      if (onBeginEdit) onBeginEdit();
-                      {
-                          ScopedStateLock sl (stateLock);
-                          project.song.loopStart = globalIdx;
-                          if (project.song.loopEnd < globalIdx)
-                              project.song.loopEnd = globalIdx;
-                      }
-                      repaint(); if (onSongChanged) onSongChanged();
-                  });
-    menu.addItem ("Set loop end here",
-                  [this, globalIdx]
-                  {
-                      if (onBeginEdit) onBeginEdit();
-                      {
-                          ScopedStateLock sl (stateLock);
-                          project.song.loopEnd = globalIdx;
-                          if (project.song.loopStart > globalIdx)
-                              project.song.loopStart = globalIdx;
-                      }
-                      repaint(); if (onSongChanged) onSongChanged();
-                  });
+void SongComponent::drawEnergy (const juce::MouseEvent& e)
+{
+    const auto area = energyArea();
+    if (area.isEmpty()) return;
+    const int col  = juce::jlimit (0, kCellsPerPage - 1, (e.x - area.getX()) * kCellsPerPage / juce::jmax (1, area.getWidth()));
+    const int v    = e.mods.isPopupMenu() || e.mods.isAltDown() ? 50
+                   : juce::jlimit (0, 100, juce::roundToInt (20.0f * (float) (area.getBottom() - 1 - e.y) / (float) (area.getHeight() - 3)) * 5);
+    const int from = energyLast < 0 ? col : energyLast;
+    if (! energyDrawing) { energyDrawing = true; if (onBeginEdit) onBeginEdit(); }
+    {
+        ScopedStateLock sl (stateLock);
+        for (int i = juce::jmin (from, col); i <= juce::jmax (from, col); ++i)      // a fast stroke skips cells
+        {
+            const float t = from == col ? 1.0f : (float) (i - from) / (float) (col - from);
+            project.song.energy[(size_t) (currentPage * kCellsPerPage + i)]
+                = (juce::int8) juce::roundToInt ((float) (energyLast < 0 ? v : energyLastV) * (1.0f - t) + (float) v * t);
+        }
+    }
+    energyLast = col; energyLastV = v;
+    energyReadout = juce::String (currentPage * kCellsPerPage + col + 1) + ": " + juce::String (v) + "%";
+    repaint();
+}
 
-    menu.addSeparator();
-    menu.addItem ("Clear cell",
-                  [this, globalIdx]
-                  {
-                      if (onBeginEdit) onBeginEdit();
-                      { ScopedStateLock sl (stateLock); project.song.cells[globalIdx] = gridtheory::SongCell{}; }
-                      repaint(); if (onSongChanged) onSongChanged();
-                  });
+void SongComponent::mouseDrag (const juce::MouseEvent& e) { if (energyDrawing) drawEnergy (e); }
 
-    menu.showMenuAsync (juce::PopupMenu::Options()
-                          .withTargetComponent (this)
-                          .withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 }));
+void SongComponent::mouseUp (const juce::MouseEvent&)
+{
+    if (! energyDrawing) return;
+    energyDrawing = false;
+    energyLast = -1;
+    energyReadout.clear();
+    repaint();
+    if (onSongChanged) onSongChanged();
+}
+
+juce::String SongComponent::getTooltip()
+{
+    const auto p = getMouseXYRelative();
+    if (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()) return {};
+    if (energyArea().contains (p))
+        return "Draw how busy and loud the Song is. The middle plays as written. Right-click puts a cell back.";
+    if (p.y < 20 && p.x < kLabelWidth) return "Right-click: grow a song from a Block, the energy line, direction";
+    return {};
 }

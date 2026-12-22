@@ -7,11 +7,11 @@
 // owns the devices and applies the Commands with undo. The on-screen virtual
 // Launchpad drives the very same Surface.
 //
-// Nine views. Rows are counted from the bottom (row 0) to the top (row 7).
+// Ten views. Rows are counted from the bottom (row 0) to the top (row 7).
 // The three view buttons each hold two views, plus one more with Shift:
 //
 //            tap        tap again   with Shift
-//   ACTS     ACTS       ARRANGE     GEN
+//   ACTS     ACTS       ARRANGE     GEN       (a third tap: PERFORM)
 //   STEP     STEP       NOTE        MOD
 //   KEYS     KEYS       SCALE       CHORDS
 //
@@ -76,6 +76,13 @@
 //            ERASE brush plus Block length on row 3, SEQ on row 2. Tap a cell
 //            to paint it (tap again to empty it), hold one and tap another to
 //            paint the range.
+//   PERFORM  Playing the arrangement. Rows 6-7 the Acts (they start when the
+//            launch pads say), rows 4-5 the drum mutes, row 3 the held
+//            effects (HoldFx, left to right), row 2 the scene fader from A
+//            to B. Row 1: launch now / next beat / next bar / end of the
+//            pattern, carry on from the same step, and at the right end
+//            record what is played into the Song. Row 0, first pad: while it
+//            is held, mutes collect; they land together on the bar after.
 // The right column is REC, UNDO, CLEAR, DUPLICATE, LENGTH, FOLLOW, FILL,
 // MUTE on every model (see LaunchpadProtocol.h for the button map).
 //
@@ -98,7 +105,7 @@
 namespace gridtheory::launchpad
 {
 
-enum class View { Step, Keys, Acts, Note, Mod, Gen, Scale, Arrange, Chords };
+enum class View { Step, Keys, Acts, Note, Mod, Gen, Scale, Arrange, Chords, Perform };
 
 const char* viewName (View);
 // One line on what the view does, for the on-screen Launchpad.
@@ -200,6 +207,10 @@ struct Command
         SetBlockCell,   // value = block, step = cell, arg = Act index / kBlockCellEmpty / kBlockCellBlank
         SetBlockLength, // value = block, arg = cells
         SetEntryVelocity // value = 1..127: what pads without dynamics enter notes at
+        , ToggleLaneMute // act, value = drum lane, flag = wait for the others
+        , SetSceneFader  // f = 0..1
+        , SetLaunch      // value = Project::Launch, flag = carry on
+        , RecordSong
         , PutChord      // value = which of the song's chords (one past the last adds), notes
     };
 
@@ -305,6 +316,10 @@ struct Context
     int  entryVelocity  = kDefaultEntryVelocity;
     bool velocityPicker = false;
     // Screen state the pads mirror (from the editor; -1 = none, or no editor).
+    int  queuedAct  = -1;                // about to start
+    juce::uint32 holdFx = 0;             // held here or on the screen
+    float scene     = 0.0f;              // the fader, 0..1
+    bool songRec    = false;
     int  recCursor  = -1;                // step-record cursor in the focused Act (armed, stopped)
     int  focusStep  = -1, focusPitch = -1;   // the Inspector's note in the focused Act
     PadPalette palette;
@@ -377,6 +392,11 @@ public:
 
     // Hold a button or pad without a second finger (the virtual Launchpad's
     // right-click). Latched ids stay pressed until latched again.
+    // PERFORM: effects held (HoldFx), and whether mutes are being collected.
+    juce::uint32 heldFx() const;
+    bool holdsMutes() const { return view == View::Perform && pressed[(size_t) padId (0, 0)]; }
+    // The device or panel has gone: nothing is held any more.
+    void letGo() { pressed.fill (false); holds.clear(); shiftHeld = clearHeld = lengthHeld = false; }
     bool isPressed (int id) const { return id >= 0 && id < kNumIds && pressed[(size_t) id]; }
 
 private:
@@ -436,6 +456,7 @@ private:
     void  handleScale   (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
     void  handleActs    (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
     void  handleArrange (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
+    void  handlePerform (const Project&, const Context&, int id, bool pressed, std::vector<Command>&);
     void  handleButton  (const Project&, const Context&, ButtonHit, bool pressed, std::vector<Command>&);
     void  pressViewButton (View primary, View again, View shifted);
     void  scroll (const Project&, const Context&, int rows);
@@ -451,6 +472,7 @@ private:
     void  renderScale   (const Project&, const Context&, Frame&) const;
     void  renderActs    (const Project&, const Context&, Frame&) const;
     void  renderArrange (const Project&, const Context&, Frame&) const;
+    void  renderPerform (const Project&, const Context&, Frame&) const;
 };
 
 // A note's origin step covering (step, pitch): the note itself when it starts

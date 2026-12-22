@@ -28,6 +28,8 @@ public:
     int  getCurrentActIndex() const { return currentActIndex; }
 
     std::function<void (int)> onActSelected;
+    std::function<void (gridtheory::Project::Launch, bool carryOn)> onLaunch;
+    void setQueuedAct (int idx) { queuedAct = idx; }                   // -1 = none
     int  actAt (juce::Point<int> pos) const { return chipAt (pos); }   // -1 = none
 
     // Right-click on a chip: UI binds these callbacks to the processor's
@@ -64,6 +66,7 @@ private:
     int          lastPaintedActIndex   = -1;
     int          lastPaintedBlockIndex = -1;
     juce::uint32 lastPaintedRefMask    = 0xFFFFFFFFu;
+    int          queuedAct = -1, lastPaintedQueued = -1, blink = 0;
     // Counts down to a full repaint regardless, as a safety net for anything
     // the comparison above does not track.
     int          safetyRepaintCountdown = 1;

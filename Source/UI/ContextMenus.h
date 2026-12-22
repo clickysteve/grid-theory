@@ -19,7 +19,11 @@ namespace gridtheory
 void addLockSubmenu (juce::PopupMenu& parent, const juce::String& title,
                      const std::vector<PLock>& current,
                      std::function<void (std::vector<PLock>)> apply,
-                     bool forStep = false);
+                     bool forStep = false, const juce::StringArray& drums = {});
+
+// The drums of an Act (none unless it is a Drum Act); -1 = of the first Drum
+// Act with something in it.
+juce::StringArray drumNames (const Project& p, int act);
 
 // What a cell's overrides do, short enough for a corner: "+3" scale steps,
 // "-2s" semitones, "+1o" octaves, "*" anything else. Empty = none.
@@ -47,21 +51,18 @@ juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplySte
 void showStepMenu (juce::Component* parent, const Act& act, int step, int notePitch,
                    ApplyStep apply, juce::Rectangle<int> anchorScreenArea = {});
 
-// Per-block-cell menu. Act stamp, trig condition, retrigger override, clear.
-void showBlockCellMenu (juce::Component* parent,
-                        BlockCell* cell,
-                        int preferredActIndex,
-                        StateLockType* lock,
-                        std::function<void()> onChange,
-                        juce::Rectangle<int> anchorScreenArea = {});
+// Everything a Block cell can do. Edits run on a copy, like ApplyStep.
+using ApplyBlockCell = std::function<void (std::function<void (BlockCell&)>)>;
+juce::PopupMenu buildBlockCellMenu (const Project& project, int block, int cell, ApplyBlockCell apply);
 
-// Adds the shared "Trig condition" submenu (None / Ratio / Chance / PRE /
-// !PRE / ONCE / 1ST / !1ST / FILL / !FILL) to any cell menu. Used by Act steps, Block cells,
-// and Song cells so all three layers offer identical trig grammar.
-void addTrigConditionSubmenu (juce::PopupMenu& parent,
-                              TrigCondition* target,
-                              StateLockType* lock,
-                              std::function<void()> onChange);
+// "x2", ">3", ">3/?": plays twice, goes to cell 3, or sometimes anywhere.
+juce::String followSummary (const CellFollow& f);
+juce::String followText (const CellFollow& f);         // the same as a sentence
+
+// The shared "Trig condition" submenu, the same for steps, Block cells and
+// Song cells.
+void addTrigConditionSubmenu (juce::PopupMenu& parent, const TrigCondition& current,
+                              std::function<void (TrigCondition)> apply);
 
 // Value-based form of the same trig grammar: fills `menu` with the items
 // directly (no submenu wrapper), ticks the entry matching `current`, and

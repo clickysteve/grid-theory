@@ -4,6 +4,7 @@
 #include <cmath>
 #include <juce_core/juce_core.h>
 #include "../Source/StepValues.h"
+#include "../Source/Perform.h"
 #include "../Source/StepExplain.h"
 #include "Controllers/LaunchpadProtocol.h"
 #include "Controllers/LaunchpadSurface.h"
@@ -659,6 +660,8 @@ int main()
         CHECK (r.s.getView() == View::Mod, "SHIFT + STEP = MOD");
         r.tap (95); CHECK (r.s.getView() == View::Acts, "ACTS");
         r.tap (95); CHECK (r.s.getView() == View::Arrange, "ACTS again = ARRANGE");
+        r.tap (95); CHECK (r.s.getView() == View::Perform, "a third time = PERFORM");
+        r.tap (95); CHECK (r.s.getView() == View::Acts, "and round again");
         r.press (98); r.tap (95); r.release (98);
         CHECK (r.s.getView() == View::Gen, "SHIFT + ACTS = GEN");
         r.tap (97); r.tap (97);
@@ -907,6 +910,62 @@ int main()
         CHECK (r.has (Command::Type::StampChord) && auditions == 3, "chord assist stamps a triad");
         CHECK (chordAssistRowOffsets (1, 0, Scale::Major) == std::vector<int> ({ 0, 2, 4, 6 }), "7th offsets");
         CHECK (chordAssistRowOffsets (0, 1, Scale::Major) == std::vector<int> ({ 2, 4, 7 }), "first inversion lifts the root an octave");
+    }
+
+    // --- PERFORM ---
+    {
+        Rig r;
+        r.proj.acts[0].mode = Mode::Drum;
+        auto& lanes = r.proj.acts[0].drum.lanes;
+        lanes.resize (10);
+        r.s.setView (View::Perform);
+        r.tap (padId (6, 2));
+        auto* c = r.first (Command::Type::SelectAct);
+        CHECK (c != nullptr && c->value == 10, "PERFORM: the top rows launch Acts");
+        r.tap (padId (4, 1));
+        c = r.first (Command::Type::ToggleLaneMute);
+        CHECK (c != nullptr && c->value == 9 && ! c->flag, "PERFORM: a mute lands at once");
+        r.tap (padId (4, 7));
+        CHECK (r.cmds.empty(), "PERFORM: no drum there, nothing happens");
+        r.press (padId (0, 0));
+        CHECK (r.s.holdsMutes(), "PERFORM: the wait pad is held");
+        r.tap (padId (5, 0)); c = r.first (Command::Type::ToggleLaneMute);
+        CHECK (c != nullptr && c->value == 0 && c->flag, "PERFORM: and mutes wait for each other");
+        r.release (padId (0, 0));
+        CHECK (! r.s.holdsMutes(), "PERFORM: until it is let go");
+
+        r.press (padId (3, 3)); r.press (padId (3, 6));
+        CHECK (r.s.heldFx() == (juce::uint32) (kFxReverse | kFxOctaveUp) && r.cmds.empty(), "PERFORM: effects last while held, two at once");
+        r.release (padId (3, 3));
+        CHECK (r.s.heldFx() == (juce::uint32) kFxOctaveUp, "PERFORM: each on its own");
+        r.s.setView (View::Step);
+        CHECK (r.s.heldFx() == 0, "leaving the view lets go");
+        r.s.setView (View::Perform);
+        r.s.letGo();
+        CHECK (r.s.heldFx() == 0 && ! r.s.isPressed (padId (3, 6)), "and so does losing the pads");
+
+        r.tap (padId (2, 7)); c = r.first (Command::Type::SetSceneFader);
+        CHECK (c != nullptr && c->f == 1.0f, "PERFORM: the fader reaches scene B");
+        r.proj.launch = Project::Launch::Bar;
+        r.tap (padId (1, 4)); c = r.first (Command::Type::SetLaunch);
+        CHECK (c != nullptr && c->value == (int) Project::Launch::Bar && c->flag, "PERFORM: carry on keeps the launch time");
+        r.proj.launchCarryOn = true;
+        r.tap (padId (1, 3)); c = r.first (Command::Type::SetLaunch);
+        CHECK (c != nullptr && c->value == (int) Project::Launch::PatternEnd && c->flag, "PERFORM: and the other way round");
+        r.tap (padId (1, 7));
+        CHECK (r.has (Command::Type::RecordSong), "PERFORM: record into the Song");
+
+        Frame f {};
+        r.ctx.queuedAct = 5; r.ctx.holdFx = kFxThin; r.ctx.scene = 1.0f; r.ctx.pulse = 0.0f;
+        lanes[1].muted = true;
+        r.s.render (r.proj, r.ctx, f);
+        const auto sum = [&] (int id) { const auto p = f[(size_t) id]; return p.r + p.g + p.b; };
+        CHECK (sum (padId (5, 0)) > 4 * sum (padId (5, 1)), "PERFORM: a muted drum is dark");
+        CHECK (sum (padId (3, 7)) > sum (padId (3, 6)), "PERFORM: an effect held on the screen is lit");
+        CHECK (sum (padId (7, 5)) == 381, "PERFORM: the Act about to start blinks");
+        r.ctx.pulse = 0.2f; r.s.render (r.proj, r.ctx, f);
+        CHECK (sum (padId (7, 5)) == 0, "PERFORM: on and off");
+        CHECK (sum (padId (2, 7)) == 381, "PERFORM: the fader shows where it is");
     }
 
     // --- ARRANGE: paint Acts into Block cells ---

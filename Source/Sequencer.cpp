@@ -53,6 +53,7 @@ void Sequencer::reset()
     resetPlayState();
     for (auto& a : project.acts) a.passBase = 0;
     sectionPlayed = false;
+    walkPasses = 0;
 
     currentSamplePosition = 0;
     internalPpq = 0.0;
@@ -89,6 +90,7 @@ void Sequencer::wrapSoftly (double loopStart, double loopEnd)
     auto& act = project.acts[(size_t) activeActIndex.load()];
     const bool played = sectionPlayed;
     bankPasses (loopEnd);
+    ++walkPasses;
     resetPlayState (! project.loopRestartsTrigs);
     if (played && ! blocksDrive() && &act == &project.acts[(size_t) activeActIndex.load()])
         act.passBase -= passesBegun (act, actAnchorPpq, loopStart);
@@ -120,6 +122,10 @@ void Sequencer::resetPlayState (bool keepTrigHistory)
     songPassEnd          = -1.0;
     songCellCellsElapsed = 0;
     songCellBarsElapsed  = 0.0;
+    songCellStart        = -1.0;
+    walkSong             = 0;
+    barSeen              = kNoBar;
+    queuedAct.store (-1, std::memory_order_relaxed);
     blockAnchorPpq = bars.anchorPpq;
     actAnchorPpq   = bars.anchorPpq;
     hasNoteAnchor  = false;
@@ -199,6 +205,7 @@ void Sequencer::enterSongCell (int rawCounter, double anchorPpq, bool alignToGri
     {
         project.blocks[prevBlock].playCount = 0;   // interrupted by a different Block
         activeBlockIndex = target;
+        walkSong = rawCounter;
         blockCellPrevFired.fill (false);           // fresh PREV history for the new section
 
         // Re-anchor both layers at the switch: the new Block starts at its
@@ -216,6 +223,7 @@ void Sequencer::enterSongCell (int rawCounter, double anchorPpq, bool alignToGri
 
     songCellCellsElapsed = 0;
     songCellBarsElapsed  = 0.0;
+    songCellStart        = -1.0;
 }
 
 void Sequencer::maybeNoteLfoActSwitch()
@@ -257,6 +265,7 @@ void Sequencer::emitAllNoteOffsNow (juce::MidiBuffer& midi, int sampleOffset)
 void Sequencer::forceSwitchToAct (int actIdx)
 {
     if (actIdx < 0 || actIdx >= (int) project.acts.size()) return;
+    queuedAct.store (-1, std::memory_order_relaxed);
     int prev = activeActIndex.load();
     if (prev != actIdx)
     {
@@ -782,6 +791,9 @@ void Sequencer::playBlock (juce::MidiBuffer& outputMidi, int numSamples, juce::A
         }
         wasPlayingLastBlock = false;
         wasPlayingAnySource = false;
+        if (const int q = queuedAct.load(); q >= 0) forceSwitchToAct (q);     // nothing to wait for
+        if (! doMutesWait()) landMutes();
+        syncHoldFx (lastPpqPosition);
         recFlushAsStepInput();
         emitScheduledNoteOffs (numSamples, outputMidi);
         currentSamplePosition += numSamples;
@@ -989,7 +1001,8 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
     auto scan = [&] (const Act& act, double anchor, double baseFrom, double baseTo,
                      double from, double to, bool fresh)
     {
-        const double actStepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision);
+        const double actStepPpq = 4.0 / (double) juce::jmax (1, act.seqRateDivision) / fxSpeedNow;
+        anchor = warpedAnchor (anchor);
         const float  cellSwing  = cellLocks().swing;
         // A step can play up to half an original step late, or a whole one
         // early (nudge and grace notes together).
@@ -1104,7 +1117,11 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
     for (;;)
     {
         const bool cellHere = cell.exists && cell.at < windowEnd;
-        const double to = cellHere ? cell.at : windowEnd;
+        const double launch = launchPoint (from);
+        const bool launchHere = launch < windowEnd;
+        const double to = cellHere ? cell.at : launchHere ? launch : windowEnd;
+        syncHoldFx (from);
+        refreshMods (from);
 
         // Steps up to the next cell. One that belongs to the next cell but
         // starts early (nudge, grace notes) plays now if the Act carries on
@@ -1115,7 +1132,7 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             constexpr double kEver = 1.0e15;
             const auto& act = project.acts[(size_t) activeActIndex.load()];
             const bool fresh = std::exchange (freshStart, false);
-            scan (act, actAnchorPpq, -kEver, cell.exists ? cell.at : kEver, from, to, fresh);
+            scan (act, actAnchorPpq, -kEver, cell.exists ? cell.at : juce::jmin (kEver, launch), from, to, fresh);
             if (cell.exists && cell.sameAct)
             {
                 // What starts early belongs to the pass the cell begins.
@@ -1141,6 +1158,8 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             advanceLfoTo (b2.eff, sampleOffset);
             fireBoundaryPpq = b2.base;
             fireLead        = b2.lead;
+            seeBar (b2.base);
+            refreshMods (b2.base);
             fireBaseSample  = currentSamplePosition + (int64_t) std::llround ((b2.base - ppqPosition) * samplesPerQuarter);
             auto& counted = project.acts[(size_t) activeActIndex.load()].passBase;
             counted += b2.ahead;
@@ -1150,6 +1169,16 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             counted -= b2.ahead;
         }
 
+        if (launchHere)
+        {
+            const int at = offsetAt (launch);
+            emitScheduledNoteOffs (at, outputMidi);
+            advanceLfoTo (launch, at);
+            launchQueued (launch, at, outputMidi);
+            maybeNoteLfoActSwitch();
+            from = launch;
+            continue;
+        }
         if (! cellHere) break;
         const int sampleOffset = offsetAt (cell.at);
         emitScheduledNoteOffs (sampleOffset, outputMidi);
@@ -1162,6 +1191,7 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
     }
 
     advanceLfoTo (windowEnd, juce::jmax (0, numSamples - 1));
+    seeBar (windowEnd);
 
     // Publish fractional progress through the current step for the editor's
     // smooth playhead. Derived from the raw ppq (pre-swing) — swing shifts
@@ -1169,9 +1199,9 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
     // reads better than a rubber-banding cursor.
     {
         const auto& actShown = project.acts[(size_t) activeActIndex.load()];
-        const double actStepPpq = 4.0 / (double) juce::jmax (1, actShown.seqRateDivision);
+        const double actStepPpq = 4.0 / (double) juce::jmax (1, actShown.seqRateDivision) / fxSpeedNow;
         const double stepPos = keysStep ? (double) juce::jmax (0, currentActRaw.load())
-                                        : (windowEnd - actAnchorPpq) / juce::jmax (1.0e-9, actStepPpq);
+                                        : (windowEnd - warpedAnchor (actAnchorPpq)) / juce::jmax (1.0e-9, actStepPpq);
         // How far through its step, however long that step is.
         const auto at = rhythmPosAt (actShown, (int) std::floor (juce::jmax (0.0, stepPos)));
         actStepPhase.store ((float) ((at.offset + stepPos - std::floor (stepPos)) / juce::jmax (1, at.ticks)),
@@ -1228,6 +1258,153 @@ bool Sequencer::songCellDue() const
     return songCellCellsElapsed >= juce::jmax (1, blk.length) * juce::jmax (1, sc.cycleCount);
 }
 
+// ---------------------------------------------------------------------------
+// Performing
+// ---------------------------------------------------------------------------
+
+// Everything that plays on top of the pattern, for a step at `ppq`.
+void Sequencer::refreshMods (double ppq)
+{
+    float energy = -1.0f;
+    const auto& song = project.song;
+    if (songModeEnabled && blocksDrive() && song.energyOn)
+    {
+        const int len = juce::jlimit (1, 64, song.length);
+        const int lo  = juce::jlimit (0, len - 1, song.loopStart);
+        const int hi  = juce::jlimit (lo, len - 1, song.loopEnd);
+        const int next = lo + applyTransportMode (songRawAdvance + 1, hi - lo + 1, song.transportMode);
+        const int here = juce::jlimit (0, 63, currentSongCell.load());
+        const auto& blk = project.blocks[(size_t) activeBlockIndex.load()];
+        const double whole = songCellArrivals (song.cells[(size_t) here], blk, bars.barPpq) * blockCellPpq (blk, bars.barPpq);
+        energy = energyAt (song, here, next, songCellStart < 0.0 ? 0.0f : (float) ((ppq - songCellStart) / whole));
+    }
+    mods = playMods (project, hostMods, cellLocks(), energy, fxNow);
+    auto& act = project.acts[(size_t) activeActIndex.load()];
+    act.driftLive = mods.drift;
+    act.fillLive  = mods.fill;
+}
+
+// Held effects change what is heard, never where the pattern is, so letting
+// go lands exactly where it would have been.
+void Sequencer::syncHoldFx (double ppq)
+{
+    const auto want = getHoldFx();
+    const int now = activeActIndex.load();
+    const double speed = fxSpeed (want);
+    // An effect takes hold on a step line: the last one, or the next when it
+    // was pressed a touch early.
+    const double wasStep = 4.0 / juce::jmax (1, project.acts[(size_t) now].seqRateDivision) / fxSpeedNow;
+    const double wasAnchor = warpedAnchor (actAnchorPpq);
+    const double nearest = std::floor ((ppq - wasAnchor) / wasStep + 0.25);
+    if (speed != fxSpeedNow) { fxSpeedNow = speed; fxFrom = wasAnchor + nearest * wasStep; }
+    if (fxFrom > ppq + 1.0) fxFrom = ppq;             // the host went back
+    if (want == fxNow && now == fxAct) return;
+
+    constexpr juce::uint32 kRepeats = kFxRepeatBeat | kFxRepeatHalf | kFxFreeze;
+    if (fxAct >= 0)
+    {
+        auto& old = project.acts[(size_t) fxAct];
+        if (now != fxAct || (want & kFxReverse) == 0) old.reverseLive = false;
+        if (fxHolds && (now != fxAct || ((want ^ fxNow) & kRepeats) != 0)) { old.holdLen = 0; fxHolds = false; }
+    }
+    auto& act = project.acts[(size_t) now];
+    if ((want & kRepeats) != 0 && ! fxHolds)
+    {
+        const int len = rhythmLength (act), g = len % gridSplitOf (act) == 0 ? gridSplitOf (act) : 1;
+        const int raw = juce::jmax (0, (int) nearest);
+        act.holdLen = 0;
+        const int step = rhythmStepAt (act, raw) / g;
+        const int beat = juce::jmax (1, act.seqRateDivision / 4 / g);
+        const int n = (want & kFxFreeze) != 0 ? 1 : (want & kFxRepeatHalf) != 0 ? juce::jmax (1, beat / 2) : beat;
+        act.holdFrom = step / n * n;
+        act.holdLen  = n;
+        fxHolds = true;
+    }
+    act.reverseLive = (want & kFxReverse) != 0;
+    fxNow = want;
+    fxAct = now;
+}
+
+void Sequencer::launchAct (int actIndex)
+{
+    if (actIndex < 0 || actIndex >= (int) project.acts.size()) return;
+    if (actIndex == activeActIndex.load()) { queuedAct.store (-1, std::memory_order_relaxed); return; }
+    if (project.launch == Project::Launch::Now || ! wasPlayingAnySource) forceSwitchToAct (actIndex);
+    else queuedAct.store (actIndex, std::memory_order_relaxed);
+}
+
+// Where the queued Act comes in: the first such place from `from` on.
+double Sequencer::launchPoint (double from) const
+{
+    constexpr double kNever = 1.0e15;
+    if (queuedAct.load (std::memory_order_relaxed) < 0 || blocksDrive()) return kNever;
+    double unit = bars.barPpq, start = bars.anchorPpq;
+    switch (project.launch)
+    {
+        case Project::Launch::Now:  return from;
+        case Project::Launch::Beat: unit = 4.0 / juce::jmax (1, bars.den); break;
+        case Project::Launch::Bar:  break;
+        case Project::Launch::PatternEnd:
+        {
+            const auto& act = project.acts[(size_t) activeActIndex.load()];
+            const auto t = stepTimes (act, rhythmLength (act));
+            unit  = (t.any ? t.total : rhythmLength (act)) * 4.0 / juce::jmax (1, act.seqRateDivision);
+            start = actAnchorPpq;
+            break;
+        }
+    }
+    return juce::jmax (from, start + std::ceil ((from - start) / unit - 1.0e-9) * unit);
+}
+
+void Sequencer::launchQueued (double at, int sampleOffset, juce::MidiBuffer& midi)
+{
+    const int target = queuedAct.exchange (-1);
+    if (target < 0) return;
+    bankPasses (at);
+    forceSwitchToAct (target);
+    if (pendingPanic.exchange (false)) emitAllNoteOffsNow (midi, sampleOffset);
+    if (! project.launchCarryOn)
+    {
+        actAnchorPpq = noteAnchorPpq = at;
+        hasNoteAnchor = true;
+    }
+    freshStart = true;
+}
+
+void Sequencer::landMutes()
+{
+    for (auto& a : project.acts)
+        for (auto& l : a.drum.lanes)
+            if (l.muteQueued) { l.muteQueued = false; l.muted = ! l.muted; }
+}
+
+void Sequencer::seeBar (double ppq)
+{
+    const double at = (ppq - bars.anchorPpq) / bars.barPpq + 1.0e-6;
+    const int bar = (int) std::floor (at);
+    if (bar != barSeen)
+    {
+        if (barSeen != kNoBar && bar < barSeen) return;      // a step heard early, or late
+        barSeen = bar;
+        barLogged = false;
+        if (! doMutesWait()) landMutes();
+    }
+    if (! barLogOn || barLogged || at - bar < 0.5 || barLogCount >= kMaxPlayedBars) return;
+    barLogged = true;
+    PlayedBar b;
+    if (! silentCell)
+    {
+        b.act = activeActIndex.load();
+        const auto& act = project.acts[(size_t) b.act];
+        bool solo = false;
+        for (const auto& l : act.drum.lanes) solo = solo || l.soloed;
+        for (int i = 0; act.mode == Mode::Drum && i < juce::jmin (16, (int) act.drum.lanes.size()); ++i)
+            if (act.drum.lanes[(size_t) i].muted || (solo && ! act.drum.lanes[(size_t) i].soloed)) b.lanesOff |= 1 << i;
+    }
+    b.scene = juce::jmax (0.0f, hostMods.scene);
+    barLog[(size_t) barLogCount++] = b;
+}
+
 Sequencer::CellPeek Sequencer::peekBlockCell (double from) const
 {
     CellPeek c;
@@ -1242,8 +1419,8 @@ Sequencer::CellPeek Sequencer::peekBlockCell (double from) const
     c.exists = true;
     if (silentCell || (songModeEnabled && songCellDue())) return c;
 
-    const auto& cell = block.cells[(size_t) juce::jlimit (0, 63,
-                           applyTransportMode (raw, juce::jmax (1, block.length), block.transportMode))];
+    auto walk = blockWalk;
+    const auto& cell = block.cells[(size_t) walk.at (block, activeBlockIndex.load(), walkSalt(), raw)];
     c.sameAct  = cell.actIndex != kBlockCellBlank
               && (cell.actIndex < 0 || cell.actIndex == activeActIndex.load());
     c.restarts = c.sameAct && cell.actIndex >= 0 && cell.retriggerOverride.value_or (true)
@@ -1289,6 +1466,7 @@ void Sequencer::onBlockCellAdvance (double basePpq, int sampleOffset, juce::Midi
         // A cell at rate 1 is a full bar; the others are note values, so how
         // much of a bar they fill depends on the time signature.
         const auto& blkCount = project.blocks[(size_t) activeBlockIndex.load()];
+        if (songCellCellsElapsed == 0) songCellStart = basePpq;
         songCellCellsElapsed += 1;
         songCellBarsElapsed  += blockCellPpq (blkCount, bars.barPpq) / bars.barPpq;
     }
@@ -1299,9 +1477,7 @@ void Sequencer::onBlockCellAdvance (double basePpq, int sampleOffset, juce::Midi
     auto& block = project.blocks[activeBlockIndex.load()];
     const double cellPpq = blockCellPpq (block, bars.barPpq);
     const int rawCell = juce::jmax (0, (int) std::llround ((basePpq - blockAnchorPpq) / cellPpq));
-    int cellIdx = juce::jlimit (0, 63,
-                      applyTransportMode (rawCell, juce::jmax (1, block.length),
-                                          block.transportMode));
+    const int cellIdx = blockWalk.at (block, activeBlockIndex.load(), walkSalt(), rawCell);
     const auto& cell = block.cells[(size_t) cellIdx];
     currentBlockCell = cellIdx;
 
@@ -1536,7 +1712,7 @@ void Sequencer::emitCcLanes (const Act& act, int actIndex, int raw,
         if (away > 0 && target != v)
             beginSweep ({ kShapeCc + L.cc, NoteShape::None, 0.0f, (float) v, (float) target }, ch,
                         currentSamplePosition + sampleOffset,
-                        (int64_t) std::llround (away * samplesPerQuarter * 4.0 / juce::jmax (1, act.seqRateDivision)), li);
+                        (int64_t) std::llround (away * samplesPerQuarter * 4.0 / juce::jmax (1, act.seqRateDivision) / fxSpeedNow), li);
     }
 }
 
@@ -1678,7 +1854,7 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
     }
 
     bool onceUpdated = st.onceFiredEver;
-    bool fires = evaluateTrig (evalStep.trig, st, *trigRng, onceUpdated);
+    bool fires = evaluateTrig (maybeTrig (evalStep.trig, mods.maybe), st, *trigRng, onceUpdated);
     onceFiredSession[activeActIndex.load()][sIdx] = onceUpdated;
     stepPrevFired[sIdx] = fires;
 
@@ -1729,7 +1905,7 @@ void Sequencer::onCanonVoice (int voice, int rawStep, int sampleOffset, juce::Mi
         rng = &lockRandom;
     }
     bool unusedOnce = false;
-    prev = evaluateTrig (step.trig, st, *rng, unusedOnce);
+    prev = evaluateTrig (maybeTrig (step.trig, mods.maybe), st, *rng, unusedOnce);
     if (! prev && ! readStepFx (step).hasElse) return;
 
     ctx.ticks = pos.ticks;
@@ -1769,7 +1945,7 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, int rawStep, juce::uint
     // does without polymeter; lanes split into separate groups by their own
     // swing roll separately), ONCE is per lane (laneOnceFired), FILL reads
     // the live switch, and 1ST counts the lane's own first visit.
-    const auto& tc = step.trig;
+    const auto tc = maybeTrig (step.trig, mods.maybe);
     const int actIdx = activeActIndex.load();
     bool groupRoll = true;
     if (tc.type == TrigConditionType::Percent)
@@ -1998,7 +2174,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     int totalFires = ratchet * arpRateMul * (act.mode == Mode::Arp ? stepTicks : 1);
     const int ratchetSpan = ratchetSpanOf (act, step, juce::jlimit (0, 63, stepIdx), pl.overrideRatchet);
     double stepPpq     = 4.0 / (double) juce::jmax (1, act.seqRateDivision)
-                       * juce::jlimit (0.25, 4.0, stepScale);
+                       * juce::jlimit (0.25, 4.0, stepScale) / fxSpeedNow;
     double stepSamples = stepPpq * samplesPerQuarter;
     int channel = juce::jlimit (1, 16, act.midiChannel);
     if (ctx.voice != nullptr && ctx.voice->channel > 0)
@@ -2069,7 +2245,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                 {
                     // Respect per-lane mute/solo. Solo dominates: if any lane
                     // is soloed, only soloed lanes play.
-                    if (lane->muted) break;
+                    if (lane->muted || ((mods.lanesOff >> (lane - act.drum.lanes.data())) & 1) != 0) break;
                     if (anyDrumSoloed && ! lane->soloed) break;
                     result.push_back ({ p, juce::jmax (0.0f, lane->velocityScale),
                                         lane->channelOverride });
@@ -2192,7 +2368,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             // column. An LFO routed at "probability" biases the roll up or
             // down. Skip emitting this note if the roll fails.
             if (! densityKeeps (act, sIdx, n.velocity, mods.density)) continue;
-            const float effProb = juce::jlimit (0.0f, 1.0f, ((pl.chance >= 0.0f ? pl.chance : n.probability) + lfoProb) * mods.chance);
+            const float effProb = juce::jlimit (0.0f, 1.0f, (maybeChance (pl.chance >= 0.0f ? pl.chance : n.probability, mods.maybe) + lfoProb) * mods.chance);
             // Locked chance: this note's pass (its lane's counter in a
             // polymetric Act) picks a repeatable roll; each ratchet sub-fire
             // keeps its own roll, as it does when free.

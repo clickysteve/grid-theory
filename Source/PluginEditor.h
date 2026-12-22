@@ -14,6 +14,7 @@
 #include "UI/GeneratorPanel.h"
 #include "UI/VoicesPanel.h"
 #include "UI/DevelopPanel.h"
+#include "UI/PerformPanel.h"
 #include "UI/InspectorPanel.h"
 #include "UI/HarmonyEditors.h"
 #include "UI/VirtualLaunchpad.h"
@@ -87,6 +88,16 @@ public:
     // For the UI checks: drag choices 0 drawn, 1 heard, 2 last bars.
     juce::File dragFileForTest (int what, int count) { setMidiDrag ((MidiWhat) what, count); return makeMidiDragFile(); }
     void refreshForTest() { refreshAfterProjectSwap(); }
+    // Settings > MIDI. `done` runs after a choice.
+    void showInstrumentMenu (juce::Component& target, std::function<void()> done);
+    gridtheory::PerformPanel& performPanelForTest() { return performPanel; }
+    void showPerformForSnapshot() { togglePerformPanel(); }
+    void tickForTest() { performTick(); layoutContent(); }
+    void growForTest (int shape, int bars) { growSongFromBlock (shape, bars); }
+    void setInstrumentForTest (const juce::String& n) { setInstrument (n); }
+    void recordSongForTest() { toggleSongRecording(); }
+    SongComponent&  songForTest()  { return songView; }
+    BlockComponent& blockForTest() { return blockView; }
     void keepLastBarsForTest (int bars, int act) { keepLastBars (bars, act); }
     void importForTest (const gridtheory::Take& t, int first, int parts) { putTakeInActs (t, first, parts, -1); }
 
@@ -308,7 +319,19 @@ private:
     void toggleDevelopPanel();
     void refreshDevelopPanel();
     void keepDeveloped();
-    void closeDock();            // GEN, Voices and Develop share one place
+    void closeDock();            // GEN, Voices, Develop and Perform share one place
+
+    // Arranging and performing (PluginEditorPerform.cpp).
+    gridtheory::PerformPanel performPanel;
+    int  songExtraNow = 0;
+    juce::String instrumentShown;
+    void wirePerforming();
+    void togglePerformPanel();
+    void performTick();
+    void setLaunch (gridtheory::Project::Launch when, bool carryOn);
+    void toggleSongRecording();
+    void growSongFromBlock (int shape, int bars);
+    void setInstrument (const juce::String& name);
 
     // L: go round the selected steps, or the beat being played, while it is down.
     int  holdKeyAct = -1;        // the Act being held, -1 = none
@@ -320,7 +343,7 @@ private:
 
     // Live MIDI recording (Rec in the top bar). The audio thread queues the
     // notes; drainRecording() writes them on the message thread.
-    juce::TextButton recButton { "Rec" };
+    gridtheory::PopupButton recButton { "Rec" };
     bool recSnapshotTaken = false;     // one undo step per take
     bool recLastPlaying   = false;
     std::array<int, 128>    recOpenAct  {};   // live note-on waiting for its note-off
@@ -460,11 +483,12 @@ private:
 
     // Rail TOOLS group. Make: Generator and Voices. Move: LFOs and CC lanes.
     // Play: the on-screen pads. Lit while one of its panels is open.
-    juce::TextButton makeBtn { "Make" };
+    gridtheory::PopupButton makeBtn { "Make" };
     juce::TextButton moveBtn { "Move" };
     juce::TextButton playBtn { "Play" };
     void showMakeMenu();
     void showMoveMenu();
+    void showPlayMenu();
     void refreshRailTools();
     bool eraseKeyHeld = false;   // E: rub notes out while it is down
 

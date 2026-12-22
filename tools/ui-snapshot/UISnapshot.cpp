@@ -16,6 +16,7 @@
 #include "StepExplain.h"
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "InstrumentProfiles.h"
 #include "UI/Theme.h"
 
 using namespace gridtheory;
@@ -116,6 +117,197 @@ namespace
         p.blockSequencerEnabled = true;
         p.hasInteracted = true;
     }
+}
+
+using MenuPath = juce::Array<int>;
+void walkMenu (const juce::PopupMenu& m, MenuPath at, const std::function<void (const juce::PopupMenu::Item&, const MenuPath&)>& f)
+{
+    int i = 0;
+    for (juce::PopupMenu::MenuItemIterator it (m); it.next(); ++i)
+    {
+        auto here = at; here.add (i);
+        const auto& item = it.getItem();
+        if (item.subMenu != nullptr) walkMenu (*item.subMenu, here, f);
+        else if (item.action && item.isEnabled) f (item, here);
+    }
+}
+
+// Arranging and performing, driven the same way as runClicks.
+int runArrange()
+{
+    int bad = 0, picked = 0;
+    auto check = [&] (bool ok, const juce::String& what) { if (! ok) { ++bad; std::printf ("FAIL: %s\n", what.toRawUTF8()); } };
+    auto proc = std::make_unique<GridTheoryProcessor>();
+    auto& p = proc->getProject();
+    proc->setActMode (0, Mode::Drum);
+    fillDrum (p.acts[0]);
+    p.songModeEnabled = true;
+    p.blocks[0].length = 4;
+    for (int i = 0; i < 4; ++i) p.blocks[0].cells[(size_t) i].actIndex = i == 2 ? 1 : 0;
+    std::unique_ptr<GridTheoryEditor> ed (dynamic_cast<GridTheoryEditor*> (proc->createEditor()));
+    ed->setSize (1020, 700);
+    ed->setSnapshotMode (Mode::Drum);
+    auto& grid  = ed->gridForSnapshot();
+    auto& song  = ed->songForTest();
+    auto& block = ed->blockForTest();
+    auto undo   = [&] { ed->keyPressed (juce::KeyPress ('Z', juce::ModifierKeys (juce::ModifierKeys::commandModifier), 0), nullptr); };
+    const int L = juce::ModifierKeys::leftButtonModifier, R = juce::ModifierKeys::rightButtonModifier, S = juce::ModifierKeys::shiftModifier;
+    auto event = [&] (juce::Component& c, juce::Point<float> at, int mods)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys (mods), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &c, &c, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false);
+    };
+
+    // Every item of the cell menus: pick it, and it is the ticked one.
+    auto pickAll = [&] (const char* which, std::function<juce::PopupMenu()> build, std::function<void()> reset, const juce::StringArray& plain)
+    {
+        std::vector<MenuPath> all;
+        reset();
+        walkMenu (build(), {}, [&] (const juce::PopupMenu::Item&, const MenuPath& at) { all.push_back (at); });
+        for (const auto& at : all)
+        {
+            reset();
+            juce::String name;
+            bool was = false, is = false;
+            walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const MenuPath& x)
+            { if (x == at) { name = item.text; was = item.isTicked; const auto f = item.action; f(); } });
+            walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const MenuPath& x) { if (x == at) is = item.isTicked; });
+            ++picked;
+            const bool clears = name.startsWith ("Clear") || name == "(off)" || plain.contains (name) || name.startsWith ("About ");
+            check (clears || was || is, juce::String (which) + " menu item takes effect: " + name);
+        }
+    };
+    const std::vector<PLock> some { { plock_id::lanesOff, 1.0f }, { plock_id::density, 0.33f } };
+    pickAll ("Block cell", [&] { return block.buildCellMenu (1); }, [&]
+    { auto& c = p.blocks[0].cells[1]; c = BlockCell(); c.actIndex = 0; c.pLocks = some; c.follow.plays = 9; },
+             { "Leave none out", "Just go on" });
+    // The Song's own menu inside the cell menu: growing is tried below.
+    const auto growBefore = song.onGrow;
+    song.onGrow = nullptr;
+    pickAll ("Song cell", [&] { return song.buildCellMenu (1); }, [&]
+    { p.song.cells[1] = SongCell(); p.song.cells[1].pLocks = some; p.song.energyOn = true; p.song.loopStart = 0; p.song.loopEnd = 15; },
+             { "Leave none out", "Set loop start here", "Set loop end here", "Back to the middle (as written)", "Show the energy line", "Glide from cell to cell" });
+    song.onGrow = growBefore;
+    p.blocks[0].cells[1] = {}; p.blocks[0].cells[1].actIndex = 0; p.song.cells[1] = {};
+    while (proc->canUndo()) undo();
+
+    // What happens next, one undo step.
+    walkMenu (block.buildCellMenu (0), {}, [&] (const juce::PopupMenu::Item& i, const MenuPath&) { if (i.text == "3 times") { const auto f = i.action; f(); } });
+    check (p.blocks[0].cells[0].follow.plays == 3 && followSummary (p.blocks[0].cells[0].follow) == "x3", "a cell plays three times");
+    check (followText ({ 2, 5, kFollowAny, 3 }) == "Plays 2 times, then goes to cell 6, or one time in 3 to any other cell", "and says so");
+    {
+        bool told = false;
+        for (int x = 0; x < block.getWidth(); x += 8) told = told || block.tooltipAt ({ x, block.getHeight() / 2 }).startsWith ("Plays 3 times");
+        check (told, "the hover text is on the cell");
+    }
+    undo();
+    check (p.blocks[0].cells[0].follow.plays == 1, "and undo takes it back");
+
+    // The energy line: its room, drawing, one undo step.
+    p.song.energyOn = false; ed->tickForTest();
+    const int before = song.getHeight(), gridBefore = grid.getHeight();
+    check (song.energyArea().isEmpty(), "no energy line until asked");
+    p.song.energyOn = true; ed->tickForTest();
+    check (song.getHeight() == before + song.extraHeight() && grid.getHeight() < gridBefore && ! song.energyArea().isEmpty(), "it gets room of its own");
+    {
+        const auto a = song.energyArea().toFloat();
+        const juce::Point<float> from (a.getX() + 4, a.getBottom() - 2), to (a.getRight() - 4, a.getY() + 1);
+        song.mouseDown (event (song, from, L));
+        song.mouseDrag (event (song, to, L));
+        song.mouseUp   (event (song, to, L));
+        check (p.song.energy[0] <= 5 && p.song.energy[15] >= 95 && std::abs (p.song.energy[8] - 53) < 6 && p.song.energy[16] == 50, "a stroke draws a ramp");
+        check (p.song.cells[0].blockIndex < 0, "and stamps no cell");
+        song.mouseDown (event (song, to, R)); song.mouseUp (event (song, to, R));
+        check (p.song.energy[15] == 50, "right-click puts a cell back");
+        undo(); undo();
+        check (p.song.energy[0] == 50 && p.song.energy[15] == 50, "a stroke is one undo step");
+    }
+
+    // Growing a song.
+    ed->growForTest (0, 32);
+    int cells = 0;
+    for (const auto& c : p.song.cells) cells += c.blockIndex >= 0 ? 1 : 0;
+    check (cells > 3 && grid.getMessage().contains ("bars from Block 1"), "a song grows from the Block");
+    undo();
+    cells = 0;
+    for (const auto& c : p.song.cells) cells += c.blockIndex >= 0 ? 1 : 0;
+    check (cells == 0, "and one undo takes it back");
+
+    // The Perform panel.
+    ed->showPerformForSnapshot();
+    auto& panel = ed->performPanelForTest();
+    auto& seq = proc->getSequencer();
+    auto& hold = panel.holdButtonForTest (3);
+    hold.mouseDown (event (hold, { 4, 4 }, R)); hold.mouseUp (event (hold, { 4, 4 }, R));
+    check (seq.getHoldFx() == (juce::uint32) kFxReverse, "right-click keeps an effect on");
+    ed->showPerformForSnapshot();
+    check (seq.getHoldFx() == 0 && ! panel.isVisible(), "closing the panel lets go");
+    ed->showPerformForSnapshot();
+    panel.densityForTest().setValue (-40.0, juce::sendNotificationSync);
+    check (std::abs (p.scenes[0].density + 0.4f) < 0.001f && p.scenes[1] == Scene(), "the sliders set the nearer scene, A");
+    panel.faderForTest().setValue (100.0, juce::sendNotificationSync);
+    ed->tickForTest();
+    check (std::abs (proc->parameters.getRawParameterValue ("scene")->load() - 100.0f) < 0.01f, "the fader is the host's parameter");
+    check (std::abs (panel.densityForTest().getValue()) < 0.5, "and the sliders now show B");
+    panel.densityForTest().setValue (60.0, juce::sendNotificationSync);
+    check (std::abs (p.scenes[1].density - 0.6f) < 0.001f && std::abs (p.scenes[0].density + 0.4f) < 0.001f, "which they set");
+    undo();
+    check (p.scenes[1] == Scene(), "undoable");
+
+    // Mutes that wait for each other.
+    {
+        const auto at = juce::Point<float> (20.0f, grid.cellCentre (0, 1).y);
+        grid.mouseDown (event (grid, at, L | S)); grid.mouseUp (event (grid, at, L | S));
+        check (p.acts[0].drum.lanes[1].muteQueued && ! p.acts[0].drum.lanes[1].muted, "Shift-click queues a mute");
+        check (seq.doMutesWait(), "and holds it");
+        ed->tickForTest();
+        check (! seq.doMutesWait(), "until Shift is let go");
+        p.acts[0].drum.lanes[1].muteQueued = false;
+    }
+
+    // The same from the pads, through the processor.
+    {
+        namespace lp = launchpad;
+        auto& hub = proc->getControllers();
+        hub.setVirtualActive (true);
+        const_cast<lp::Surface&> (hub.getSurface()).setView (lp::View::Perform);
+        auto pad = [&] (int row, int col, bool down) { hub.virtualPad (lp::padId (row, col), down, down ? 1.0f : 0.0f); hub.renderForSnapshot(); };
+        pad (3, 7, true);  check (seq.getHoldFx() == (juce::uint32) kFxThin, "a pad holds an effect");
+        pad (3, 7, false); check (seq.getHoldFx() == 0, "and lets go");
+        pad (0, 0, true); pad (5, 0, true); pad (5, 0, false); pad (5, 2, true); pad (5, 2, false);
+        check (seq.doMutesWait() && p.acts[0].drum.lanes[0].muteQueued && p.acts[0].drum.lanes[2].muteQueued, "two mutes wait on the pads");
+        pad (0, 0, false); check (! seq.doMutesWait(), "and are free to land");
+        p.acts[0].drum.lanes[0].muteQueued = p.acts[0].drum.lanes[2].muteQueued = false;
+        pad (5, 1, true); pad (5, 1, false); check (p.acts[0].drum.lanes[1].muted, "a mute pad mutes");
+        undo(); check (! p.acts[0].drum.lanes[1].muted, "and undoes");
+        pad (2, 0, true); pad (2, 0, false); check (proc->parameters.getRawParameterValue ("scene")->load() < 0.01f, "the pads move the scene fader");
+        pad (1, 3, true); pad (1, 3, false); check (p.launch == Project::Launch::PatternEnd, "and pick when Acts start");
+        pad (1, 7, true); pad (1, 7, false); check (seq.isBarLogOn(), "and record into the Song");
+        pad (1, 7, true); pad (1, 7, false); check (! seq.isBarLogOn(), "and stop");
+        pad (3, 0, true); hub.setVirtualActive (false);
+        check (seq.getHoldFx() == 0, "closing the pads lets go");
+        p.launch = Project::Launch::Now;
+    }
+
+    // Instruments.
+    const auto count = [&] { int n = 0; for (const auto& s : p.acts[0].steps) n += (int) s.notes.size(); return n; };
+    const int had = count();
+    for (const auto& prof : builtInProfiles())
+    {
+        ed->setInstrumentForTest (prof.name);
+        check (p.instrument == prof.name && count() == had, "choosing " + prof.name + " keeps the pattern");
+        for (const auto& c : prof.ccs) { check (grid.ccName (c.first).isNotEmpty(), "CC names of " + prof.name); break; }
+    }
+    ed->setInstrumentForTest ({});
+    check (p.instrument.isEmpty() && grid.ccName (74).isEmpty(), "and none again");
+    ed->recordSongForTest();
+    check (seq.isBarLogOn(), "recording into the Song waits for play");
+    ed->recordSongForTest();
+    check (! seq.isBarLogOn() && grid.getMessage().contains ("Nothing was played"), "and stopping early changes nothing");
+
+    std::printf ("menu items picked: %d\n", picked);
+    std::printf (bad == 0 ? "arrange: all ok\n" : "arrange: %d failed\n", bad);
+    return bad == 0 ? 0 : 1;
 }
 
 // Drives the real editor with mouse and key events and checks what they did.
@@ -272,30 +464,18 @@ int runClicks()
         // Something in every group, so that no submenu is disabled.
         start.pLocks = { { plock_id::orn, 1.0f }, { plock_id::shape, 1.0f }, { plock_id::accVel, 0.07f }, { plock_id::velocity, 0.33f } };
         using Path = juce::Array<int>;
-        std::function<void (const juce::PopupMenu&, Path, const std::function<void (const juce::PopupMenu::Item&, const Path&)>&)> walk
-            = [&] (const juce::PopupMenu& m, Path at, const std::function<void (const juce::PopupMenu::Item&, const Path&)>& f)
-        {
-            int i = 0;
-            for (juce::PopupMenu::MenuItemIterator it (m); it.next(); ++i)
-            {
-                auto here = at; here.add (i);
-                const auto& item = it.getItem();
-                if (item.subMenu != nullptr) walk (*item.subMenu, here, f);
-                else if (item.action && item.isEnabled) f (item, here);
-            }
-        };
         auto build = [&] { return buildStepMenu (*act, 2, a.pitch, [&] (StepEdit e) { e (act->steps[2]); }); };
         std::vector<Path> all;
         act->steps[2] = start;
-        walk (build(), {}, [&] (const juce::PopupMenu::Item&, const Path& at) { all.push_back (at); });
+        walkMenu (build(), {}, [&] (const juce::PopupMenu::Item&, const Path& at) { all.push_back (at); });
         for (const auto& at : all)
         {
             act->steps[2] = start;
             juce::String name;
             bool wasTicked = false, isTicked = false;
-            walk (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x)
+            walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x)
             { if (x == at) { name = item.text; wasTicked = item.isTicked; const auto act2 = item.action; act2(); } });
-            walk (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x) { if (x == at) isTicked = item.isTicked; });
+            walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x) { if (x == at) isTicked = item.isTicked; });
             const bool clears = name.startsWith ("Clear") || name == "Off" || name == "None" || name == "Nothing" || name == "(off)";
             ++picked;
             if (! clears && ! wasTicked && ! isTicked)
@@ -304,7 +484,7 @@ int runClicks()
         }
         // Clearing the locks keeps the step's other features.
         act->steps[2] = start;
-        walk (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path&) { if (item.text == "Clear all") { const auto f = item.action; f(); } });
+        walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path&) { if (item.text == "Clear all") { const auto f = item.action; f(); } });
         check (act->steps[2].pLocks.size() == 3, "clearing the locks keeps ornaments, shapes and build-ups");
     }
     std::printf ("menu items picked: %d\n", picked);
@@ -685,6 +865,7 @@ int main (int argc, char* argv[])
     if (const char* n = std::getenv ("GT_STEP_LINES")) ui::setStepLines (juce::String (n).getIntValue(), false);
 
     if (scene == "clicks") return runClicks();
+    if (scene == "arrange") return runArrange();
 
     // Scene "state": no picture. Saves the settings that only the processor
     // knows how to save, loads them into a second instance and compares.
@@ -711,6 +892,13 @@ int main (int argc, char* argv[])
         fa.scale = scaleForMask (0b000010010011); fa.chordFollow = kFollowPedal;
         from->getProject().blocks[0].cells[1].pLocks = { { plock_id::key, 7.0f }, { plock_id::scale, (float) (int) fa.scale } };
         Note pinned; pinned.pinned = true; fa.steps[7].notes = { pinned, Note() };
+        auto& fp = from->getProject();
+        fp.blocks[1].cells[2].follow = { 3, 5, kFollowAny, 4 };
+        fp.song.energyOn = true; fp.song.energySteps = true; fp.song.energy[7] = 85; fp.song.energy[63] = 5;
+        fp.scenes[1] = { -0.25f, 0.5f, 0.75f, 1.5f, 0.25f, 0.5f, -2, 1, 5 };
+        fp.launch = Project::Launch::PatternEnd; fp.launchCarryOn = true; fp.instrument = "TR-8S";
+        set ("scene", 40.0f);
+        fa.reverseLive = true; fa.drum.lanes[0].muteQueued = true;
         fa.passBase = 9; fa.holdLen = 3; fa.driftLive = 0.5f;            // of the moment: never saved
         juce::MemoryBlock mb;
         from->getStateInformation (mb);
@@ -729,13 +917,20 @@ int main (int argc, char* argv[])
                       && tg.counters[11].target == 11 && tg.mapX == 0.25f && tg.mapFill[4] == 0.75f && tg.mapVary == 0.5f
                       && ta.steps[7].notes.size() == 2 && ta.steps[7].notes[0].pinned && ! ta.steps[7].notes[1].pinned;
         if (! gen) std::printf ("FAIL: the generator's settings or a pin are not saved\n");
-        const bool saved = motion && gen && harmony && to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
+        const auto& tp = to->getProject();
+        const auto& tf = tp.blocks[1].cells[2].follow;
+        const bool arrange = tf.plays == 3 && tf.then == 5 && tf.orElse == kFollowAny && tf.oneIn == 4 && ! followActive (tp.blocks[1].cells[3].follow)
+                          && tp.song.energyOn && tp.song.energySteps && tp.song.energy == fp.song.energy && tp.scenes == fp.scenes
+                          && tp.launch == fp.launch && tp.launchCarryOn && tp.instrument == fp.instrument
+                          && ! ta.reverseLive && ! ta.drum.lanes[0].muteQueued;
+        if (! arrange) std::printf ("FAIL: arranging and performing is not saved\n");
+        const bool saved = arrange && motion && gen && harmony && to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
                         && [&] { const auto& x = fa.steps[5]; const auto& y = to->getProject().acts[2].steps[5];
                                  bool same = x.pLocks.size() == y.pLocks.size() && x.trig.type == y.trig.type && x.trig.ratioN == y.trig.ratioN && x.trig.ratioM == y.trig.ratioM;
                                  for (size_t i = 0; same && i < x.pLocks.size(); ++i)
                                      same = x.pLocks[i].paramID == y.pLocks[i].paramID && std::abs (x.pLocks[i].value - y.pLocks[i].value) < 1.0e-4f;
                                  return same; }()
-                        && got == from->activeLiveMods().joinIntoString (", ") && to->activeLiveMods().size() == 3;
+                        && got == from->activeLiveMods().joinIntoString (", ") && to->activeLiveMods().size() == 4;
         to->resetLiveMods();
         const bool cleared = to->activeLiveMods().isEmpty();
         std::printf ("state: %s | saved %s, cleared %s\n", got.toRawUTF8(), saved ? "ok" : "FAIL", cleared ? "ok" : "FAIL");
@@ -747,7 +942,7 @@ int main (int argc, char* argv[])
         auto& p = proc->getProject();
         fillArrangement (p);
         auto& a = p.acts[0];
-        if (scene == "drum" || scene == "padsdrum" || scene == "drumvalues") { proc->setActMode (0, Mode::Drum); fillDrum (a); p.instanceMode = Mode::Drum; }
+        if (scene == "drum" || scene == "padsdrum" || scene == "drumvalues" || scene == "performdrum") { proc->setActMode (0, Mode::Drum); fillDrum (a); p.instanceMode = Mode::Drum; }
         else if (scene == "arp")   { fillPoly (a); a.mode = Mode::Arp; p.instanceMode = Mode::Arp; }
         else if (scene == "drumshapes" || scene == "counters" || scene == "map")
         {
@@ -843,6 +1038,25 @@ int main (int argc, char* argv[])
             }
         }
         if (scene == "voices")   gte->showVoicesForSnapshot();
+        if (scene == "performdrum" || scene == "energy")
+        {
+            auto& pr = proc->getProject();
+            pr.scenes[1].density = 0.4f; pr.scenes[1].lanesOff = 5; pr.scenes[1].octave = 1;
+            pr.launch = Project::Launch::Bar;
+            if (auto* f = proc->parameters.getParameter ("scene")) f->setValueNotifyingHost (scene == "energy" ? 0.0f : 0.7f);
+            pr.blocks[0].cells[0].follow = { 2, kFollowOn, kFollowAny, 0 };
+            pr.blocks[0].cells[2].follow = { 1, 5, kFollowAny, 3 };
+            pr.blocks[0].cells[4].pLocks = { { plock_id::degree, 3.0f } }; pr.blocks[0].cells[4].follow = { 4, kFollowAny, kFollowAny, 0 };
+            if (scene == "performdrum") { gte->showPerformForSnapshot(); pr.acts[0].drum.lanes[0].muteQueued = true; }
+            else
+            {
+                pr.song.energyOn = true;
+                const int e[] = { 20, 35, 50, 80, 15, 95, 100, 60, 40, 30, 20, 10, 5, 50, 50, 50 };
+                for (int i = 0; i < 16; ++i) pr.song.energy[(size_t) i] = (juce::int8) e[i];
+            }
+            pr.blocks[0].length = 16;
+            gte->tickForTest();
+        }
         if (scene == "develop" || scene == "path")
         {
             auto& a = proc->getProject().acts[0];
@@ -870,6 +1084,16 @@ int main (int argc, char* argv[])
                 auto& hub = proc->getControllers();
                 const int shift = launchpad::idForButton (launchpad::Model::X, launchpad::Button::Shift), keys = launchpad::idForButton (launchpad::Model::X, launchpad::Button::ViewKeys);
                 hub.virtualPad (shift, true, 1.0f); hub.virtualPad (keys, true, 1.0f); hub.virtualPad (keys, false, 0.0f); hub.virtualPad (shift, false, 0.0f);
+            }
+            if (scene == "padsperform")
+            {
+                auto& pr = proc->getProject();
+                proc->setActMode (0, Mode::Drum); fillDrum (pr.acts[0]);
+                pr.acts[0].drum.lanes[2].muted = true; pr.launch = Project::Launch::Bar;
+                if (auto* f = proc->parameters.getParameter ("scene")) f->setValueNotifyingHost (0.6f);
+                const_cast<launchpad::Surface&> (proc->getControllers().getSurface()).setView (launchpad::View::Perform);
+                proc->getControllers().virtualPad (launchpad::padId (3, 3), true, 1.0f);
+                gte->renderPadsForSnapshot();
             }
             gte->renderPadsForSnapshot();
         }
