@@ -31,6 +31,7 @@
 
 #include <JuceHeader.h>
 #include "LaunchpadSurface.h"
+#include "HeldPads.h"
 #include "LinnStrumentLights.h"
 #include "LinnStrumentGrid.h"
 
@@ -54,7 +55,7 @@ public:
     // the on-screen pads): 1..127. Shift + pad in STEP / KEYS picks it too.
     static int  getEntryVelocity();
     static void setEntryVelocity (int);
-    // Scroll the view name across X / Mini MK3 pads when it changes.
+    // Show the view's name on the pads for a moment when it changes.
     static bool isScrollNamesOn();
     static void setScrollNames (bool);
     // X / Mini MK3 LED brightness while Grid Theory drives it: 0 = leave the
@@ -71,6 +72,12 @@ public:
     // For test programs: call before the first plugin instance is made.
     static void keepSettingsInMemory();
     static void setPadsFollow (bool);
+    // Whether a note placed on a controller sounds. Shared like Follow.
+    static bool isPadsHearNotes();
+    // How the Launchpad's KEYS view lays its notes out (every machine's own).
+    static gridtheory::launchpad::KeysLayout getKeysLayout();
+    static void setKeysLayout (gridtheory::launchpad::KeysLayout);
+    static void setPadsHearNotes (bool);
 
     // LinnStrument: what Grid Theory does with it.
     enum class LinnMode { Off = 0, ScaleLights = 1, Grid = 2 };
@@ -168,8 +175,9 @@ private:
     void sendLinn (const std::vector<gridtheory::linnstrument::Msg>&);
     void setupLinnGrid();   // row setup + model query + full LED refresh
     void sendRaw (const std::vector<uint8_t>& bytes);   // SysEx (F0..F7) or a 3-byte message
+    static void openTransportPort();
+    void toggleHostPlay();
     void applyBrightness();
-    void stopTextScroll();
     void letGoOfPads();
 
     GridTheoryProcessor& processor;
@@ -189,8 +197,8 @@ private:
     // thread) and what we set it to (-1 = untouched), so closing restores it.
     std::atomic<int> deviceBrightness { -1 };
     int    brightnessSent = -1;
-    double scrollingUntil = 0.0;          // ms counter; 0 = no scroll running
-    static constexpr int kScrollSpeed = 20;   // pads per second
+    std::string padText;                  // the name crossing the pads (PadText.h), empty = none
+    double padTextStart = 0.0;
     // Shift held, for the KEYS fast path's velocity picker.
     std::atomic<bool> hwShiftDown { false };     // written on the MIDI thread
     bool virtualShiftDown = false;               // message thread
@@ -202,12 +210,14 @@ private:
     // Virtual pads (message thread only).
     bool virtualActive = false;
     std::vector<PadEventV> virtualEvents;
-    // What a pad has started, so its note-offs match even if the layout moved
-    // while it was held.
-    struct Sounding { int channel = 1; juce::uint64 notes = gridtheory::kNoNotes; };
-    void startPad (Sounding&, int id, float velocity);
-    void endPad (Sounding&);
-    std::array<Sounding, gridtheory::launchpad::kNumIds> virtualSounding;
+    // What each pad has started, so its note-offs match even if the layout
+    // moved while it was held.
+    gridtheory::launchpad::HeldPads virtualSounding;
+    auto sendLive (float velocity = 0.0f)
+    {
+        return [this, velocity] (int channel, int note, bool on) { liveNote (channel, note, on ? velocity : 0.0f, on); };
+    }
+    void liveNote (int channel, int note, float velocity, bool on);
 
     // MIDI thread -> message thread
     struct PadEvent { int id = 0; bool pressed = false; float velocity = 0.0f; };
@@ -219,7 +229,7 @@ private:
     std::atomic<int>  keysChannel { 1 };
     std::array<std::atomic<juce::uint64>, gridtheory::launchpad::kNumIds> keysNotes;   // packNotes
     std::atomic<bool> chordKeys { false };       // CHORDS: a chord takes over from the one held to be replaced
-    std::array<Sounding, gridtheory::launchpad::kNumIds> keysSounding;   // MIDI thread only
+    gridtheory::launchpad::HeldPads keysSounding;   // MIDI thread only
 
     // LinnStrument
     std::unique_ptr<juce::MidiOutput> linnOut;

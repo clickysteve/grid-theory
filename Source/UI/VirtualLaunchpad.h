@@ -360,7 +360,9 @@ private:
             case B::Duplicate:   return "DUP";
             case B::Length:      return "LEN";
             case B::Follow:      return "FLW";
+            case B::Hear:        return "HEAR";
             case B::Fill:        return "FILL";
+            case B::Play:        return "PLAY";
             case B::Mute:        return "MUTE";
             case B::ActSelect:   return select[juce::jlimit (0, 7, hit.arg)];
             case B::ViewGen:     return "GEN";
@@ -479,6 +481,8 @@ private:
         juce::String view = launchpad::viewName (s.getView());
         if (s.getView() == launchpad::View::Note)
             view << ": " << launchpad::noteParamName (s.getNoteParam());
+        if (s.getView() == launchpad::View::Keys)
+            view << ": " << launchpad::keysLayoutLabel (s.getKeysLayout());
         if (s.getView() == launchpad::View::Mod)
         {
             const int t = s.getModTarget();

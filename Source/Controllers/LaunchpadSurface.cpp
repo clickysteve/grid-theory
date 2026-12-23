@@ -255,17 +255,29 @@ const char* viewName (View v)
     return "";
 }
 
+const char* keysLayoutName (KeysLayout l)
+{
+    static const char* n[kNumKeysLayouts] = { "IN KEY", "OCTAVES", "FOURTHS", "WICKI", "THIRDS", "PIANO" };
+    return n[juce::jlimit (0, kNumKeysLayouts - 1, (int) l)];
+}
+
+const char* keysLayoutLabel (KeysLayout l)
+{
+    static const char* n[kNumKeysLayouts] = { "In key", "Octaves", "Fourths", "Wicki", "Thirds", "Piano" };
+    return n[juce::jlimit (0, kNumKeysLayouts - 1, (int) l)];
+}
+
 const char* viewHint (View v)
 {
     switch (v)
     {
-        case View::Step:    return "Tap to add or remove notes. Hold a note and tap further right for its length. Arrows page and scroll.";
-        case View::Keys:    return "Play the Act's scale (rows a fourth apart) or its drum pads. REC records what you play.";
+        case View::Step:    return "Tap to add or remove notes. Hold a note: tap further right for its length (Left / Right turn the page), or keep holding to choose a chance or condition. Arrows page and scroll; with LENGTH held, Left / Right remove or add 8 steps.";
+        case View::Keys:    return "Play notes: each octave has its own colour, bright on the key note. Hold a pad and its twins light too. Layouts are in SCALE. REC records.";
         case View::Acts:    return "Top: Acts (hold one, tap another to copy), Blocks, mode + length, SEQ / SONG / START, views + canon voices, step rate.";
         case View::Note:    return "Bottom row picks VEL GATE CHANCE NUDGE RATCHET COND SLIDE MUTE; rows above set it per step. Hold + tap ramps.";
         case View::Mod:     return "Bottom row: LFO 1-4, CC 1-4. Draw CC values per step, or set an LFO (tap its pad again to draw its shape).";
         case View::Gen:     return "Style / role and faders up top, keep rhythm / keep pitch, DICE, NEXT and transforms on the bottom row. Undo / Redo step through takes.";
-        case View::Scale:   return "Key on the piano rows, scale below, then chord assist voicing / inversion, chord track, octave. Row 6: how the Act follows the chords.";
+        case View::Scale:   return "Key on the piano rows, scale below, then chord assist voicing / inversion. Row 2: assist on, six KEYS layouts, chord track. Bottom: octave. Row 6: how the Act follows the chords.";
         case View::Arrange: return "Paint Acts (bottom two rows) into the Block's cells (top four rows); painting past the end adds cells. Row 3: BLANK, ERASE, number of Acts.";
         case View::Perform: return "Top: Acts, then drum mutes. Hold the middle row: loop, half loop, freeze, reverse, slow, fast, octave, thin. Below: scene fader, launch timing, record to Song. Hold the bottom left pad to collect mutes.";
         case View::Chords:  return "Chords in key: triad, 7th, 9th, sus 2, sus 4 upwards, borrowed on top. Bottom row: hold for spread / inversions. Hold a chord of the song (second row) and press another to replace it.";
@@ -281,23 +293,9 @@ const char* noteParamName (NoteParam p)
 
 void Surface::setView (View v)
 {
-    if (v != view)
-    {
-        const bool actView = v != View::Acts && v != View::Arrange && v != View::Perform;
-        announce (viewName (v), actView);
-    }
+    if (v != view) announcement = viewName (v);
     view = v;
     holds.clear();
-}
-
-void Surface::announce (const char* what, bool withAct)
-{
-    announcement = what;
-    if (withAct && lastAct >= 0 && lastAct < 16)
-    {
-        announcement += ' ';
-        announcement += (char) ('A' + lastAct);
-    }
 }
 
 TrigCondition condForLevel (int level)
@@ -339,6 +337,53 @@ int levelForCond (const TrigCondition& t)
         case TrigConditionType::NotFirst: return 0;
     }
     return 0;
+}
+
+HoldChoice holdChoice (int menuRow, int col)
+{
+    using K = HoldChoice::Kind;
+    HoldChoice c;
+    auto pass = [&] (int n, int of)   // the nth pass of every `of`
+    {
+        c.kind = K::Cond;
+        c.trig.type   = n == 1 ? TrigConditionType::Ratio : TrigConditionType::Recurrence;
+        c.trig.ratioN = n == 1 ? 1 : 1 << (n - 1);
+        c.trig.ratioM = of;
+    };
+    auto when = [&] (TrigConditionType t) { c.kind = K::Cond; c.trig.type = t; };
+    if (col < 0 || col > 7) return c;
+    if (menuRow == 0)
+    {
+        static constexpr float chances[8] = { 1.0f, 0.9f, 0.75f, 0.6f, 0.5f, 0.4f, 0.25f, 0.1f };
+        c.kind   = col == 0 ? K::Always : K::Chance;
+        c.chance = chances[col];
+    }
+    else if (menuRow == 1)
+    {
+        if (col < 2)       pass (col + 1, 2);
+        else if (col < 5)  pass (col - 1, 3);
+        else if (col == 6) when (TrigConditionType::Fill);
+        else if (col == 7) when (TrigConditionType::NotFill);
+    }
+    else if (menuRow == 2)
+    {
+        if (col < 4)       pass (col + 1, 4);
+        else if (col < 6)  pass (col == 4 ? 1 : 8, 8);
+        else               when (col == 6 ? TrigConditionType::First : TrigConditionType::NotFirst);
+    }
+    return c;
+}
+
+namespace
+{
+    bool sameTrig (const TrigCondition& a, const TrigCondition& b)
+    {
+        // "1:4" and "pass 1 of 4" are the same condition.
+        auto mask = [] (const TrigCondition& t) { return t.type == TrigConditionType::Ratio ? (1 << juce::jlimit (0, 8, t.ratioN)) - 1 : t.ratioN; };
+        auto passes = [] (const TrigCondition& t) { return t.type == TrigConditionType::Ratio || t.type == TrigConditionType::Recurrence; };
+        if (passes (a) && passes (b)) return a.ratioM == b.ratioM && mask (a) == mask (b);
+        return a.type == b.type && ! passes (a);
+    }
 }
 
 float noteLevelValue (NoteParam p, int level)
@@ -461,7 +506,30 @@ int Surface::keysPitch (const Project& proj, int actIdx, int row, int col) const
     }
     const int base = keysBase[(size_t) actIdx] == kUnset ? rowForPitch (a.scale, a.key, 48, 0)
                                                         : keysBase[(size_t) actIdx];
-    const int p = rawSemitoneForRow (a.scale, a.key, base + row * keysRowStep (a) + col, 0);
+    const int count = scaleCount (a);
+    const int low   = rawSemitoneForRow (a.scale, a.key, base, 0);   // the bottom left pad
+    int p = -1;
+    switch (keysLayout)
+    {
+        case KeysLayout::InKey:
+            p = rawSemitoneForRow (a.scale, a.key, base + row * keysRowStep (a) + col, 0);
+            break;
+        case KeysLayout::Octaves:
+            // Eight rows are most of the MIDI range, so it starts lower. A
+            // scale with more notes than a row has pads just runs on.
+            p = rawSemitoneForRow (a.scale, a.key, base + row * juce::jmin (8, count) + col - (count > 8 ? count : 2 * count), 0);
+            break;
+        case KeysLayout::Fourths: p = low + 5 * row + col;     break;
+        case KeysLayout::Wicki:   p = low + 5 * row + 2 * col; break;
+        case KeysLayout::Thirds:  p = low + 3 * row + 4 * col; break;
+        case KeysLayout::Piano:
+        {
+            const int key = row % 2 == 1 ? blackKeyPc (col) : col == 7 ? 12 : kWhiteKeys[col];
+            if (key < 0) return -1;
+            p = (low / 12 + row / 2) * 12 + key;
+            break;
+        }
+    }
     return (p >= 0 && p <= 127) ? p : -1;
 }
 
@@ -521,8 +589,20 @@ void Surface::sync (const Project& proj, const Context& ctx)
     if (rowBase[(size_t) act] == kUnset) recentre (proj, act);
     else                                  clampRowBase (proj, act);   // lanes or scale may have changed
 
+    // A note held on its own for a moment offers its conditions. From then on
+    // letting go keeps the note.
+    if (view == View::Step && holds.size() == 1 && ! lengthHeld && ! clearHeld)
+    {
+        auto& h = holds.front();
+        const int o = h.origin();
+        bool there = false;
+        if (o >= 0 && o < 64) for (const auto& n : a.steps[(size_t) o].notes) there |= n.pitch == h.pitch || h.clears;
+        if (! there || h.step / 8 != page) h.menu = false;
+        else if (! h.menu && ! (h.used && ! h.clears && h.pendingRemove) && ctx.nowMs - h.since >= kHoldMenuMs) h.menu = h.used = true;
+    }
+
     const bool paged = view == View::Step || view == View::Note || (view == View::Mod && modTarget >= 4);
-    if (follow && ctx.playing && ctx.playStep >= 0 && paged && holds.empty())
+    if (follow && ctx.playing && ctx.playStep >= 0 && paged && holds.empty() && ! lengthHeld)
         page = ctx.playStep / 8;
     page = juce::jlimit (0, pageCount (a) - 1, page);
 
@@ -649,6 +729,13 @@ Surface::Hold* Surface::findHold (int id)
     return nullptr;
 }
 
+const Surface::Hold* Surface::menuHold() const
+{
+    if (view != View::Step || lengthHeld || clearHeld) return nullptr;
+    for (const auto& h : holds) if (h.menu && h.step / 8 == page) return &h;
+    return nullptr;
+}
+
 void Surface::dropHold (int id)
 {
     holds.erase (std::remove_if (holds.begin(), holds.end(), [id] (const Hold& h) { return h.id == id; }),
@@ -663,6 +750,8 @@ void Surface::scroll (const Project& proj, const Context& ctx, int rows)
     {
         auto& kb = keysBase[(size_t) act];
         if (kb == kUnset) kb = rowForPitch (a.scale, a.key, 48, 0);
+        // A piano always starts on C, so it only moves by octaves.
+        if (keysLayout == KeysLayout::Piano) rows = rows > 0 ? scaleCount (a) : -scaleCount (a);
         kb += rows;
         // Keep at least the bottom-left pad playable.
         while (rawSemitoneForRow (a.scale, a.key, kb, 0) < 0) ++kb;
@@ -735,7 +824,9 @@ void Surface::handleStep (const Project& proj, const Context& ctx, int id, bool 
     {
         if (auto* h = findHold (id))
         {
-            if (h->pendingRemove && ! h->used)
+            if (h->clears && ! h->used)
+                out.push_back ({ Command::Type::ClearStep, actIdx, h->origin() });
+            else if (h->pendingRemove && ! h->used)
                 out.push_back ({ Command::Type::RemoveNote, actIdx, h->removeStep, h->pitch });
             dropHold (id);
         }
@@ -746,6 +837,33 @@ void Surface::handleStep (const Project& proj, const Context& ctx, int id, bool 
     {
         out.push_back ({ Command::Type::SetActLength, actIdx, 0, 0, juce::jlimit (1, 64, step + 1) });
         return;
+    }
+    if (const auto* h = menuHold())
+    {
+        const int heldRow = padRow (h->id), o = h->origin();
+        if (row != heldRow)
+        {
+            const auto pick = holdChoice (menuTopRow (heldRow) - row, col);
+            const auto now  = a.steps[(size_t) o].trig;
+            auto chance = [&] (float v)
+            {
+                Command c { Command::Type::SetStepParam, actIdx, o, h->clears ? -1 : h->pitch, (int) NoteParam::Chance };
+                c.f = v;
+                out.push_back (c);
+            };
+            auto trig = [&] (const TrigCondition& t)
+            {
+                Command c { Command::Type::SetStepTrig, actIdx, o };
+                c.trig = t;
+                out.push_back (c);
+            };
+            if (pick.kind == HoldChoice::Kind::Chance) chance (pick.chance);
+            if (pick.kind == HoldChoice::Kind::Always) { chance (1.0f); trig ({}); }
+            if (pick.kind == HoldChoice::Kind::Cond)   trig (sameTrig (pick.trig, now) ? TrigCondition {} : pick.trig);   // again: off
+            return;
+        }
+        // Its own row still sets the length, below.
+        if (col <= padCol (h->id)) return;
     }
     if (step >= actLength (a)) return;
     if (clearHeld)
@@ -767,11 +885,35 @@ void Surface::handleStep (const Project& proj, const Context& ctx, int id, bool 
     if (a.mode == Mode::Poly && proj.chordAssistOn)
     {
         const int rootRow = base + row;
-        if (coveringOrigin (a, step, pitch) >= 0)
+        // Hold a chord and tap further right on its row: the chord's length.
+        for (auto& held : holds)
         {
-            out.push_back ({ Command::Type::ClearStep, actIdx, step });
+            if (held.pitch != pitch || held.step >= step) continue;
+            const int o = held.origin();
+            for (const auto& n : a.steps[(size_t) o].notes)
+            {
+                Command c { Command::Type::SetNoteLength, actIdx, o, n.pitch, step - o + 1 };
+                c.velocity = n.velocity;
+                out.push_back (c);
+            }
+            held.used = true;
             return;
         }
+        Hold h;
+        h.id = id;
+        h.step = step;
+        h.pitch = pitch;
+        h.since = ctx.nowMs;
+        h.clears = true;
+        if (const int origin = coveringOrigin (a, step, pitch); origin >= 0)
+        {
+            h.pendingRemove = true;   // empties the step when it comes up
+            h.removeStep = origin;
+            holds.push_back (h);
+            return;
+        }
+        h.used = true;
+        holds.push_back (h);
         Command c { Command::Type::StampChord, actIdx, step, pitch, rootRow };
         c.velocity = juce::jlimit (0.25f, 1.0f, vel);
         out.push_back (c);
@@ -802,6 +944,7 @@ void Surface::handleStep (const Project& proj, const Context& ctx, int id, bool 
     h.id = id;
     h.step = step;
     h.pitch = pitch;
+    h.since = ctx.nowMs;
     const int origin = coveringOrigin (a, step, pitch);
     if (origin >= 0)
     {
@@ -838,7 +981,7 @@ void Surface::handleNote (const Project& proj, const Context& ctx, int id, bool 
     {
         const auto p = (NoteParam) col;
         if (p == NoteParam::Slide && a.mode != Mode::Mono) return;
-        if (p != noteParam) announce (noteParamName (p), false);
+        if (p != noteParam) announcement = noteParamName (p);
         noteParam = p;
         holds.clear();
         return;
@@ -1181,7 +1324,12 @@ void Surface::handleScale (const Project& proj, const Context& ctx, int id, bool
             break;
         case 1:
             if (col == 0) cmd (Command::Type::SetAssist, proj.chordAssistOn ? 0 : 1, (int) AssistField::On);
-            if (col == 6 && a.mode == Mode::Poly) cmd (Command::Type::ToggleChordTrack, 0);
+            if (col >= 1 && col <= kNumKeysLayouts)
+            {
+                keysLayout = (KeysLayout) (col - 1);
+                announcement = keysLayoutName (keysLayout);
+            }
+            if (col == 7 && a.mode == Mode::Poly) cmd (Command::Type::ToggleChordTrack, 0);
             break;
         case 0: if (col < 7) cmd (Command::Type::SetOctave, col - 3); break;
         default: break;
@@ -1402,8 +1550,18 @@ void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit h
                 clearHeld = false;
             }
             return;
+        case Button::Hear:
         case Button::Fill:
         {
+            // Hear notes, or with Shift the fill while it is held. Letting
+            // go ends the fill even when Shift came up first.
+            if (hit.button == Button::Hear && ! shiftHeld && ! fillHeld)
+            {
+                if (isDown) out.push_back ({ Command::Type::ToggleHear });
+                return;
+            }
+            if (! isDown && ! fillHeld) return;
+            fillHeld = isDown;
             Command c { Command::Type::SetFill };
             c.flag = isDown;
             out.push_back (c);
@@ -1426,9 +1584,22 @@ void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit h
             if (view == View::Chords) { chordPage = juce::jlimit (0, chordCount / 8, chordPage + (right ? 1 : -1)); return; }
             if (view == View::Step || view == View::Note || (view == View::Mod && modTarget >= 4))
             {
+                if (lengthHeld)
+                {
+                    // A page of eight more, or fewer, and show the new end.
+                    const int len  = actLength (a);
+                    const int next = right ? juce::jmin (64, (len / 8 + 1) * 8) : juce::jmax (8, (len - 1) / 8 * 8);
+                    if (right ? next <= len : next >= len) return;
+                    out.push_back ({ Command::Type::SetActLength, ctx.focusAct, 0, 0, next });
+                    page = (next - 1) / 8;
+                    holds.clear();
+                    return;
+                }
                 if (right) page = shiftHeld ? pageCount (a) - 1 : juce::jmin (pageCount (a) - 1, page + 1);
                 else       page = shiftHeld ? 0 : juce::jmax (0, page - 1);
-                holds.clear();
+                // STEP: a held note stays held, so its end can be on another page.
+                if (view == View::Step) for (auto& h : holds) h.used = true;
+                else                    holds.clear();
                 return;
             }
             if (view == View::Mod && lfoDraw) { lfoHalf = right ? 1 : 0; holds.clear(); return; }
@@ -1461,6 +1632,9 @@ void Surface::handleButton (const Project& proj, const Context& ctx, ButtonHit h
             return;
         case Button::Follow:
             if (isDown) follow = ! follow;
+            return;
+        case Button::Play:
+            if (isDown) out.push_back ({ shiftHeld ? Command::Type::ToggleMute : Command::Type::TogglePlay });
             return;
         case Button::Mute:
             if (isDown) out.push_back ({ Command::Type::ToggleMute });
@@ -1559,10 +1733,54 @@ void Surface::renderStep (const Project& proj, const Context& ctx, Frame& f) con
                 if (rowPlay == step)
                     col = origin >= 0 ? (ctx.palette.themed ? rowCol : mix (col, kWhite, 0.6f)) : gd.playEmpty;
             }
-            if (pressed[(size_t) padId (r, c)]) col = kWhite;
+            // A note held from another page is not on this one.
+            bool elsewhere = false;
+            for (const auto& h : holds) elsewhere |= h.id == padId (r, c) && h.step != step;
+            if (pressed[(size_t) padId (r, c)] && ! elsewhere) col = kWhite;
             f[(size_t) padId (r, c)] = col;
         }
     }
+    renderHoldMenu (proj, ctx, f);
+}
+
+void Surface::renderHoldMenu (const Project& proj, const Context& ctx, Frame& f) const
+{
+    const auto* h = menuHold();
+    if (h == nullptr) return;
+    const auto& a  = proj.acts[(size_t) ctx.focusAct];
+    const auto& st = a.steps[(size_t) juce::jlimit (0, 63, h->origin())];
+    const int heldRow = padRow (h->id);
+    float chance = 1.0f;
+    for (const auto& n : st.notes) if (n.pitch == h->pitch) chance = n.probability;
+    const bool any = chance >= 0.999f, free = st.trig.type == TrigConditionType::None;
+    int nearest = 1;
+    for (int c = 2; c < 8; ++c)
+        if (std::abs (holdChoice (0, c).chance - chance) < std::abs (holdChoice (0, nearest).chance - chance)) nearest = c;
+
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c)
+        {
+            if (r == heldRow) continue;   // the note and its length
+            const int menuRow = menuTopRow (heldRow) - r;
+            const auto pick = holdChoice (menuRow, c);
+            Rgb col = kOff;
+            bool on = false;
+            switch (pick.kind)
+            {
+                case HoldChoice::Kind::None:   break;
+                case HoldChoice::Kind::Always: col = { 100, 100, 100 }; on = any && free; break;
+                case HoldChoice::Kind::Chance: col = { 0, 60, 127 };    on = ! any && c == nearest; break;
+                case HoldChoice::Kind::Cond:
+                    // A colour per cycle, then FILL and FIRST.
+                    col = pick.trig.type == TrigConditionType::Fill  || pick.trig.type == TrigConditionType::NotFill  ? Rgb { 120, 100, 0 }
+                        : pick.trig.type == TrigConditionType::First || pick.trig.type == TrigConditionType::NotFirst ? Rgb { 0, 110, 60 }
+                        : pick.trig.ratioM == 2 ? Rgb { 127, 50, 0 } : pick.trig.ratioM == 3 ? Rgb { 127, 0, 80 }
+                        : pick.trig.ratioM == 4 ? Rgb { 80, 0, 127 } : Rgb { 0, 100, 110 };
+                    on = sameTrig (pick.trig, st.trig);
+                    break;
+            }
+            f[(size_t) padId (r, c)] = dim (col, on ? 1.0f : 0.16f);
+        }
 }
 
 void Surface::renderNote (const Project& proj, const Context& ctx, Frame& f) const
@@ -1842,7 +2060,18 @@ void Surface::renderKeys (const Project& proj, const Context& ctx, Frame& f) con
 {
     const int actIdx = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
     const auto& a = proj.acts[(size_t) actIdx];
-    const Rgb modeCol = modeRgb (ctx, a.mode);
+    // A colour per octave, counted from the key note: pads of one colour are
+    // in one octave, so two lit key notes are the same note only when their
+    // colours match. Five, so no two octaves in reach share one (InKey spans
+    // four). Not green: that is what sounds.
+    static constexpr Rgb octaves[5] { { 0, 40, 127 }, { 127, 50, 0 }, { 127, 0, 80 }, { 110, 110, 0 }, { 90, 90, 90 } };
+    const auto def = scaleDefinition (a.scale);
+    std::array<bool, 128> held {};
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c)
+            if (pressed[(size_t) padId (r, c)])
+                if (const int p = keysPitch (proj, actIdx, r, c); p >= 0) held[(size_t) p] = true;
+
     for (int r = 0; r < 8; ++r)
         for (int c = 0; c < 8; ++c)
         {
@@ -1854,13 +2083,17 @@ void Surface::renderKeys (const Project& proj, const Context& ctx, Frame& f) con
                     col = dim (laneRgb (ctx, a, r * 4 + c), 0.35f);
                 else
                 {
-                    const int pc = ((p % 12) + 12) % 12;
-                    col = { 10, 10, 10 };
-                    if (ctx.chordValid && ctx.chordPcs[(size_t) pc]) col = { 0, 45, 28 };
-                    if (pc == a.key) col = dim (modeCol, 0.9f);
+                    const int above = p - a.key + 12;   // never negative
+                    const int rel   = above % 12;
+                    bool inScale = false;
+                    for (int i = 0; i < def.count; ++i) inScale |= def.steps[i] == rel;
+                    const Rgb oct = octaves[(size_t) (above / 12) % 5];
+                    col = rel == 0 ? oct : inScale ? dim (oct, 0.14f) : Rgb { 2, 2, 2 };
+                    if (rel != 0 && ctx.chordValid && ctx.chordPcs[(size_t) (p % 12)]) col = { 0, 45, 28 };
                 }
+                if (held[(size_t) p])                  col = { 0, 60, 0 };    // the same note as a held pad
+                if (pressed[(size_t) padId (r, c)])    col = { 0, 127, 0 };
             }
-            if (pressed[(size_t) padId (r, c)] && p >= 0) col = { 0, 127, 0 };
             f[(size_t) padId (r, c)] = col;
         }
 }
@@ -1902,8 +2135,10 @@ void Surface::renderScale (const Project& proj, const Context& ctx, Frame& f) co
     if (a.mode != Mode::Drum)
         for (int c = 0; c < kNumFollowModes; ++c)
             f[(size_t) padId (5, c)] = c == a.chordFollow ? Rgb { 0, 120, 60 } : Rgb { 0, 12, 6 };
+    for (int c = 0; c < kNumKeysLayouts; ++c)
+        f[(size_t) padId (1, c + 1)] = dim (kColKeys, c == (int) keysLayout ? 1.0f : 0.12f);
     if (a.mode == Mode::Poly)
-        f[(size_t) padId (1, 6)] = proj.chordTrackAct == ctx.focusAct ? Rgb { 127, 100, 0 } : Rgb { 14, 10, 0 };
+        f[(size_t) padId (1, 7)] = proj.chordTrackAct == ctx.focusAct ? Rgb { 127, 100, 0 } : Rgb { 14, 10, 0 };
     for (int c = 0; c < 7; ++c)
         f[(size_t) padId (0, c)] = c - 3 == a.octaveTranspose ? kColLength : c == 3 ? dim (kColLength, 0.25f) : dim (kColLength, 0.08f);
 }
@@ -2097,6 +2332,7 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
     bool leftOk = false, rightOk = false;
     if (view == View::Keys)        { leftOk = rightOk = true; }
     else if (view == View::Chords) { leftOk = chordPage > 0; rightOk = chordPage < chordCount / 8; }
+    else if (pagedView && lengthHeld) { leftOk = actLength (a) > 8; rightOk = actLength (a) < 64; }
     else if (pagedView)            { leftOk = page > 0; rightOk = page < pageCount (a) - 1; }
     else if (view == View::Mod && lfoDraw) { leftOk = lfoHalf > 0; rightOk = lfoHalf < 1; }
     else if (view == View::Arrange) { leftOk = arrPage > 0; rightOk = arrPage < (juce::jlimit (1, 64, blk.length) - 1) / 32; }
@@ -2126,8 +2362,15 @@ void Surface::render (const Project& proj, const Context& ctx, Frame& f) const
     light (Button::Duplicate, Rgb { 0, 35, 12 });
     light (Button::Length, lengthHeld ? Rgb { 0, 127, 127 } : Rgb { 0, 22, 22 });
     light (Button::Follow, follow ? Rgb { 0, 90, 0 } : Rgb { 0, 8, 0 });
-    light (Button::Fill,   ctx.fill ? Rgb { 127, 110, 0 } : Rgb { 22, 18, 0 });
-    light (Button::Mute,   ctx.muted ? Rgb { 127, 0, 40 } : Rgb { 14, 0, 4 });
+    const Rgb fillCol = ctx.fill ? Rgb { 127, 110, 0 } : Rgb { 22, 18, 0 };
+    light (Button::Fill, fillCol);
+    light (Button::Hear, shiftHeld || ctx.fill ? fillCol : ctx.hearNotes ? Rgb { 0, 70, 127 } : Rgb { 0, 6, 14 });
+    const Rgb muteCol = ctx.muted ? Rgb { 127, 0, 40 } : Rgb { 14, 0, 4 };
+    light (Button::Mute, muteCol);
+    // PLAY: green while the host runs. Shift shows the mute under it, and a
+    // muted plugin pulses red here (there may be no other mute light).
+    const Rgb playCol = ctx.playing ? Rgb { 0, 127, 20 } : Rgb { 0, 18, 4 };
+    light (Button::Play, shiftHeld ? muteCol : ctx.muted ? mix (playCol, muteCol, pulse) : playCol);
 
     if (model == Model::ProMk3)   // Track Select row (CC 101..108): Acts A-H, or I-P while Shift is held
         for (int i = 0; i < 8; ++i)

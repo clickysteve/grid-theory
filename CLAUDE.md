@@ -1322,6 +1322,35 @@ NOT tried in Logic or on hardware.
 **Next:** in Logic: stop and start mid-song, tap a rhythm with the mouse, the
 on-screen LinnStrument, "Send later" if drums on a device drift.
 
+Launchpad buttons batch (2026-12-23, v0.30.0): from Steve's first session on a real
+Mini MK3. Right column, every Launchpad: 7th = **HEAR** (does a placed note sound;
+`ControllerHub::setPadsHearNotes`, machine pref, also covers the LinnStrument), Shift
++ it = FILL while held; 8th = **PLAY** (host start / stop), Shift + it = MUTE.
+**PLAY**: a plugin cannot move Logic's transport, so `toggleHostPlay` sends MMC on our
+own virtual port "Grid Theory Transport" (made when a Launchpad opens). Logic needs
+"Listen to MMC Input" (Project Settings > Synchronization > MIDI), per project.
+**VIEW NAMES** are drawn by us (`Source/Controllers/PadText.h`, pure): letters five
+pads high, there at once, over in 0.7 to 1.2 s, any press ends them; every Launchpad.
+The device's own text scroll (07h) is no longer used: too big and slow for Steve.
+"Show view names on the pads" (Settings > Controllers, pref `scrollNames`).
+**KEYS**: a colour per octave (counted from the key note, five in turn), and pads with
+the same note as a held one light dark green. `KeysLayout` (append only, machine pref
+`keysLayout`): In key, Octaves, Fourths, Wicki, Thirds, Piano; all in `keysPitch`. SCALE
+row 1: assist, six layouts, chord track (moved from pad 7 to pad 8).
+`Source/Controllers/HeldPads.h` (pure): a note ends when the LAST pad holding it comes
+up, and its twin plays it again. The LinnStrument's KEYS is unchanged.
+**GUIDE**: `docs/launchpad-mini-guide.html`, an interactive picture of every view.
+RULE: change it with any pad or button change.
+PLAY is NOT tried in Logic yet.
+
+STEP on the Launchpad batch (2026-12-23, v0.31.0). **LENGTH + Left / Right** = 8 steps
+fewer / more, page follows. **HOLD A NOTE** alone for `kHoldMenuMs` (350): three rows
+clear of its own offer chance (the note's) and conditions (the step's), `holdChoice` ->
+`SetStepTrig` / `SetStepParam`; the hold then keeps the note. The surface has no clock:
+`Context::nowMs`, and only `sync` opens the menu. **LONG NOTES**: Left / Right keep the
+hold, so a note (or an assisted chord) can end on a later page. With chord assist a tap
+on a chord now clears on RELEASE, like any note. LinnStrument: none of this yet.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC

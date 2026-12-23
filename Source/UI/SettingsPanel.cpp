@@ -885,7 +885,7 @@ namespace
     public:
         explicit ControllersTab (GridTheoryProcessor& p) : processor (p)
         {
-            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &padColRow, &followRow, &linnRow, &linnSizeRow, &linnChordRow })
+            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &keysRow, &scrollRow, &brightRow, &padColRow, &followRow, &linnRow, &linnSizeRow, &linnChordRow })
                 addAndMakeVisible (r);
             for (auto* l : { &lpStatus, &linnStatus })
             {
@@ -907,10 +907,17 @@ namespace
             help.setText (
                 "LAUNCHPAD (Pro MK3, X, Mini MK3, Pro 2015, MK2, S, Mini, original)\n\n"
                 "STEP: 8 steps x 8 rows of the current Act. Tap = add (pad velocity), tap a note = "
-                "remove, hold a note + tap further right on its row = length. Arrows page / scroll; "
-                "Shift + arrows jump an octave or to the first / last page.\n\n"
-                "KEYS: play the Act's scale (rows a fourth apart, root lit; chord-track tones glow "
-                "green). REC records it, Arp mode arpeggiates it. Drum Acts get a 4x4 pad block.\n\n"
+                "remove, hold a note + tap further right on its row = length (turn the page with Right first for a longer one). Keep holding a note and "
+                "three rows offer: always and 90 to 10% chance; pass 1-2 of 2, pass 1-3 of 3, FILL, "
+                "not FILL; pass 1-4 of 4, first and last of 8, first pass, not first pass. Chance is "
+                "that note's, a condition is the whole step's. Arrows page / scroll; Shift + arrows "
+                "jump an octave or to the first / last page. Hold LENGTH: a pad ends the Act there, "
+                "Left / Right remove or add 8 steps.\n\n"
+                "KEYS: play notes. Each octave has its own colour, bright on the key note, so pads of "
+                "one colour are in one octave. Hold a pad and every other pad with that note lights "
+                "dark green. SCALE's second row from the bottom picks one of six layouts (also here: "
+                "KEYS layout). Chord-track tones glow green. REC records it, Arp mode arpeggiates it. "
+                "Drum Acts get a 4x4 pad block.\n\n"
                 "ACTS: top 2 rows pick Acts (hold one + tap another = copy), next 2 rows Blocks, then"
                 " Mono/Poly/Drum/Arp, lengths 8/16/32/64, and SEQ / SONG.\n\n"
                 "COLOURS: \"Match theme\" lights the pads like the grid: Stage = white notes, a green"
@@ -919,8 +926,11 @@ namespace
                 "with a condition or under 100% chance breathe; the step-record cursor and the "
                 "Inspector's note light up too.\n\n"
                 "Right column, top to bottom: REC, UNDO (Shift: redo), CLEAR (hold + pad: clear step;"
-                " Shift: clear Act), DUPLICATE (Shift: halve), LENGTH (hold + pad), FOLLOW, FILL "
-                "(hold), MUTE.\n\n"
+                " Shift: clear Act), DUPLICATE (Shift: halve), LENGTH (hold + pad), FOLLOW, HEAR "
+                "(notes sound when you place them; Shift: FILL while held), PLAY (Shift: mute).\n\n"
+                "PLAY starts and stops Logic once you let it: in the project, File > Project Settings > "
+                "Synchronization > MIDI, tick Listen to MMC Input. Its MIDI port is called Grid Theory "
+                "Transport; leave that one ticked in Settings > MIDI > Inputs.\n\n"
                 "Top row on X / Mini MK3 / MK2 / S / Mini / original: the 4 arrows, then ACTS, STEP, "
                 "KEYS, Shift (X: Session, Note, Custom, Capture MIDI; MK2 / S: session, user 1, user "
                 "2, mixer).\n\n"
@@ -934,9 +944,9 @@ namespace
                 "pads show 8 levels as a staircase; tap a column to pick one (16 32 48 64 80 100 112 "
                 "127), or set it here. NOTE > VEL edits notes afterwards. S / Mini / original show "
                 "red, amber and green only.\n\n"
-                "X and Mini MK3 scroll the view's name (and the Act letter) across the pads when it "
-                "changes; any press stops it. They also take the brightness set here while Grid "
-                "Theory has them, and get their own setting back when it lets go.\n\n"
+                "When the view changes, its name shows on the pads for about a second. Any press ends "
+                "it, and Show view names on the pads turns it off.\n\n"
+                "X and Mini MK3 take the brightness set here while Grid Theory has them, and get their own setting back when it lets go.\n\n"
                 "Grid Theory drives the Launchpad's MIDI port directly. If your DAW also listens to "
                 "that port, stop it doing so (in Logic: Settings > MIDI > Inputs) or pad presses "
                 "reach the track as notes too. The dashed box on the grid shows what the pads are "
@@ -1000,6 +1010,18 @@ namespace
                                   [this, v] { ControllerHub::setEntryVelocity (v); refresh(); });
                 menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&velRow));
             };
+            keysRow.onClick = [this]
+            {
+                juce::PopupMenu menu;
+                using namespace gridtheory::launchpad;
+                static const char* what[kNumKeysLayouts] = { "only the scale, notes repeat from row to row", "only the scale, each row the next octave",
+                                                             "every semitone, a fourth up each row", "whole tones across, fifths on the diagonal",
+                                                             "triads are three pads that touch", "white keys with the black keys above" };
+                for (int i = 0; i < kNumKeysLayouts; ++i)
+                    menu.addItem (juce::String (keysLayoutLabel ((KeysLayout) i)) + ": " + what[i], true, i == (int) ControllerHub::getKeysLayout(),
+                                  [this, i] { ControllerHub::setKeysLayout ((KeysLayout) i); refresh(); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&keysRow));
+            };
             scrollRow.onClick = [this]
             {
                 ControllerHub::setScrollNames (! ControllerHub::isScrollNamesOn());
@@ -1062,12 +1084,13 @@ namespace
             help.setBounds (r);
 
             auto row = [&left] (juce::Component& c, int h) { c.setBounds (left.removeFromTop (h)); left.removeFromTop (3); };
-            // Eleven rows + two status notes: rows tighten in the smallest window.
-            const int h = juce::jlimit (17, 28, (left.getHeight() - 2 * 45 - 10) / 11 - 3);
+            // Twelve rows + two status notes: rows tighten in the smallest window.
+            const int h = juce::jlimit (17, 28, (left.getHeight() - 2 * 45 - 10) / 12 - 3);
             row (lpRow, h);
             row (lpDeviceRow, h);
             row (ownerRow, h);
             row (velRow, h);
+            row (keysRow, h);
             row (scrollRow, h);
             row (brightRow, h);
             row (padColRow, h);
@@ -1098,6 +1121,7 @@ namespace
             lpDeviceRow.setValue (dev);
             ownerRow.setValue (hub.isOwner() ? "This one" : "Use here");
             velRow.setValue (juce::String (ControllerHub::getEntryVelocity()));
+            keysRow.setValue (gridtheory::launchpad::keysLayoutLabel (ControllerHub::getKeysLayout()));
             scrollRow.setValue (ControllerHub::isScrollNamesOn() ? "On" : "Off");
             const int bl = ControllerHub::getBrightnessLevel();
             brightRow.setValue (bl == 0 ? juce::String ("Device") : juce::String (bl) + " / 8");
@@ -1117,7 +1141,8 @@ namespace
         ClickRow lpDeviceRow  { "Launchpad device",              "Auto" };
         ClickRow ownerRow     { "Hardware follows this window",  "This one" };
         ClickRow velRow       { "Entry velocity (no-velocity pads)", "100" };
-        ClickRow scrollRow    { "Scroll view names (X, Mini MK3)", "On" };
+        ClickRow keysRow      { "KEYS layout (Launchpad)", "In key" };
+        ClickRow scrollRow    { "Show view names on the pads", "On" };
         ClickRow brightRow    { "Brightness (X, Mini MK3)",      "Device" };
         ClickRow padColRow    { "Controller colours",            "Match theme" };
         ClickRow followRow    { "Pads: turn to the steps that are playing", "On" };

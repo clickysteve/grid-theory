@@ -477,6 +477,7 @@ int runTools()
         auto& hub = proc->getControllers();
         check (ControllerHub::isPadsFollow(), "pads follow by default");
         hub.setVirtualActive (true);
+        check (ControllerHub::isPadsHearNotes(), "placed notes sound by default");
         ControllerHub::setPadsFollow (false); hub.renderForSnapshot();
         check (! hub.getSurface().isFollowing(), "the switch reaches the pads");
         const int f = launchpad::idForButton (hub.getSurfaceModel(), launchpad::Button::Follow);

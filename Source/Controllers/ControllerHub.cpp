@@ -3,6 +3,7 @@
 #include "../StepValues.h"
 #include "../NewMaterial.h"
 #include "ControllerHub.h"
+#include "PadText.h"
 #include "../ActTools.h"
 #include "../PluginProcessor.h"
 #include "../ChordTrack.h"
@@ -41,8 +42,12 @@ namespace
         int  brightnessLevel = 0;   // 0 = leave the device's own setting, 1..8
         bool padsMatchTheme = true;
         bool padsFollow = true;
+        bool padsHearNotes = true;
+        launchpad::KeysLayout keysLayout = launchpad::KeysLayout::InKey;
         bool virtualLinn = false;
         std::unique_ptr<juce::PropertiesFile> props;
+        // A MIDI port of our own, which the host listens to for play / stop.
+        std::unique_ptr<juce::MidiOutput> transport;
 
         Registry()
         {
@@ -67,6 +72,8 @@ namespace
             brightnessLevel  = juce::jlimit (0, 8, props->getIntValue ("brightnessLevel", 0));
             padsMatchTheme   = props->getBoolValue ("padsMatchTheme", true);
             padsFollow       = props->getBoolValue ("padsFollow", true);
+            padsHearNotes    = props->getBoolValue ("padsHearNotes", true);
+            keysLayout       = (launchpad::KeysLayout) juce::jlimit (0, launchpad::kNumKeysLayouts - 1, props->getIntValue ("keysLayout", 0));
             virtualLinn      = props->getBoolValue ("virtualLinn", false);
         }
 
@@ -84,6 +91,8 @@ namespace
             props->setValue ("brightnessLevel",  brightnessLevel);
             props->setValue ("padsMatchTheme",   padsMatchTheme);
             props->setValue ("padsFollow",       padsFollow);
+            props->setValue ("padsHearNotes",    padsHearNotes);
+            props->setValue ("keysLayout",       (int) keysLayout);
             props->setValue ("virtualLinn",      virtualLinn);
             props->saveIfNeeded();
         }
@@ -174,6 +183,26 @@ void ControllerHub::keepSettingsInMemory() { settingsInMemory = true; }
 bool ControllerHub::isPadsFollow()   { return registry().padsFollow; }
 bool ControllerHub::isVirtualLinn()  { return registry().virtualLinn; }
 
+bool ControllerHub::isPadsHearNotes() { return registry().padsHearNotes; }
+
+launchpad::KeysLayout ControllerHub::getKeysLayout() { return registry().keysLayout; }
+
+void ControllerHub::setKeysLayout (launchpad::KeysLayout l)
+{
+    auto& r = registry();
+    if (r.keysLayout == l) return;
+    r.keysLayout = l;
+    r.save();
+}
+
+void ControllerHub::setPadsHearNotes (bool on)
+{
+    auto& r = registry();
+    if (r.padsHearNotes == on) return;
+    r.padsHearNotes = on;
+    r.save();
+}
+
 void ControllerHub::setPadsFollow (bool on)
 {
     auto& r = registry();
@@ -211,7 +240,7 @@ void ControllerHub::setScrollNames (bool on)
     auto& r = registry();
     r.scrollNames = on;
     r.save();
-    if (! on && r.owner != nullptr) r.owner->stopTextScroll();
+    if (! on && r.owner != nullptr) r.owner->padText.clear();
 }
 
 void ControllerHub::setBrightnessLevel (int level)
@@ -262,6 +291,7 @@ ControllerHub::~ControllerHub()
     r.hubs.removeAllInstancesOf (this);
     if (r.owner == this)
         r.owner = r.hubs.isEmpty() ? nullptr : r.hubs.getLast();   // most recently loaded takes over
+    if (r.hubs.isEmpty()) r.transport.reset();   // not at process exit, when CoreMIDI may be gone
 }
 
 bool ControllerHub::isOwner() const { return registry().owner == this; }
@@ -360,6 +390,7 @@ void ControllerHub::openLaunchpad (const juce::MidiDeviceInfo& outInfo, launchpa
 {
     auto out = juce::MidiOutput::openDevice (outInfo.identifier);
     if (out == nullptr) return;
+    openTransportPort();   // now, so the host knows it before PLAY is pressed
 
     // The input port has the same name as the output on macOS; elsewhere
     // fall back to that model's preferred input port.
@@ -381,7 +412,7 @@ void ControllerHub::openLaunchpad (const juce::MidiDeviceInfo& outInfo, launchpa
     lpModel = model;
     lpModelAtomic.store (model);
     surface.setModel (model);
-    keysSounding.fill ({});
+    keysSounding.forget();
     padFifo.reset();
 
     for (const auto& msg : launchpad::openMessages (model))
@@ -389,7 +420,7 @@ void ControllerHub::openLaunchpad (const juce::MidiDeviceInfo& outInfo, launchpa
     forceFullFrame = true;
     deviceBrightness.store (-1);
     brightnessSent = -1;
-    scrollingUntil = 0.0;
+    padText.clear();
 
     if (inInfo.identifier.isNotEmpty())
     {
@@ -426,13 +457,6 @@ void ControllerHub::letGoOfPads()
     processor.getSequencer().setMutesWait (false, 1);
 }
 
-void ControllerHub::stopTextScroll()
-{
-    if (lpOut != nullptr && launchpad::supportsTextScroll (lpModel) && scrollingUntil > 0.0)
-        sendRaw (launchpad::stopTextScrollSysex (lpModel));
-    scrollingUntil = 0.0;
-}
-
 void ControllerHub::closeLaunchpad()
 {
     if (lpIn != nullptr)
@@ -444,14 +468,14 @@ void ControllerHub::closeLaunchpad()
     hwShiftDown = false;
     // The input is closed, so keysSounding is ours now: end any KEYS notes
     // still held so nothing hangs.
-    for (auto& k : keysSounding) endPad (k);
+    keysSounding.endAll (sendLive());
 
     if (lpOut != nullptr)
     {
         // Hand the device back (MK3: Live mode, which redraws its own LEDs;
         // older models: LEDs off and their default layout), with its own
-        // brightness and no scroll left running.
-        stopTextScroll();
+        // brightness.
+        padText.clear();
         if (brightnessSent >= 0 && deviceBrightness.load() >= 0)
             sendRaw (launchpad::brightnessSysex (lpModel, deviceBrightness.load()));
         brightnessSent = -1;
@@ -560,6 +584,27 @@ void ControllerHub::closeLinn()
     if (! virtualLinnActive) lastLinnWindow = {};
 }
 
+void ControllerHub::openTransportPort()
+{
+   #if JUCE_MAC || JUCE_LINUX
+    auto& r = registry();
+    if (r.transport == nullptr && ! settingsInMemory)
+        r.transport = juce::MidiOutput::createNewDevice ("Grid Theory Transport");
+   #endif
+}
+
+// Start or stop the host. Its own transport comes back to us as usual, so
+// nothing here assumes that the host listened.
+void ControllerHub::toggleHostPlay()
+{
+    openTransportPort();
+    if (auto* out = registry().transport.get())
+    {
+        const auto m = launchpad::mmcTransport (! processor.getSequencer().isPlaying());
+        out->sendMessageNow (juce::MidiMessage::createSysExMessage (m.data() + 1, (int) m.size() - 2));
+    }
+}
+
 void ControllerHub::sendRaw (const std::vector<uint8_t>& bytes)
 {
     if (lpOut == nullptr || bytes.size() < 3) return;
@@ -611,35 +656,19 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput* source, const ju
 
     if (isNote && launchpad::isGridPad (id))
     {
-        auto& sounding = keysSounding[(size_t) id];
-        endPad (sounding);   // a release, or a retrigger: end the old note first
+        keysSounding.end (id, sendLive());   // a release, or a retrigger: end the old note first
         // Shift + pad on a pad without dynamics picks the entry velocity.
         if (down && keysActive.load() && ! (hwShiftDown.load() && velocityPicker.load()))
         {
             if (chordKeys.load() && launchpad::padRow (id) >= 2)
-                for (int c = 0; c < 8; ++c) endPad (keysSounding[(size_t) launchpad::padId (1, c)]);
-            startPad (sounding, id, vel);
+                for (int c = 0; c < 8; ++c) keysSounding.end (launchpad::padId (1, c), sendLive());
+            keysSounding.start (id, keysChannel.load(), keysNotes[(size_t) id].load(), sendLive (vel));
         }
     }
 
     const auto scope = padFifo.write (1);
     if (scope.blockSize1 + scope.blockSize2 == 0) return;
     padBuf[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { id, down, vel };
-}
-
-void ControllerHub::startPad (Sounding& s, int id, float velocity)
-{
-    s.notes   = keysNotes[(size_t) id].load();
-    s.channel = keysChannel.load();
-    for (int i = 0; i < 8; ++i)
-        if (const int n = (int) ((s.notes >> (8 * i)) & 0xFF); n < 128) processor.injectLiveNote (s.channel, n, velocity, true);
-}
-
-void ControllerHub::endPad (Sounding& s)
-{
-    for (int i = 0; i < 8; ++i)
-        if (const int n = (int) ((s.notes >> (8 * i)) & 0xFF); n < 128) processor.injectLiveNote (s.channel, n, 0.0f, false);
-    s.notes = kNoNotes;
 }
 
 // Switches that turn a KEYS press into something other than a note.
@@ -741,6 +770,11 @@ void ControllerHub::virtualLinn (const linnstrument::InEvent& e)
     if (virtualLinnEvents.size() < 256) virtualLinnEvents.push_back (e);
 }
 
+void ControllerHub::liveNote (int channel, int note, float velocity, bool on)
+{
+    processor.injectLiveNote (channel, note, velocity, on);
+}
+
 void ControllerHub::setVirtualActive (bool on)
 {
     if (virtualActive == on) return;
@@ -749,7 +783,7 @@ void ControllerHub::setVirtualActive (bool on)
     if (! on)
     {
         // End anything the mouse was holding in KEYS.
-        for (auto& k : virtualSounding) endPad (k);
+        virtualSounding.endAll (sendLive());
         // Deliver what is queued (the panel releases its latched pads just
         // before this): dropping it would leave SHIFT / CLEAR / a hold stuck
         // in the surface, which the hardware shares.
@@ -767,14 +801,13 @@ void ControllerHub::virtualPad (int id, bool down, float vel)
     {
         // A mouse click has no dynamics: the entry velocity, like a Mini MK3.
         vel = down ? (float) registry().entryVelocity.load() / 127.0f : 0.0f;
-        auto& sounding = virtualSounding[(size_t) id];
-        endPad (sounding);
+        virtualSounding.end (id, sendLive());
         const bool picking = (virtualShiftDown || hwShiftDown.load()) && velocityPicker.load();
         if (down && keysActive.load() && ! picking)
         {
             if (chordKeys.load() && launchpad::padRow (id) >= 2)
-                for (int c = 0; c < 8; ++c) endPad (virtualSounding[(size_t) launchpad::padId (1, c)]);
-            startPad (sounding, id, vel);
+                for (int c = 0; c < 8; ++c) virtualSounding.end (launchpad::padId (1, c), sendLive());
+            virtualSounding.start (id, keysChannel.load(), keysNotes[(size_t) id].load(), sendLive (vel));
         }
     }
     if (virtualEvents.size() < 256) virtualEvents.push_back ({ id, down, vel });
@@ -830,6 +863,7 @@ launchpad::Context ControllerHub::buildContext()
     c.recArmed     = seq.isRecordArmed();
     c.muted        = paramValue (processor, "globalMute") > 0.5f;
     c.fill         = paramValue (processor, "fill") > 0.5f;
+    c.hearNotes    = registry().padsHearNotes;
     c.canUndo      = processor.canUndo();
     c.canRedo      = processor.canRedo();
     c.seqOn        = proj.blockSequencerEnabled;
@@ -866,6 +900,7 @@ launchpad::Context ControllerHub::buildContext()
     // One pulse cycle per two beats at the current tempo.
     const double beats = juce::Time::getMillisecondCounterHiRes() / 60000.0 * seq.getLastKnownBpm();
     c.pulse = (float) std::fmod (beats * 0.5, 1.0);
+    c.nowMs = juce::Time::getMillisecondCounterHiRes();
     return c;
 }
 
@@ -884,6 +919,7 @@ void ControllerHub::updateLaunchpad()
     virtualEvents.clear();
     cmds.clear();
     surface.setFollowing (registry().padsFollow);
+    surface.setKeysLayout (registry().keysLayout);
     bool anyPress = false;
     if (n > 0)
     {
@@ -897,28 +933,20 @@ void ControllerHub::updateLaunchpad()
         }
     }
     setPadsFollow (surface.isFollowing());      // its own button was pressed
+    setKeysLayout (surface.getKeysLayout());    // or a SCALE pad
     for (const auto& c : cmds) apply (c);
     processor.getSequencer().setHoldFx (surface.heldFx(), 1);
     processor.getSequencer().setMutesWait (surface.holdsMutes(), 1);
 
-    // ---- Text: name what changed, on models that scroll text ----
-    // A press ends a running scroll so it never sits over the pads being
-    // used; the press that changed the view then starts the new one.
+    // ---- Text: name what changed ----
+    // A press ends it, so it never sits over the pads being used; the press
+    // that changed the view then brings up the new one.
     const double now = juce::Time::getMillisecondCounterHiRes();
-    if (scrollingUntil > 0.0 && (anyPress || now > scrollingUntil))
+    if (anyPress) padText.clear();
+    if (auto said = surface.takeAnnouncement(); ! said.empty() && registry().scrollNames)
     {
-        if (anyPress) stopTextScroll();
-        scrollingUntil = 0.0;
-    }
-    const auto said = surface.takeAnnouncement();
-    if (! said.empty() && lpOut != nullptr && launchpad::supportsTextScroll (lpModel) && registry().scrollNames)
-    {
-        const auto col = launchpad::Rgb { 127, 127, 127 };
-        sendRaw (launchpad::textScrollSysex (lpModel, said, false, kScrollSpeed, launchpad::rgbColourSpec (col)));
-        // Long enough for the text to leave the surface (a character is a
-        // few pads wide; the references do not give the font), after which
-        // a press no longer needs to send a stop.
-        scrollingUntil = now + 1000.0 * (said.size() * 6.0 + 9.0) / kScrollSpeed + 500.0;
+        padText = std::move (said);
+        padTextStart = now;
     }
 
     // ---- Output: render, then send only the LEDs that changed ----
@@ -940,8 +968,9 @@ void ControllerHub::updateLaunchpad()
         keysActive.store (keys);
         velocityPicker.store (ctx.velocityPicker);
     }
-    lastFrame = frame;
+    lastFrame = frame;   // the on-screen pads: they have the name above them
     if (lpOut == nullptr) return;
+    if (! launchpad::drawText (frame, padText, now - padTextStart, { 127, 127, 127 })) padText.clear();
     for (const auto& msg : launchpad::ledUpdateMessages (lpModel, sentFrame, frame, forceFullFrame))
         sendRaw (msg);
     sentFrame = frame;
@@ -1313,11 +1342,20 @@ void ControllerHub::apply (const Command& c)
             setParam (processor, "globalMute", paramValue (processor, "globalMute") < 0.5f);
             break;
 
+        case T::TogglePlay:
+            toggleHostPlay();
+            break;
+
         case T::SetFill:
             setParam (processor, "fill", c.flag);
             break;
 
+        case T::ToggleHear:
+            setPadsHearNotes (! isPadsHearNotes());
+            break;
+
         case T::Audition:
+            if (! isPadsHearNotes()) break;
             processor.auditionNote (juce::jlimit (1, 16, proj.acts[(size_t) act].midiChannel),
                                     c.pitch, c.velocity);
             break;
@@ -1358,6 +1396,10 @@ void ControllerHub::apply (const Command& c)
             });
             break;
         }
+
+        case T::SetStepTrig:
+            edit ("lp-note", [&] (Act& a) { a.steps[(size_t) step].trig = c.trig; });
+            break;
 
         case T::SetStepParam:
             edit ("lp-note", [&] (Act& a)
