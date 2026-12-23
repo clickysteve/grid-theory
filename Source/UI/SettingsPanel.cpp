@@ -56,6 +56,32 @@ namespace
         std::function<void()> onClick;
     };
 
+    // A row with a slider in place of the value, for things set by ear.
+    struct SliderRow : public juce::Component, public juce::SettableTooltipClient
+    {
+        SliderRow (juce::String l, double lo, double hi, const juce::String& suffix) : label (std::move (l))
+        {
+            slider.setSliderStyle (juce::Slider::LinearBar);
+            slider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 0, 0);
+            slider.setRange (lo, hi, 1.0);
+            slider.setTextValueSuffix (suffix);
+            slider.setDoubleClickReturnValue (true, lo);
+            slider.onValueChange = [this] { if (onChange) onChange ((int) slider.getValue()); };
+            addAndMakeVisible (slider);
+        }
+        void resized() override { slider.setBounds (getLocalBounds().removeFromRight (juce::jmin (260, getWidth() / 2)).reduced (10, juce::jmax (0, (getHeight() - 26) / 2))); }
+        void paint (juce::Graphics& g) override
+        {
+            const auto r = getLocalBounds().withRight (slider.getX()).reduced (10, 0);
+            g.setColour (textPrimary);
+            g.setFont (ui::fontToFit (ui::Role::Ui, 15.0f, false, label, r.getWidth()));
+            g.drawText (label, r, juce::Justification::centredLeft);
+        }
+        juce::String label;
+        juce::Slider slider;
+        std::function<void (int)> onChange;
+    };
+
     // -----------------------------------------------------------------------
     // PresetsTab
     // -----------------------------------------------------------------------
@@ -177,6 +203,7 @@ namespace
                          juce::String::fromUTF8 ("\xe2\x80\x94"))
         {
             addAndMakeVisible (outRow);
+            addAndMakeVisible (lateRow);
             addAndMakeVisible (instrRow);
             addAndMakeVisible (notesRow);
             addAndMakeVisible (inChRow);
@@ -192,6 +219,8 @@ namespace
             auto r = getLocalBounds().reduced (12);
             r.removeFromTop (8);
             outRow  .setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
+            lateRow .setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
             instrRow.setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
@@ -276,6 +305,11 @@ namespace
             autoRow.onClick = [this] { processor.resetLiveMods(); refresh(); };
 
             outRow  .onClick = makeOutAction;
+            lateRow.onChange = [this] (int ms) { processor.setMidiOutDelayMs (ms); };
+            for (juce::SettableTooltipClient* t : { (juce::SettableTooltipClient*) &lateRow, (juce::SettableTooltipClient*) &lateRow.slider })
+                t->setTooltip ("Grid Theory sends to this device itself, so Logic's plug-in delay compensation "
+                               "cannot hold those notes back with the rest of the song. If the device plays early, "
+                               "turn this up until it sits right. Double-click for none.");
             inChRow .onClick = makeChAction;
             learnRow.onClick = makeLearnAction;
         }
@@ -288,6 +322,8 @@ namespace
             for (const auto& d : juce::MidiOutput::getAvailableDevices())
                 if (d.identifier == curId) { outVal = d.name; break; }
             outRow.setValue (outVal);
+            lateRow.slider.setValue (processor.getMidiOutDelayMs(), juce::dontSendNotification);
+            lateRow.slider.setEnabled (curId.isNotEmpty());
             const auto instr = processor.getProject().instrument;
             instrRow.setValue (instr.isEmpty() ? juce::String ("None") : instr);
 
@@ -312,6 +348,7 @@ namespace
         GridTheoryProcessor& processor;
         GridTheoryEditor& editor;
         ClickRow outRow, instrRow, notesRow, inChRow, learnRow, autoRow;
+        SliderRow lateRow { "Send later, to line up with Logic", 0.0, (double) GridTheoryProcessor::kMaxMidiOutDelayMs, " ms" };
     };
 
     // -----------------------------------------------------------------------
@@ -744,9 +781,17 @@ namespace
             explainRow .onClick = [this] { ui::setExplainNotes (! ui::explainNotes()); refresh(); };
             linesRow   .onClick = [this]
             {
-                ui::setStepLines (ui::stepLines() % 4 + 1);   // off, 2, 3, 4
-                editor.repaint();
-                refresh();
+                juce::PopupMenu menu;
+                juce::Component::SafePointer<DisplayTab> safe (this);
+                for (int n = 1; n <= 4; ++n)
+                    menu.addItem (n == 1 ? juce::String ("Off") : juce::String (n) + " parts", true, juce::jmax (1, ui::stepLines()) == n, [safe, n]
+                    {
+                        if (safe == nullptr) return;
+                        ui::setStepLines (n);
+                        safe->editor.repaint();
+                        safe->refresh();
+                    });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&linesRow));
             };
             gapsRow    .onClick = [this]
             {
@@ -756,15 +801,19 @@ namespace
             };
             scaleRow   .onClick = [this]
             {
-                // Cycle 100 -> 115 -> 130 -> 150 -> 100. The editor scales
-                // its whole content (fonts included) and grows the window.
-                float s = editor.getUiScale();
-                float next = s < 1.07f ? 1.15f
-                           : s < 1.22f ? 1.30f
-                           : s < 1.40f ? 1.50f
-                                       : 1.00f;
-                editor.setUiScale (next);
-                refresh();
+                // The editor scales its whole content (fonts included) and
+                // grows the window.
+                juce::PopupMenu menu;
+                juce::Component::SafePointer<DisplayTab> safe (this);
+                const int now = juce::roundToInt (editor.getUiScale() * 100.0f);
+                for (int pc : { 100, 115, 130, 150 })
+                    menu.addItem (juce::String (pc) + "%", true, now == pc, [safe, pc]
+                    {
+                        if (safe == nullptr) return;
+                        safe->editor.setUiScale ((float) pc / 100.0f);
+                        if (safe != nullptr) safe->refresh();
+                    });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&scaleRow));
             };
             refresh();
         }
@@ -814,13 +863,13 @@ namespace
     private:
         GridTheoryEditor& editor;
         ClickRow auditionRow { "Audition on click",          "On"  };
-        ClickRow pageRow     { "Block page follows playhead","Off" };
-        ClickRow actRow      { "Grid follows active Act",    "Off" };
+        ClickRow pageRow     { "Block strip: turn to the page that is playing", "Off" };
+        ClickRow actRow      { "Grid: show the Act that is playing", "Off" };
         ClickRow clickRow    { "Click on a note",            "Removes it" };
         ClickRow explainRow  { "Explain a note when the mouse rests on it", "On" };
         ClickRow linesRow    { "Lines inside steps (note ends snap)", "Off" };
         ClickRow gapsRow     { "Mark the silence after short notes", "Off" };
-        ClickRow scaleRow    { "UI scale (click to cycle)",  "100%" };
+        ClickRow scaleRow    { "UI scale",                   "100%" };
         ClickRow themeRow    { "Theme",                      "Stage" };
         PaletteRow paletteRow { editor };
     };

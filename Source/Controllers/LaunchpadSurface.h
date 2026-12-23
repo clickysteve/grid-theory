@@ -204,7 +204,8 @@ struct Command
         ToggleChordTrack, // act
         SetOctave,      // act, value = octaveTranspose
         SetActRate,     // act, value = seqRateDivision
-        SetBlockCell,   // value = block, step = cell, arg = Act index / kBlockCellEmpty / kBlockCellBlank
+        SetBlockCell,   // value = block, step = cell, arg = Act index / kBlockCellEmpty / kBlockCellBlank;
+                        // flag = take the Act out, which can shorten the Block (removeBlockCell)
         SetBlockLength, // value = block, arg = cells
         SetEntryVelocity // value = 1..127: what pads without dynamics enter notes at
         , ToggleLaneMute // act, value = drum lane, flag = wait for the others
@@ -347,6 +348,7 @@ public:
         return shiftHeld && c.velocityPicker && (view == View::Step || view == View::Keys || view == View::Chords);
     }
     bool  isFollowing() const { return follow; }
+    void  setFollowing (bool on) { follow = on; }
     bool  isShiftHeld() const { return shiftHeld; }
 
     // Per tick, before handle/render: recentres on Act changes, applies

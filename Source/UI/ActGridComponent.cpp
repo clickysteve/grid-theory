@@ -11,6 +11,7 @@
 #include "../Palette.h"
 #include "../ChanceHash.h"
 #include "../StepExplain.h"
+#include "../Generators.h"
 
 using namespace gridtheory;
 
@@ -348,6 +349,68 @@ void ActGridComponent::paintVoiceMarks (juce::Graphics& g)
     cap (voiceMarks.velocity, juce::Colour (0xFF5AC8FA), false);
 }
 
+// Where the sweep line is, or a constant while there is none.
+int ActGridComponent::sweepX() const
+{
+    const int local = playheadStep - pageStep0();
+    if (! transportActive || ui::theme().oneBit || local < 0 || local >= colCount()) return -1;
+    const int cw = (gridArea().getWidth() - labelColumnWidth()) / colCount();
+    return labelColumnWidth() + local * cw + (int) (playheadPhase * (float) cw);
+}
+
+// Something on the grid blinks for as long as this is true.
+bool ActGridComponent::blinks() const
+{
+    for (const auto& l : project.acts[(size_t) currentActIndex].drum.lanes)
+        if (l.muteQueued) return true;
+    return false;
+}
+
+// Changes whenever the grid would be drawn differently (FNV-1a).
+juce::uint64 ActGridComponent::lookSignature() const
+{
+    const auto& a = project.acts[(size_t) currentActIndex];
+    juce::uint64 h = stepsSignature (a.steps);
+    auto mix = [&h] (juce::int64 v) { h = (h ^ (juce::uint64) v) * 1099511628211ull; h ^= h >> 29; };
+    auto mixF = [&mix] (float f) { mix (juce::roundToInt (f * 10000.0f)); };
+
+    for (int v : { currentActIndex, currentActPage, (int) a.mode, (int) a.scale, a.key, a.octaveTranspose, a.length,
+                   a.gridSplit, a.seqRateDivision, (int) a.transportMode, a.chordFollow, a.chanceLoop, (int) a.chanceSeed,
+                   a.arp.octaveRange, (int) a.arp.pattern, a.arp.rateDivision, (int) a.chord.voicing, a.chord.rootOctave,
+                   project.pitchedVisibleRows, project.chordTrackAct, project.chordAssistOn ? 1 : 0,
+                   project.chordAssistVoicing, project.chordAssistInversion,
+                   ui::themeIndex(), ui::stepLines(), ui::showNoteGaps() ? 1 : 0 })
+        mix (v);
+    for (int p : heldChordPitches) mix (p);
+    for (const auto& l : a.drum.lanes)
+    {
+        mix (l.name.hashCode64());
+        for (int v : { l.midiNote, (int) l.colourARGB, l.length, l.rateNum, l.rateDen, l.turn,
+                       (l.muted ? 1 : 0) | (l.soloed ? 2 : 0) | (l.genLocked ? 4 : 0) | (l.muteQueued ? 8 : 0) }) mix (v);
+        mixF (l.swing);
+        mixF (l.velocityScale);
+    }
+    for (const auto& c : a.ccLanes)
+    {
+        mix (c.cc * 2 + (c.glide ? 1 : 0));
+        for (auto v : c.values) mix (v);
+    }
+    for (int v : { a.loops.rhythmLen, a.loops.pitchLen, a.loops.velLen, a.loops.perStep ? 1 : 0 }) mix (v);
+    for (const auto& c : a.canon)
+        for (int v : { c.on ? 1 : 0, c.delaySteps, c.rateNum, c.rateDen, c.reverse ? 1 : 0, c.invert ? 1 : 0, c.transpose }) mix (v);
+    mixF (a.motion.drift); mixF (a.motion.density); mix (a.motion.turn); mix (a.motion.pathOn ? 1 : 0);
+    for (auto v : a.motion.path) mix (v);
+    for (const auto& r : a.motion.rules) { mix (r.every); mix ((int) r.action); mix ((int) r.where); }
+    mixF (a.microTiming);
+    if (const int t = project.chordTrackAct; t >= 0 && t < (int) project.acts.size() && t != currentActIndex)
+    {
+        const auto& track = project.acts[(size_t) t];
+        mix ((juce::int64) stepsSignature (track.steps));
+        for (int v : { track.length, track.key, (int) track.scale, track.seqRateDivision }) mix (v);
+    }
+    return h;
+}
+
 juce::Rectangle<int> ActGridComponent::playheadRegion() const
 {
     int local = playheadStep - pageStep0();
@@ -360,28 +423,42 @@ juce::Rectangle<int> ActGridComponent::playheadRegion() const
 
 void ActGridComponent::timerCallback()
 {
-    // Low-rate full repaint as a safety net (held-chord banner, edits made
-    // from menus/settings that don't repaint explicitly). Between full
-    // paints, only the playhead region repaints — at 60fps that keeps the
-    // sweep glassy without burning a whole-grid paint per frame.
-    if (--fullRepaintCountdown <= 0)
+    // A whole-grid paint is by far the most expensive thing this plugin does,
+    // and every open window pays for its own. So the grid is only painted
+    // again when something it shows has changed. Edits from menus, the host
+    // or a controller do not all call repaint(): a signature of the Act,
+    // looked at 7.5 times a second, notices those. Every two seconds it is
+    // painted regardless, in case something is missing from the signature.
+    ++timerTicks;
+    if (timerTicks % 8 == 0)
     {
-        fullRepaintCountdown = 8;
-        lastPlayheadRepaint = playheadRegion();
-        repaint();
-        return;
+        const auto look = lookSignature();
+        if (look != lastLook || blinks() || timerTicks >= 120)
+        {
+            lastLook   = look;
+            timerTicks = 0;
+            lastPlayheadRepaint = playheadRegion();
+            lastSweepX = sweepX();
+            repaint();
+            return;
+        }
     }
 
-    auto now = playheadRegion();
+    const auto now = playheadRegion();
+    const int  x   = sweepX();
     if (now != lastPlayheadRepaint)
     {
         repaint (lastPlayheadRepaint.getUnion (now));
         lastPlayheadRepaint = now;
     }
-    else if (transportActive && ! now.isEmpty())
+    else if (transportActive && ! now.isEmpty() && x != lastSweepX)
     {
-        repaint (now);   // phase moved within the same column
+        // Within the column only the sweep line moves. The 1-bit themes have
+        // none: their column is lit as a whole and stays as it is.
+        repaint (juce::Rectangle<int>::leftTopRightBottom (juce::jmin (x, lastSweepX) - 6, now.getY(),
+                                                           juce::jmax (x, lastSweepX) + 6, now.getBottom()));
     }
+    lastSweepX = x;
 }
 
 juce::Rectangle<int> ActGridComponent::gridArea() const
@@ -1377,6 +1454,17 @@ void ActGridComponent::paint (juce::Graphics& g)
                 oneBitPlayheadCol = juce::Rectangle<int>::leftTopRightBottom (x + 1, gridTop, right, gridTop + rc * rh);
                 g.setColour (ui::theme().playheadFill);
                 g.fillRect (oneBitPlayheadCol);
+                // The rows still have to be told apart inside it: the same
+                // rules as beside it, cut out in the paper colour.
+                g.setColour (ui::theme().gridBg);
+                const auto scaleDef = scaleDefinition (act.scale);
+                const bool pitched  = act.mode == Mode::Poly || act.mode == Mode::Mono || act.mode == Mode::Arp;
+                for (int r = 1; r < rc; ++r)
+                {
+                    const int row    = rc - 1 - r + rowScrollOffset;       // the one above this line's lower row
+                    const bool tonic = pitched && ((row % scaleDef.count) + scaleDef.count) % scaleDef.count == 0;
+                    g.fillRect (oneBitPlayheadCol.getX(), gridTop + r * rh - (tonic ? 1 : 0), oneBitPlayheadCol.getWidth(), tonic ? 2 : 1);
+                }
             }
             else
             {
@@ -1502,6 +1590,7 @@ void ActGridComponent::paint (juce::Graphics& g)
             auto startRect = cellBounds (visFrom, row);
             auto endRect   = cellBounds (visTo, row);
             auto rect = startRect.getUnion (endRect);
+            if (! clip.intersects (rect.expanded (3))) continue;
 
             // Colour varies by mode; Drum further varies per lane (with
             // per-lane overrides from DrumLane.colourARGB).
@@ -2226,7 +2315,7 @@ void ActGridComponent::mouseMove (const juce::MouseEvent& e)
             }
         }
     }
-    setMouseCursor (juce::MouseCursor::NormalCursor);
+    setMouseCursor (e.mods.isAltDown() ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor);
 }
 
 void ActGridComponent::setBaseOctave (int newBase)
@@ -2349,6 +2438,8 @@ std::vector<int> ActGridComponent::chordAssistRowOffsets() const
 
 void ActGridComponent::mouseDown (const juce::MouseEvent& e)
 {
+    if (onPress && onPress (e)) return;
+
     auto& act = project.acts[(size_t) currentActIndex];
 
     if (chordStripArea().contains (e.getPosition()))
@@ -2539,7 +2630,7 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
 
             juce::PopupMenu menu;
             menu.addSectionHeader ("Note");
-            menu.addItem ("Inspect (every setting)   Return", [safe = juce::Component::SafePointer<ActGridComponent> (this)]
+            menu.addItem ("Inspect (every setting)", [safe = juce::Component::SafePointer<ActGridComponent> (this)]
             {
                 if (safe != nullptr && safe->onInspect) safe->onInspect();
             });
@@ -2640,7 +2731,7 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
             }
 
             if (act.mode != Mode::Chord)
-                menu.addItem ("Pin: Dice and the random tools leave it alone   P", true, noteSnapshot.pinned,
+                menu.addItem ("Pin: Generate and the random tools leave it alone", true, noteSnapshot.pinned,
                     [editNote] { editNote ([] (Note& nn) { nn.pinned = ! nn.pinned; }); });
 
             menu.addSeparator();
@@ -2679,7 +2770,14 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
     // on, a left-drag only ever removes. It also comes before the
     // selection-dismissal branch below, because that branch returns early —
     // going through it first would eat the entire first rub after a marquee.
-    if (eraserArmed && ! e.mods.isRightButtonDown())
+    // Option does the same without arming anything (Logic keeps the E key to
+    // itself). Not on a note's end: there Option means "free of the grid".
+    auto grabsEnd = [&]
+    {
+        const auto c = findCoveringNote (col, row);
+        return c.isValid() && onNoteEnd (e.x, act, act.steps[(size_t) (c.originStep + pageStep0())].notes[(size_t) c.noteIdx], c.originStep, row);
+    };
+    if ((eraserArmed || (e.mods.isAltDown() && ! grabsEnd())) && ! e.mods.isRightButtonDown())
     {
         if (hasSelection())
             clearSelection();
@@ -3309,7 +3407,7 @@ void ActGridComponent::togglePin()
     const bool range = getSelectedSteps (from, to);
     if (! range)
     {
-        if (f.step < 0 || f.noteIdx < 0) { flash ("Shift-click a note first, then press P to pin it"); return; }
+        if (f.step < 0 || f.noteIdx < 0) { flash ("Shift-click a note first, or right-click one and choose Pin"); return; }
         from = to = f.step;
     }
     auto& steps = project.acts[(size_t) currentActIndex].steps;
@@ -3491,6 +3589,19 @@ void ActGridComponent::showSelectionMenu (juce::Point<int> screenPos, int clickA
         clearSelection();
     });
 
+    {
+        const auto& loop = project.acts[(size_t) actAtOpen];
+        const int g = rhythmLength (loop) % gridSplitOf (loop) == 0 ? gridSplitOf (loop) : 1;
+        const bool on = loop.holdLen > 0;
+        menu.addItem (on ? "Stop looping steps" : "Loop these steps until I stop it", true, on, [this, actAtOpen, on, from, to, g]
+        {
+            ScopedStateLock sl (stateLock);
+            auto& a = project.acts[(size_t) actAtOpen];
+            a.holdFrom = from / g;
+            a.holdLen  = on ? 0 : to / g - from / g + 1;
+        });
+    }
+
     menu.addSeparator();
     menu.addItem ("Deselect", [this] { clearSelection(); });
 
@@ -3617,7 +3728,7 @@ void ActGridComponent::showDrumLaneMenu (int laneIdx, juce::Point<int> screenPos
                       notifyGridChanged();
                   });
 
-    menu.addItem ("Keep when generating (Dice leaves it alone)", true, lane.genLocked,
+    menu.addItem ("Keep when generating (Generate leaves it alone)", true, lane.genLocked,
                   [this, laneIdx] {
                       if (onBeginEdit) onBeginEdit();
                       { ScopedStateLock sl (stateLock);

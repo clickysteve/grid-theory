@@ -545,6 +545,8 @@ enum MapDrum { kMapKick = 0, kMapSnare, kMapHats, kMapOpen, kMapPerc, kNumMapDru
 
 constexpr int kNumMusePositions = 40;      // OFF, ON, C1/2, C1, C2, C4, C8, C3, C6, B1..B31
 
+enum MelodyShape { kShapeFree = 0, kShapeRise, kShapeFall, kShapeArch, kShapeDip, kNumMelodyShapes };
+
 struct GenSettings
 {
     juce::uint32 seed       = 1;
@@ -560,6 +562,14 @@ struct GenSettings
     float melSmooth    = 0.5f;       // 0 = leaps allowed .. 1 = stepwise
     int   melFollowAct = -1;         // Act whose chords to follow, -1 = none
     float melPhrase    = 0.5f;       // 0 = free-running .. 1 = motif, answer, cadence
+    // At these values the line is what the settings above make it.
+    float melLong      = 0.5f;       // note length: 0 = short .. 1 = held to the next note
+    float melSync      = 0.0f;       // 0 = on the beat .. 1 = off it
+    float melAccent    = 0.5f;       // 0 = all as loud .. 1 = strong accents
+    float melRepeat    = 0.0f;       // how often a note is played again before moving on
+    int   melShape     = 0;          // MelodyShape: where the line heads
+    int   melNotes     = 8;          // how many different notes of the scale, 8 = all
+    float bassMove     = 0.5f;       // bass: 0 = the root only .. 1 = walks about
 
     // Acid (Mono): density, range and octave are shared with the melody.
     float acidSlide    = 0.35f;      // how many notes slide into the next

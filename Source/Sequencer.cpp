@@ -85,7 +85,7 @@ void Sequencer::bankPasses (double atPpq)
 
 // The host's cycle starts over. With SEQ off the position still counts from
 // the top of the song, so take off what it will count again.
-void Sequencer::wrapSoftly (double loopStart, double loopEnd)
+void Sequencer::wrapSoftly (double loopStart, double loopEnd, juce::MidiBuffer& midi)
 {
     auto& act = project.acts[(size_t) activeActIndex.load()];
     const bool played = sectionPlayed;
@@ -94,6 +94,52 @@ void Sequencer::wrapSoftly (double loopStart, double loopEnd)
     resetPlayState (! project.loopRestartsTrigs);
     if (played && ! blocksDrive() && &act == &project.acts[(size_t) activeActIndex.load()])
         act.passBase -= passesBegun (act, actAnchorPpq, loopStart);
+    joinBlock (loopStart, midi);
+}
+
+// Playback starts at `ppq`, which need not be where a Block cell begins. Enter
+// the cell that is already under way there, or the first Act would play (and
+// show) until the next cell came round.
+void Sequencer::joinBlock (double ppq, juce::MidiBuffer& midi)
+{
+    if (! blocksDrive()) return;
+    const int b = activeBlockIndex.load();
+    const auto& block = project.blocks[(size_t) b];
+    if (block.freeze) return;
+    const double cellPpq = blockCellPpq (block, bars.barPpq);
+    const double at = (ppq - blockAnchorPpq) / cellPpq;
+    const int last = (int) std::ceil (at - 1.0e-9) - 1;            // began before ppq
+    if (last < 0) return;
+
+    // On a cell line, the window enters that cell itself. All it needs is what
+    // an empty one carries on from.
+    if (at - last > 1.0 - 1.0e-9)
+        if (auto walk = blockWalk; block.cells[(size_t) walk.at (block, b, walkSalt(), last + 1)].actIndex != kBlockCellEmpty) return;
+
+    int from = -1, cellNow = 0;
+    for (int raw = juce::jmax (0, last - 63); raw <= last; ++raw)
+    {
+        cellNow = blockWalk.at (block, b, walkSalt(), raw);
+        if (block.cells[(size_t) cellNow].actIndex != kBlockCellEmpty) from = raw;
+    }
+    if (from >= 0) enterBlockCell (blockAnchorPpq + from * cellPpq, 0, midi);
+    currentBlockCell = cellNow;
+    blockWalk.raw = -1;                                            // it only looked back
+}
+
+// The step under the playhead right after a start: no step line has passed
+// yet, so the walk has not published one, and the screen would show step 1
+// until it did.
+void Sequencer::publishJoined()
+{
+    if (silentCell) return;
+    if (project.noteInput == Project::NoteInput::Step && ! recordArmed.load (std::memory_order_relaxed)) return;
+    const auto& act = project.acts[(size_t) activeActIndex.load()];
+    const int raw = (int) std::floor (actStepPos.load (std::memory_order_relaxed) + 1.0e-9);
+    if (raw <= currentActRaw.load()) return;
+    currentActStep = juce::jlimit (0, 63, rhythmStepAt (act, raw));
+    currentActRaw  = raw;
+    heardPass.store (placeAt (act, raw, 1.0).pass, std::memory_order_relaxed);
 }
 
 // The musical half of reset(): positions, anchors, trig history, LFO phase,
@@ -833,7 +879,7 @@ void Sequencer::playBlock (juce::MidiBuffer& outputMidi, int numSamples, juce::A
                            || (! loopWrapContinuing && ! loopWrapAtEdge
                                && ppqPosition < lastBlockStartPpq - 0.01);
     if (loopWrapAtEdge)
-        wrapSoftly (hostLoopStart, hostLoopEnd);
+        wrapSoftly (hostLoopStart, hostLoopEnd, outputMidi);
     if (rewoundOrRestarted)
     {
         // Flush anything still sounding BEFORE reset() throws its scheduled
@@ -878,6 +924,7 @@ void Sequencer::playBlock (juce::MidiBuffer& outputMidi, int numSamples, juce::A
     }
 
     samplesPerQuarter = sampleRate * 60.0 / bpm;
+    if (rewoundOrRestarted) joinBlock (ppqPosition, outputMidi);
 
     // Scan window. During CONTINUOUS playback the left edge is carried over
     // from the previous window's end, so consecutive windows tile the
@@ -936,7 +983,7 @@ void Sequencer::playBlock (juce::MidiBuffer& outputMidi, int numSamples, juce::A
                                             hostLoopEnd - hostLoopStart);
         renderStretch (windowStart, hostLoopEnd, ppqPosition, bpm,
                        numSamples, globalMute, true, outputMidi, externalOnlyMidi);
-        wrapSoftly (hostLoopStart, hostLoopEnd);
+        wrapSoftly (hostLoopStart, hostLoopEnd, outputMidi);
         const double origin2 = hostLoopStart - (hostLoopEnd - ppqPosition);
         windowEnd = hostLoopStart + juce::jmax (0.0, overflow - keyMargin);
         renderStretch (hostLoopStart, windowEnd, origin2, bpm,
@@ -948,6 +995,7 @@ void Sequencer::playBlock (juce::MidiBuffer& outputMidi, int numSamples, juce::A
         renderStretch (windowStart, windowEnd, ppqPosition, bpm,
                        numSamples, globalMute, false, outputMidi, externalOnlyMidi);
     }
+    if (rewoundOrRestarted || loopWrapAtEdge || lastBlockWrappedLoop) publishJoined();
 
     // Transport edge: emit MIDI Start when we first report "playing".
     if (externalOnlyMidi != nullptr && ! wasPlayingLastBlock)
@@ -1471,6 +1519,11 @@ void Sequencer::onBlockCellAdvance (double basePpq, int sampleOffset, juce::Midi
         songCellBarsElapsed  += blockCellPpq (blkCount, bars.barPpq) / bars.barPpq;
     }
 
+    enterBlockCell (basePpq, sampleOffset, midi);
+}
+
+void Sequencer::enterBlockCell (double basePpq, int sampleOffset, juce::MidiBuffer& midi)
+{
     // Which cell arrived? Derived HERE, anchor-relative, using the (possibly
     // just-switched) active Block — a song-driven switch above re-anchored
     // the layer at this very boundary, so the new Block enters at raw cell 0.

@@ -20,6 +20,7 @@
 
 #include <JuceHeader.h>
 #include "../Controllers/ControllerHub.h"
+#include "VirtualLinnStrument.h"
 
 namespace gridtheory
 {
@@ -29,27 +30,34 @@ class VirtualLaunchpad : public juce::Component, public juce::SettableTooltipCli
 public:
     std::function<void()> onClose;
 
-    explicit VirtualLaunchpad (ControllerHub& h) : hub (h)
+    std::function<void()> onWidthChanged;       // a LinnStrument is wider
+
+    explicit VirtualLaunchpad (ControllerHub& h) : hub (h), linn (h)
     {
         latched.fill (false);
         frameShown.fill ({});
 
-        modelBox.addItem ("Mini MK3", 1);
-        modelBox.addItem ("X", 2);
-        modelBox.addItem ("Pro MK3", 3);
-        modelBox.setTooltip ("Which Launchpad layout to show while none is plugged in. "
-                             "The Mini MK3 and X share a layout; the Pro MK3 adds a column "
-                             "and two rows of buttons.");
+        modelBox.setTooltip ("Which controller to show. The Mini MK3 and X share a layout; the Pro MK3 adds a "
+                             "column and two rows of buttons. The LinnStrument is shown as Grid Theory's step grid.");
         modelBox.onChange = [this]
         {
             using launchpad::Model;
             const int id = modelBox.getSelectedId();
-            ControllerHub::setVirtualModel (id == 3 ? Model::ProMk3 : id == 2 ? Model::X : Model::MiniMk3);
+            if (id <= 0) return;
             releaseLatched();
-            resized();
-            repaint();
+            linn.letGo();
+            if (id >= kLinn128) ControllerHub::setLinnSize (id == kLinn200 ? linnstrument::Size::Linn200 : linnstrument::Size::Linn128);
+            else if (id != kMine) ControllerHub::setVirtualModel (id == 3 ? Model::ProMk3 : id == 2 ? Model::X : Model::MiniMk3);
+            ControllerHub::setVirtualLinn (id >= kLinn128);
+            showChosen();
         };
-        addChildComponent (modelBox);
+        addAndMakeVisible (modelBox);
+        addChildComponent (linn);
+
+        followBtn.setTooltip ("On: the pads turn to the steps that are playing. Off: they stay where you put them, "
+                              "with the arrows or by pressing a page.");
+        followBtn.onClick = [this] { ControllerHub::setPadsFollow (! ControllerHub::isPadsFollow()); syncFollow(); };
+        addAndMakeVisible (followBtn);
 
         closeBtn.setButtonText ("x");
         closeBtn.setTooltip ("Hide the on-screen Launchpad");
@@ -63,7 +71,14 @@ public:
     {
         releaseLatched();
         if (pressedId >= 0) hub.virtualPad (pressedId, false, 0.0f);
+        linn.letGo();
         hub.setVirtualActive (false);
+        hub.setVirtualLinnActive (false);
+    }
+
+    int preferredWidth (int available) const
+    {
+        return ! ControllerHub::isVirtualLinn() ? 250 : juce::jlimit (250, 470, available * 45 / 100);
     }
 
     void visibilityChanged() override
@@ -75,9 +90,10 @@ public:
         {
             releaseLatched();
             if (pressedId >= 0) { hub.virtualPad (pressedId, false, 0.0f); pressedId = -1; }
+            linn.letGo();
         }
-        hub.setVirtualActive (on);
-        if (on) { syncModelBox(); startTimerHz (30); }
+        activate (on);
+        if (on) { fillModelBox(); showChosen(); syncFollow(); startTimerHz (30); }
         else    stopTimer();
     }
 
@@ -89,7 +105,11 @@ public:
         auto r = getLocalBounds().reduced (6);
         auto top = r.removeFromTop (22);
         closeBtn.setBounds (top.removeFromRight (22));
-        modelBox.setBounds (top.removeFromRight (92).reduced (0, 1));
+        titleArea = top.withTrimmedRight (6);
+        r.removeFromTop (4);
+        auto second = r.removeFromTop (22);
+        followBtn.setBounds (second.removeFromRight (66));
+        modelBox.setBounds (second.removeFromLeft (juce::jmin (142, second.getWidth() - 6)));
         layoutPads();
     }
 
@@ -107,14 +127,11 @@ public:
             g.setColour (T.divider);
             g.drawRect (getLocalBounds(), 2);
         }
-        auto r = getLocalBounds().reduced (6);
-
-        // Header: model / view.
+        // Header: the view.
         {
-            auto top = r.removeFromTop (22);
             g.setColour (oneBit ? T.text : juce::Colours::white.withAlpha (0.9f));
             g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 14.0f, true));
-            g.drawText (viewShown, top.withTrimmedRight (120), juce::Justification::centredLeft);
+            g.drawText (viewShown, titleArea, juce::Justification::centredLeft);
         }
         if (g.getClipBounds().intersects (hintArea))
         {
@@ -123,7 +140,9 @@ public:
             g.drawFittedText (hintShown, hintArea, juce::Justification::topLeft, 5, 1.0f);
         }
 
-        // Body.
+        // Body (the LinnStrument draws its own).
+        if (! linn.isVisible())
+        {
         g.setColour (juce::Colour (0xFF0C0C0E));
         g.fillRoundedRectangle (bodyArea.toFloat(), 8.0f);
 
@@ -166,6 +185,8 @@ public:
                 else
                     g.drawFittedText (p.label, p.bounds, juce::Justification::centred, 1, 0.5f);
             }
+        }
+
         }
 
         if (g.getClipBounds().intersects (footArea))
@@ -218,7 +239,45 @@ private:
 
     ControllerHub& hub;
     juce::ComboBox modelBox;
-    juce::TextButton closeBtn;
+    juce::TextButton closeBtn, followBtn { "Follow" };
+    VirtualLinnStrument linn;
+    juce::Rectangle<int> titleArea;
+
+    // modelBox ids: 1..3 the Launchpad layouts, or
+    static constexpr int kMine = 4;         // the Launchpad that is plugged in
+    static constexpr int kLinn128 = 5, kLinn200 = 6;
+
+    void activate (bool on)
+    {
+        const bool l = ControllerHub::isVirtualLinn();
+        hub.setVirtualActive (on && ! l);
+        hub.setVirtualLinnActive (on && l);
+    }
+
+    void showChosen()
+    {
+        activate (isVisible());
+        linn.setVisible (ControllerHub::isVirtualLinn());
+        viewShown = {};
+        if (onWidthChanged) onWidthChanged();
+        resized();
+        repaint();
+    }
+
+    void syncFollow() { followBtn.setToggleState (ControllerHub::isPadsFollow(), juce::dontSendNotification); }
+
+    void fillModelBox()
+    {
+        modelBox.clear (juce::dontSendNotification);
+        if (hardwareShown) modelBox.addItem ("My Launchpad", kMine);
+        else { modelBox.addItem ("Mini MK3", 1); modelBox.addItem ("Launchpad X", 2); modelBox.addItem ("Pro MK3", 3); }
+        modelBox.addItem ("LinnStrument 128", kLinn128);
+        modelBox.addItem ("LinnStrument 200", kLinn200);
+        using launchpad::Model;
+        const auto m = ControllerHub::getVirtualModel();
+        modelBox.setSelectedId (ControllerHub::isVirtualLinn() ? (ControllerHub::getLinnSize() == linnstrument::Size::Linn200 ? kLinn200 : kLinn128)
+                                : hardwareShown ? kMine : m == Model::ProMk3 ? 3 : m == Model::X ? 2 : 1, juce::dontSendNotification);
+    }
 
     std::vector<Pad> pads;
     launchpad::Model laidOutFor = launchpad::Model::None;
@@ -262,13 +321,6 @@ private:
     {
         for (const auto& p : pads) if (p.bounds.contains (pt)) return p.id;
         return -1;
-    }
-
-    void syncModelBox()
-    {
-        using launchpad::Model;
-        const auto m = ControllerHub::getVirtualModel();
-        modelBox.setSelectedId (m == Model::ProMk3 ? 3 : m == Model::X ? 2 : 1, juce::dontSendNotification);
     }
 
     // Short label for each labelled button on this model (nullptr = none).
@@ -332,10 +384,20 @@ private:
         pads.clear();
 
         auto r = getLocalBounds().reduced (6);
-        r.removeFromTop (26);
+        r.removeFromTop (52);
         // In a short window the pads need the room: the hint is then only in
         // the hover text.
         hintArea = r.getHeight() >= 260 ? r.removeFromTop (58) : juce::Rectangle<int>();
+
+        if (ControllerHub::isVirtualLinn())
+        {
+            const int h = juce::jmin (r.getHeight(), VirtualLinnStrument::heightFor (r.getWidth(), linnstrument::numCols (hub.getLinnSurface().getSize())));
+            linn.setBounds (r.removeFromTop (h));
+            bodyArea = {};
+            footArea = r.withTrimmedTop (8);
+            if (footArea.getHeight() < 60) footArea = {};
+            return;
+        }
 
         int x0 = 99, x1 = -1, y0 = 99, y1 = -1;
         for (int y = 0; y <= 10; ++y)
@@ -369,6 +431,26 @@ private:
 
     void timerCallback() override
     {
+        if (followBtn.getToggleState() != ControllerHub::isPadsFollow()) syncFollow();
+        if (linn.isVisible())
+        {
+            if (hub.isLaunchpadConnected() != hardwareShown) { hardwareShown = ! hardwareShown; fillModelBox(); }
+            linn.refresh();
+            const auto& s = hub.getLinnSurface();
+            juce::String view = s.isMenuShown() ? "MENU" : s.isNavHeld() ? "NAV" : s.getView() == linnstrument::GridView::Step ? "STEP"
+                              : s.getView() == linnstrument::GridView::Keys ? "KEYS" : "NOTE: " + juce::String (launchpad::noteParamName (s.getNoteParam()));
+            if (view == viewShown) return;
+            viewShown = view;
+            hintShown = s.isMenuShown() ? "From the top: Acts, Blocks, mode and length, commands, generator, values, key, views. Hover a row for more."
+                      : s.isNavHeld()   ? "Pages, scrolling, follow and the length of the Act."
+                      : s.getView() == linnstrument::GridView::Step ? "16 steps across, pitches or drums up. Press adds or removes a note; slide along the row for its length."
+                      : s.getView() == linnstrument::GridView::Keys ? "Play notes: semitones across, fourths up. A Drum Act has one drum per row."
+                                                                    : "One value per step. Press STEP to go back, MENU for the other values.";
+            footShown = juce::String (hub.isLinnGridConnected() ? "Mirroring your LinnStrument. " : "No LinnStrument is in use: this is a stand-in. ")
+                      + "Click to touch; right-click to hold a switch or a cell.";
+            repaint();
+            return;
+        }
         bool full = false;
         if (hub.getSurfaceModel() != laidOutFor)
         {
@@ -381,14 +463,13 @@ private:
         if (hw != hardwareShown)
         {
             hardwareShown = hw;
-            modelBox.setVisible (! hw);
+            fillModelBox();
             footShown = hw ? juce::String ("Mirroring your ") + launchpad::modelName (hub.getSurfaceModel())
                                + ". Click a pad to press it; right-click to hold it."
                            : juce::String ("No Launchpad connected: this is a stand-in. Click a pad to press it; "
                                            "right-click (or Cmd-click) to hold it for SHIFT, CLEAR, copy and ramp gestures.");
             full = true;
         }
-        if (! hw && ! modelBox.isVisible()) modelBox.setVisible (true);
 
         const auto& s = hub.getSurface();
         juce::String view = launchpad::viewName (s.getView());

@@ -30,14 +30,13 @@ public:
     std::function<void (int)> onActSelected;
     std::function<void (gridtheory::Project::Launch, bool carryOn)> onLaunch;
     void setQueuedAct (int idx) { queuedAct = idx; }                   // -1 = none
+    juce::PopupMenu buildActMenu (int idx);
     int  actAt (juce::Point<int> pos) const { return chipAt (pos); }   // -1 = none
 
     // Right-click on a chip: UI binds these callbacks to the processor's
     // clipboard API. Kept as std::function rather than direct processor
     // reference so ActsPanelComponent stays decoupled from the processor.
-    std::function<void (int)> onCopyAct;
-    std::function<void (int)> onPasteAct;
-    std::function<bool ()>    hasActClipboard;
+    std::function<void (juce::PopupMenu&, int)> addActItems;           // copy, cut, paste, duplicate, empty
 
     // Rename + undo-snapshot hook (editor wires these to processor).
     std::function<void (int, juce::String)> onRenameAct;

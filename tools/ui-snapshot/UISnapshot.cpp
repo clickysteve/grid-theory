@@ -847,6 +847,8 @@ int runClicks()
     return bad == 0 ? 0 : 1;
 }
 
+int runCpu (int copies);   // Cpu.cpp
+
 int main (int argc, char* argv[])
 {
     if (argc < 3)
@@ -866,6 +868,7 @@ int main (int argc, char* argv[])
 
     if (scene == "clicks") return runClicks();
     if (scene == "arrange") return runArrange();
+    if (scene == "cpu") return runCpu (argc > 4 ? juce::String (argv[4]).getIntValue() : 8);
 
     // Scene "state": no picture. Saves the settings that only the processor
     // knows how to save, loads them into a second instance and compares.

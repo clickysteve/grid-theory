@@ -1257,6 +1257,11 @@ void Surface::handleArrange (const Project& proj, const Context& ctx, int id, bo
         out.push_back ({ Command::Type::SetBlockCell, 0, cell, 0, blk, 0.8f, false, actIndex });
     };
 
+    auto takeOut = [&] (int cell)
+    {
+        out.push_back ({ Command::Type::SetBlockCell, 0, cell, 0, blk, 0.8f, true, kBlockCellEmpty });
+    };
+
     if (row >= 4)
     {
         const int cell = arrPage * 32 + (7 - row) * 8 + col;
@@ -1274,7 +1279,7 @@ void Surface::handleArrange (const Project& proj, const Context& ctx, int id, bo
                 out.push_back ({ Command::Type::SetBlockLength, 0, 0, 0, blk, 0.8f, false,
                                  juce::jlimit (1, 64, lastCell + 1) });
         };
-        if (clearHeld) { if (cell < len) setCell (cell, kBlockCellEmpty); return; }
+        if (clearHeld) { if (cell < len) takeOut (cell); return; }
         const int paint = brushFor (ctx);
         for (auto& h : holds)
         {
@@ -1292,7 +1297,7 @@ void Surface::handleArrange (const Project& proj, const Context& ctx, int id, bo
         }
         else
         {
-            setCell (cell, b.cells[(size_t) cell].actIndex == paint ? kBlockCellEmpty : paint);
+            if (b.cells[(size_t) cell].actIndex == paint && paint != kBlockCellEmpty) takeOut (cell); else setCell (cell, paint);
         }
         Hold h;
         h.id = id;

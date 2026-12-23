@@ -403,7 +403,9 @@ private:
     std::atomic<int> heardPass { 0 };
     bool sectionPlayed = false;
     void bankPasses (double atPpq);
-    void wrapSoftly (double loopStart, double loopEnd);
+    void wrapSoftly (double loopStart, double loopEnd, juce::MidiBuffer& midi);
+    void joinBlock (double ppq, juce::MidiBuffer& midi);
+    void publishJoined();
 
     // ---- Notes that control the sequencer (Project::noteInput) ------------
     // This block's keys, applied at their own sample by renderStretch.
@@ -620,6 +622,7 @@ private:
     // derived inside from (basePpq - blockAnchorPpq) so song-driven switches
     // restart the new Block at its first cell.
     void onBlockCellAdvance (double basePpq, int sampleOffset, juce::MidiBuffer& midi);
+    void enterBlockCell (double basePpq, int sampleOffset, juce::MidiBuffer& midi);
     // One contiguous stretch of processBlock's timeline (see Sequencer.cpp).
     void renderWindow (double windowStart, double windowEnd, double ppqPosition,
                        double bpm, int numSamples, bool globalMute,

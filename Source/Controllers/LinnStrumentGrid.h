@@ -203,6 +203,7 @@ public:
     bool isMenuLatched() const { return menuLatched; }
     bool isNavHeld() const    { return navHeld; }
     bool isFollowing() const  { return follow; }
+    void setFollowing (bool on) { follow = on; }
     int  getPage() const      { return page; }
     NoteParam getNoteParam() const { return noteParam; }
     int  getNoteLane() const  { return noteLane; }

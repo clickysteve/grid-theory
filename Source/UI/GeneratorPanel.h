@@ -7,9 +7,9 @@
 // chooses which drums it writes so it never takes over the whole kit). Every knob re-renders the pattern live
 // from the same seed (the editor decides how that lands in undo). KEEP locks
 // what a re-roll must leave alone: the rhythm, the pitches, or single drum
-// lanes; with steps selected in the grid only those change. DICE rolls a new seed, NEXT turns the Turing loop
-// one more pass, THIN / THICKEN are DOWNBEAT's density moves on the current
-// beat, TOOLS opens the older transform menu. This component is only the
+// lanes; with steps selected in the grid only those change. GENERATE rolls a new seed (GenAction::Dice), VARY turns
+// the Turing loop one more pass (GenAction::Next), THIN / THICKEN are DOWNBEAT's
+// density moves on the current beat, PATTERN opens the pattern tools menu. This component is only the
 // view: it holds a copy of the Act's GenSettings and reports changes.
 
 #pragma once
@@ -34,6 +34,8 @@ public:
     std::function<void (const GenSettings&)> onLocksChanged;    // stored, nothing re-rendered
     std::function<void (int lane, bool locked)> onLaneLock;
     std::function<void()> onUnpinAll;
+    std::function<void (Mode)> onNeedsMode;     // a role was picked that another mode plays
+    std::function<void()> onHeightChanged;
     std::function<void()> onDice, onNext, onThin, onFill, onMore, onClose;
 
     GeneratorPanel()
@@ -59,27 +61,28 @@ public:
         styleBox .onChange = [this] { if (updating) return; current.chordStyle  = styleBox.getSelectedId() - 1;  changed(); };
         colourBox.onChange = [this] { if (updating) return; current.chordColour = colourBox.getSelectedId() - 1; changed(); };
 
-        diceBtn .setTooltip ("Roll a new seed: a new pattern with the same knobs. "
+        diceBtn.setToggleState (true, juce::dontSendNotification);      // filled in: the one to press
+        diceBtn .setTooltip ("Write a new pattern with these settings. Press again for another. "
                              "Undo brings the last one back. With steps selected in the grid "
                              "(Cmd-drag), only those change.");
-        keepBtn .setTooltip ("What Dice, Next and the knobs leave alone: the rhythm, the pitches, "
+        keepBtn .setTooltip ("What Generate, Vary and the knobs leave alone: the rhythm, the pitches, "
                              "or single drums.");
-        nextBtn .setTooltip ("Turn the Turing loop one more pass: with CHANGE above 0 the "
-                             "phrase drifts a little each time, at 0 it stays locked. "
-                             "For CHORDS, another progression; "
-                             "for ACID, a couple of steps of the line change.");
+        nextBtn .setTooltip ("Change this pattern a little instead of writing a new one. "
+                             "Change sets how much; at 0 it stays as it is. "
+                             "For chords, another progression; "
+                             "for acid, a couple of steps of the line change.");
         thinBtn .setTooltip ("Thin out the beat: removes the weakest hits first (ghosts, "
                              "off-beats), never the downbeat.");
         fillBtn .setTooltip ("Thicken the beat: adds hits where each drum suggests "
                              "(hats on the grid, kick pickups, snare ghosts).");
-        moreBtn .setTooltip ("Euclidean, presets, mutate, humanize, reverse, transpose, rotate");
+        moreBtn .setTooltip ("More ways to make or change the pattern: runs, arpeggios, answers, fills, mutate, humanize, transpose");
         closeBtn.setTooltip ("Close the generator");
         layersBtn.setTooltip ("Which drums BREAKERY writes. A drum switched off is left exactly "
                               "as it is, so you can keep a hand-written kick or hat part and "
                               "let BREAKERY play round it.");
         roleBox .setTooltip ("MELODY writes a lead line; BASS writes roots, fifths and "
-                             "octaves low down; ACID (Mono) writes a 303 line with slides and "
-                             "accents; CHORDS (Poly) writes a progression; MUSE is the 1972 machine, eight "
+                             "octaves low down; ACID writes a 303 line with slides and "
+                             "accents; CHORDS writes a progression; MUSE is the 1972 machine, eight "
                               "sliders and a shift register; SHAPES keeps your pitches and draws a new rhythm.");
         followBox.setTooltip ("Follow the chords in another Poly Act: chord tones land on "
                               "the beats, the bass follows the roots.");
@@ -104,6 +107,12 @@ public:
                 // First visit to Acid: a line starts dense and 16 steps long.
                 if (role == kRoleAcid && current.melRole != kRoleAcid) applyAcidDefaults (current);
                 current.melRole = role;
+                // Acid is one note at a time, chords are several: go there.
+                if (role == (chordsAllowed ? kRoleAcid : kRoleChords))
+                {
+                    if (onNeedsMode) onNeedsMode (role == kRoleAcid ? Mode::Mono : Mode::Poly);
+                    return;
+                }
                 {
                     const juce::ScopedValueSetter<bool> svs (updating, true);
                     configureSliders();
@@ -176,8 +185,8 @@ public:
         {
             roleBox.addItem ("Melody", 1);
             roleBox.addItem ("Bass", 2);
-            if (chordsAllowed) roleBox.addItem ("Chords", kRoleChords + 1);
-            else               roleBox.addItem ("Acid", kRoleAcid + 1);
+            roleBox.addItem (chordsAllowed ? "Chords" : "Chords (switches to Poly)", kRoleChords + 1);
+            roleBox.addItem (chordsAllowed ? "Acid (switches to Mono)" : "Acid", kRoleAcid + 1);
             roleBox.addItem ("Muse", kRoleMuse + 1);
             roleBox.addItem ("Shapes", kRoleShapes + 1);
             roleBox.setSelectedId (juce::jlimit (0, 5, current.melRole) + 1,
@@ -228,8 +237,12 @@ public:
     }
 
     const GenSettings& settings() const { return current; }
+    juce::Component& patternButton() { return moreBtn; }
 
-    // How many notes Dice leaves alone because they are pinned.
+    // Melody and bass have two rows of sliders.
+    int preferredHeight() const { return 78 + (rows() - 1) * kRowStep; }
+
+    // How many notes Generate leaves alone because they are pinned.
     void setPinned (int n)
     {
         if (n == pinned) return;
@@ -237,10 +250,10 @@ public:
         refreshKeepText();
     }
 
-    // Steps Dice is limited to ("5-8"), empty = the whole Act.
+    // Steps Generate is limited to ("5-8"), empty = the whole Act.
     void setStepRange (const juce::String& range)
     {
-        const auto t = range.isEmpty() ? juce::String ("Dice") : "Dice " + range;
+        const auto t = range.isEmpty() ? juce::String ("Generate") : "Generate " + range;
         if (diceBtn.getButtonText() == t) return;
         diceBtn.setButtonText (t);
         resized();
@@ -269,12 +282,9 @@ public:
         g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 14.0f, true));
         g.setColour (oneBit ? T.text : juce::Colour (0xFFFFB27A));
         static const char* const engines[] = { "BEAT", "BREAKERY", "MAP", "SHAPES", "COUNTERS" };
+        // (A Mono or Poly role is named by the box right next to it.)
         const char* title = kind == Kind::Beat ? engines[juce::jlimit (0, 4, current.drumEngine)]
-                          : kind == Kind::Melody && current.melRole >= kRoleMuse ? (current.melRole == kRoleMuse ? "MUSE" : "SHAPES")
-                          : kind == Kind::Melody ? (current.melRole == 1 ? "BASS"
-                                                  : current.melRole == 2 ? "CHORDS"
-                                                  : current.melRole == 3 ? "ACID" : "MELODY")
-                          : "GEN";
+                          : kind == Kind::Melody ? "" : "GEN";
         g.drawText (title, titleArea, juce::Justification::centredLeft, false);
 
         if (kind == Kind::Unavailable)
@@ -282,7 +292,7 @@ public:
             g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 13.5f));
             g.setColour (oneBit ? T.textMuted : juce::Colour (0xFFAAAAAA));
             g.drawText ("The generator writes Mono, Poly and Drum Acts. Switch mode, "
-                        "or use TOOLS for the transforms.",
+                        "or use Pattern for the other tools.",
                         noteArea, juce::Justification::centredLeft, true);
         }
     }
@@ -295,12 +305,12 @@ public:
 
         closeBtn.setBounds (top.removeFromRight (24));
         top.removeFromRight (6);
-        moreBtn.setBounds (top.removeFromRight (56));
+        moreBtn.setBounds (top.removeFromRight (66));
         top.removeFromRight (10);
-        titleArea = top.removeFromLeft (kind == Kind::Beat ? 84 : 66);
+        titleArea = top.removeFromLeft (kind == Kind::Beat ? 84 : kind == Kind::Melody ? 0 : 40);
         roleBox.setBounds (top.removeFromLeft (104));
         top.removeFromLeft (6);
-        const int diceW = diceBtn.getButtonText().length() > 4 ? 84 : 52;
+        const int diceW = diceBtn.getButtonText().length() > 8 ? 116 : 80;
         if (kind == Kind::Melody)
         {
             if (followBox.isVisible())
@@ -342,18 +352,18 @@ public:
         int shown = 0;
         for (auto& s : sliders) if (s.isVisible()) ++shown;
         if (shown == 0) return;
-        const int gap = 6;
-        const int w = (r.getWidth() - gap * (shown - 1)) / shown;
-        for (auto& s : sliders)
-        {
-            if (! s.isVisible()) continue;
-            s.setBounds (r.removeFromLeft (w).withHeight (juce::jmin (26, r.getHeight())));
-            r.removeFromLeft (gap);
-        }
+        const int gap = 6, perRow = (shown + rows() - 1) / rows();
+        const int w = (r.getWidth() - gap * (perRow - 1)) / perRow;
+        for (int i = 0; i < shown; ++i)          // the visible ones come first
+            sliders[(size_t) i].setBounds (r.getX() + (i % perRow) * (w + gap), r.getY() + (i / perRow) * kRowStep, w,
+                                           juce::jmin (26, r.getHeight()));
     }
 
 private:
-    static constexpr int kNumSliders = 9;
+    static constexpr int kNumSliders = 13;
+    static constexpr int kRowStep = 32;
+    int rows() const { return kind == Kind::Melody && current.melRole <= kRoleBass ? 2 : 1; }
+    int rowsShown = 1;
     static constexpr int kEngineIdBase = 50;      // roleBox ids 51..99: the other drum engines
     static constexpr int kBreakeryIdBase = 100;   // roleBox ids above this are Breakery recipes
 
@@ -567,7 +577,7 @@ private:
     {
         using G = GenSettings;
         if (extra() != Extra::None) { listed = listSpecs(); return listed; }
-        static const Spec length  { "Length",  nullptr, &G::melLength, 2, 16, "", "Steps before the line repeats itself" };
+        static const Spec length  { "Loop",    nullptr, &G::melLength, 2, 16, "", "Steps before the line repeats itself" };
         static const Spec change  { "Change",  &G::melChange, nullptr, 0, 1, "", "How much the loop drifts each time round" };
         static const Spec density { "Density", &G::melDensity };
         static const Spec range   { "Range",   nullptr, &G::melRange, 1, 3, " oct" };
@@ -575,9 +585,33 @@ private:
         static const Spec smooth  { "Smooth",  &G::melSmooth, nullptr, 0, 1, "", "Small steps instead of leaps; for chords, voice leading" };
         static const Spec phrase  { "Phrase",  &G::melPhrase, nullptr, 0, 1, "",
                                     "0: the machine runs free. Up: a motif, an answer, the motif again, and an ending that comes home" };
-        static const std::vector<Spec> melody { length, change, density, range, octave, smooth, phrase };
-        // BASS is pinned to one octave (root / fifth / octave): no Range.
-        static const std::vector<Spec> bass   { length, change, density, octave, smooth, phrase };
+        static const Spec hold    { "Note length", &G::melLong, nullptr, 0, 1, "", "Short and clipped, up to held until the next note" };
+        static const Spec sync    { "Off-beat", &G::melSync, nullptr, 0, 1, "", "0: notes favour the beat. Up: they favour the steps between" };
+        static const Spec accent  { "Accents", &G::melAccent, nullptr, 0, 1, "", "0: every note as loud as the next. Up: the strong ones stand out" };
+        static const Spec repeats { "Repeats", &G::melRepeat, nullptr, 0, 1, "", "How often a note is played again before the line moves on" };
+        static const Spec move    { "Movement", &G::bassMove, nullptr, 0, 1, "", "0: the root and nothing else. Half way: fifths and octaves too. Up: it walks" };
+        static const std::vector<Spec> melody = []
+        {
+            std::vector<Spec> v { length, change, density, range, octave, smooth, phrase, hold, sync, accent, repeats };
+            Spec shape; shape.lo = 0; shape.hi = kNumMelodyShapes - 1;
+            shape.tip = "Where the line heads over the length of the Act";
+            shape.get = [] (const G& g) { return (double) g.melShape; };
+            shape.set = [] (G& g, double x) { g.melShape = (int) x; };
+            shape.text = [] (double x)
+            {
+                static const char* const names[] = { "free", "rising", "falling", "arch", "dip" };
+                return juce::String ("Shape: ") + names[juce::jlimit (0, kNumMelodyShapes - 1, (int) x)];
+            };
+            Spec notes; notes.lo = 2; notes.hi = 8;
+            notes.tip = "How many different notes of the scale it uses, the steadiest first: key note, fifth, third...";
+            notes.get = [] (const G& g) { return (double) g.melNotes; };
+            notes.set = [] (G& g, double x) { g.melNotes = (int) x; };
+            notes.text = [] (double x) { return "Notes: " + (x > 7.5 ? juce::String ("all") : juce::String ((int) x)); };
+            v.push_back (shape); v.push_back (notes);
+            return v;
+        }();
+        // BASS is pinned to one octave (root / fifth / octave): no Range or Smooth.
+        static const std::vector<Spec> bass   { length, change, density, octave, phrase, move, hold, sync, accent };
         static const std::vector<Spec> chords { { "Changes", nullptr, &G::chordCount, 1, 8, "", "Chords in the Act" },
                                                 density, octave, smooth };
         static const std::vector<Spec> acid {
@@ -638,6 +672,11 @@ private:
             s.updateText();
         }
         resized();   // the visible set changed with the role: repack the row
+        if (rows() != rowsShown)
+        {
+            rowsShown = rows();
+            if (onHeightChanged) onHeightChanged();
+        }
     }
 
     void sliderMoved (int i)
@@ -697,7 +736,7 @@ private:
         }
         m.addSeparator();
         if (pinned > 0) m.addItem (1000, "Unpin " + juce::String (pinned) + (pinned == 1 ? " note" : " notes"));
-        else            m.addItem (1000, "To keep single notes: right-click one, or press P", false);
+        else            m.addItem (1000, "To keep single notes: right-click one, then Pin", false);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&keepBtn),
                          [safe = juce::Component::SafePointer<GeneratorPanel> (this), k = kind] (int r)
         {
@@ -735,8 +774,8 @@ private:
     std::vector<std::pair<juce::String, bool>> lanes;    // drum lanes: name, kept
     bool updating = false;
 
-    juce::TextButton diceBtn { "Dice" }, nextBtn { "Next" }, thinBtn { "Thin" },
-                     fillBtn { "Thicken" }, layersBtn { "Drums" }, keepBtn { "Keep..." }, moreBtn { "Tools" }, closeBtn { "x" }, extraBtn;
+    juce::TextButton diceBtn { "Generate" }, nextBtn { "Vary" }, thinBtn { "Thin" },
+                     fillBtn { "Thicken" }, layersBtn { "Drums" }, keepBtn { "Keep..." }, moreBtn { "Pattern" }, closeBtn { "x" }, extraBtn;
     juce::ComboBox roleBox, followBox, styleBox, colourBox;
     std::array<juce::Slider, kNumSliders> sliders;
     juce::Rectangle<int> titleArea, noteArea;

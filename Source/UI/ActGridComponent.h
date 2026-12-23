@@ -16,7 +16,7 @@
 //   Drag up/down      - velocity of the note under the mouse
 //   Drag a note's end - its length
 //   Cmd-drag          - select steps; Delete clears whatever is selected
-//   Hold E            - rub notes out
+//   Option-drag       - rub notes out (or hold E, where the host passes keys on)
 //   Right-click       - menus
 //   Rest the mouse    - explain the note (StepExplain.h)
 
@@ -85,6 +85,8 @@ public:
         bool operator== (const VoiceMarks& o) const
         { return rhythm == o.rhythm && pitch == o.pitch && velocity == o.velocity && canon == o.canon; }
     };
+    // Sees every press on the grid first; true = it was not for the grid.
+    std::function<bool (const juce::MouseEvent&)> onPress;
     void setVoiceMarks (const VoiceMarks& m);
 
     // The Cmd-drag column selection: false when there is none.
@@ -225,7 +227,11 @@ private:
     // the union of old + new playhead regions at 60fps, with a low-rate full
     // repaint as a safety net for out-of-band state changes.
     juce::Rectangle<int> lastPlayheadRepaint;
-    int fullRepaintCountdown = 0;
+    int timerTicks = 0, lastSweepX = -1;
+    juce::uint64 lastLook = 0;
+    int  sweepX() const;
+    bool blinks() const;
+    juce::uint64 lookSignature() const;
 
     // Acts longer than 32 steps paginate. currentActPage is the displayed
     // page (0..N-1 where N = ceil(act.length / 32)). Auto-flips with the

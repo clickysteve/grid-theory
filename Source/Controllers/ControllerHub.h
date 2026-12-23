@@ -65,6 +65,10 @@ public:
     // playhead, red focus), false = the Classic mode colours.
     static bool isPadsMatchTheme();
     static void setPadsMatchTheme (bool);
+    // Whether the pads turn to the page that is playing. One switch for every
+    // controller, on the screen or not; the Follow button on one sets it too.
+    static bool isPadsFollow();
+    static void setPadsFollow (bool);
 
     // LinnStrument: what Grid Theory does with it.
     enum class LinnMode { Off = 0, ScaleLights = 1, Grid = 2 };
@@ -115,6 +119,16 @@ public:
     // The layout the virtual pads show when no Launchpad is connected.
     static gridtheory::launchpad::Model getVirtualModel();
     static void setVirtualModel (gridtheory::launchpad::Model);
+
+    // ---- On-screen LinnStrument: the grid surface, as above ----
+    static bool isVirtualLinn();              // the Pads panel shows it instead of a Launchpad
+    static void setVirtualLinn (bool);
+    void setVirtualLinnActive (bool on);
+    void virtualLinn (const gridtheory::linnstrument::InEvent&);   // message thread
+    const gridtheory::linnstrument::LedFrame&    getLinnFrame() const   { return linnFrame; }
+    const gridtheory::linnstrument::GridSurface& getLinnSurface() const { return linnSurface; }
+    bool isLinnGridConnected() const { return linnOut != nullptr && linnInUfm; }
+    void renderLinnForSnapshot() { refreshPadPalette(); updateLinnGrid(); }
 
 private:
     struct PadEventV { int id = 0; bool pressed = false; float velocity = 0.0f; };
@@ -234,6 +248,16 @@ private:
     // each cell started, so its release matches.
     std::atomic<int> linnSwitchMask { 0 };
     std::array<int, kLinnCells> linnSounding;
+    // Starts and ends the KEYS notes of one event; `sounding` belongs to
+    // whichever side (device or screen) the event came from.
+    void playLinn (const gridtheory::linnstrument::InEvent&, bool live, std::array<int, kLinnCells>& sounding);
+    void endLinn (int& sounding);
+    // On the screen (message thread only).
+    bool virtualLinnActive = false;
+    int  virtualLinnSwitches = 0;
+    std::vector<gridtheory::linnstrument::InEvent> virtualLinnEvents;
+    std::array<int, kLinnCells> virtualLinnSounding;
+    gridtheory::linnstrument::LedFrame linnFrame {};
 
     int tick = 0;
     std::vector<gridtheory::launchpad::Command> cmds;

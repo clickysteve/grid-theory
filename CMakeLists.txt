@@ -139,6 +139,7 @@ function(grid_theory_configure_target T)
             Source/PluginEditorMidi.cpp
             Source/PluginEditorPlay.cpp
             Source/PluginEditorPerform.cpp
+            Source/PluginEditorActs.cpp
             Source/PluginEditorHarmony.cpp
             Source/Controllers/ControllerHub.cpp
             Source/Controllers/LaunchpadSurface.cpp
@@ -428,7 +429,7 @@ endif()
 #   cmake --build build --target UISnapshot
 juce_add_console_app(UISnapshot PRODUCT_NAME "UISnapshot")
 set_target_properties(UISnapshot PROPERTIES EXCLUDE_FROM_ALL TRUE)
-target_sources(UISnapshot PRIVATE tools/ui-snapshot/UISnapshot.cpp)
+target_sources(UISnapshot PRIVATE tools/ui-snapshot/UISnapshot.cpp tools/ui-snapshot/Cpu.cpp)
 grid_theory_configure_target(UISnapshot)
 target_compile_definitions(UISnapshot PRIVATE
     JucePlugin_IsSynth=1

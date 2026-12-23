@@ -3,6 +3,7 @@
 #include "../StepValues.h"
 #include "../NewMaterial.h"
 #include "ControllerHub.h"
+#include "../ActTools.h"
 #include "../PluginProcessor.h"
 #include "../ChordTrack.h"
 #include "../SeqHelpers.h"
@@ -36,6 +37,8 @@ namespace
         bool scrollNames = true;
         int  brightnessLevel = 0;   // 0 = leave the device's own setting, 1..8
         bool padsMatchTheme = true;
+        bool padsFollow = true;
+        bool virtualLinn = false;
         std::unique_ptr<juce::PropertiesFile> props;
 
         Registry()
@@ -59,6 +62,8 @@ namespace
             scrollNames      = props->getBoolValue ("scrollNames", true);
             brightnessLevel  = juce::jlimit (0, 8, props->getIntValue ("brightnessLevel", 0));
             padsMatchTheme   = props->getBoolValue ("padsMatchTheme", true);
+            padsFollow       = props->getBoolValue ("padsFollow", true);
+            virtualLinn      = props->getBoolValue ("virtualLinn", false);
         }
 
         void save()
@@ -73,6 +78,8 @@ namespace
             props->setValue ("scrollNames",      scrollNames);
             props->setValue ("brightnessLevel",  brightnessLevel);
             props->setValue ("padsMatchTheme",   padsMatchTheme);
+            props->setValue ("padsFollow",       padsFollow);
+            props->setValue ("virtualLinn",      virtualLinn);
             props->saveIfNeeded();
         }
     };
@@ -158,6 +165,25 @@ bool ControllerHub::isScrollNamesOn()    { return registry().scrollNames; }
 int  ControllerHub::getBrightnessLevel() { return registry().brightnessLevel; }
 bool ControllerHub::isPadsMatchTheme()   { return registry().padsMatchTheme; }
 
+bool ControllerHub::isPadsFollow()   { return registry().padsFollow; }
+bool ControllerHub::isVirtualLinn()  { return registry().virtualLinn; }
+
+void ControllerHub::setPadsFollow (bool on)
+{
+    auto& r = registry();
+    if (r.padsFollow == on) return;
+    r.padsFollow = on;
+    r.save();
+}
+
+void ControllerHub::setVirtualLinn (bool on)
+{
+    auto& r = registry();
+    if (r.virtualLinn == on) return;
+    r.virtualLinn = on;
+    r.save();
+}
+
 void ControllerHub::setPadsMatchTheme (bool on)
 {
     auto& r = registry();
@@ -210,6 +236,8 @@ ControllerHub::ControllerHub (GridTheoryProcessor& p) : processor (p)
     for (auto& k : keysNotes) k.store (kNoNotes);
     for (auto& k : linnKeysPitch) k.store (-1);
     linnSounding.fill (-1);
+    virtualLinnSounding.fill (-1);
+    linnSurface.setSize (getLinnSize());
     virtualEvents.reserve (64);
     surface.setModel (registry().virtualModel);
     cmds.reserve (1024);   // surface.handle appends under the state lock: never grow there
@@ -521,7 +549,9 @@ void ControllerHub::closeLinn()
     linnGrid = false;
     linnInUfm = false;
     linnUserLeft = false;
-    lastLinnWindow = {};
+    linnModel = 0;
+    linnSurface.setSize (getLinnSize());
+    if (! virtualLinnActive) lastLinnWindow = {};
 }
 
 void ControllerHub::sendRaw (const std::vector<uint8_t>& bytes)
@@ -606,6 +636,31 @@ void ControllerHub::endPad (Sounding& s)
     s.notes = kNoNotes;
 }
 
+// Switches that turn a KEYS press into something other than a note.
+static constexpr int kLinnModifiers = (1 << linnstrument::kSwitch2Row) | (1 << linnstrument::kSwitch1Row)
+                                    | (1 << linnstrument::kOctaveRow) | (1 << linnstrument::kVolumeRow);
+
+void ControllerHub::endLinn (int& s)
+{
+    if (s >= 0) processor.injectLiveNote ((s >> 8) & 0x1F, s & 0x7F, 0.0f, false);
+    s = -1;
+}
+
+void ControllerHub::playLinn (const linnstrument::InEvent& e, bool live, std::array<int, kLinnCells>& sounding)
+{
+    using T = linnstrument::InEvent::Type;
+    const auto cell = (size_t) linnstrument::cellIndex (e.col, e.row);
+    if (e.type == T::Slide && e.fromCol >= 0 && e.fromCol < linnstrument::kMaxCols)
+        endLinn (sounding[(size_t) linnstrument::cellIndex (e.fromCol, e.row)]);
+    endLinn (sounding[cell]);
+    if (e.type == T::Release || ! live) return;
+    const int pitch = linnKeysPitch[cell].load();
+    if (pitch < 0) return;
+    const int ch = linnKeysChannel.load();
+    processor.injectLiveNote (ch, pitch, juce::jlimit (1, 127, e.velocity) / 127.0f, true);
+    sounding[cell] = (ch << 8) | pitch;
+}
+
 void ControllerHub::handleLinnMidi (const juce::MidiMessage& m)
 {
     using T = linnstrument::InEvent::Type;
@@ -626,32 +681,7 @@ void ControllerHub::handleLinnMidi (const juce::MidiMessage& m)
         }
         else
         {
-            constexpr int kModifiers = (1 << linnstrument::kSwitch2Row) | (1 << linnstrument::kSwitch1Row)
-                                     | (1 << linnstrument::kOctaveRow) | (1 << linnstrument::kVolumeRow);
-            const bool live = linnKeysLive.load() && (linnSwitchMask.load() & kModifiers) == 0;
-            auto end = [this] (int cell)
-            {
-                auto& sd = linnSounding[(size_t) cell];
-                if (sd >= 0) { processor.injectLiveNote ((sd >> 8) & 0x1F, sd & 0x7F, 0.0f, false); sd = -1; }
-            };
-            auto start = [this, live] (int cell, int vel)
-            {
-                if (! live) return;
-                const int pitch = linnKeysPitch[(size_t) cell].load();
-                if (pitch < 0) return;
-                const int ch = linnKeysChannel.load();
-                processor.injectLiveNote (ch, pitch, juce::jlimit (1, 127, vel) / 127.0f, true);
-                linnSounding[(size_t) cell] = (ch << 8) | pitch;
-            };
-            const int cell = linnstrument::cellIndex (e.col, e.row);
-            if (e.type == T::Press)        { end (cell); start (cell, e.velocity); }
-            else if (e.type == T::Release) end (cell);
-            else
-            {
-                if (e.fromCol >= 0 && e.fromCol < linnstrument::kMaxCols) end (linnstrument::cellIndex (e.fromCol, e.row));
-                end (cell);
-                start (cell, e.velocity);
-            }
+            playLinn (e, linnKeysLive.load() && (linnSwitchMask.load() & kLinnModifiers) == 0, linnSounding);
         }
     }
 
@@ -675,11 +705,34 @@ void ControllerHub::timerCallback()
     auto& seq = processor.getSequencer();
     if (seq.isBarLogOn() && ! seq.isPlaying() && seq.getBarLogCount() > 0 && processor.getActiveEditor() == nullptr)
         processor.toggleSongRecording();
-    if (owner && linnOut != nullptr)
+    if (virtualLinnActive || (owner && linnOut != nullptr && linnGrid)) updateLinnGrid();
+    if (owner && linnOut != nullptr && ! linnGrid && tick % 6 == 0)     updateLinn();
+}
+
+void ControllerHub::setVirtualLinnActive (bool on)
+{
+    if (virtualLinnActive == on) return;
+    virtualLinnActive = on;
+    if (on) return;
+    for (auto& s : virtualLinnSounding) endLinn (s);
+    // Deliver what was let go of just before, as setVirtualActive does.
+    if (! virtualLinnEvents.empty()) updateLinnGrid();
+    virtualLinnSwitches = 0;
+    if (! isLinnGridConnected()) lastLinnWindow = {};
+}
+
+void ControllerHub::virtualLinn (const linnstrument::InEvent& e)
+{
+    using T = linnstrument::InEvent::Type;
+    if (e.col < 0 || e.col >= linnstrument::kMaxCols || e.row < 0 || e.row >= linnstrument::kRows) return;
+    if (e.col == 0)
     {
-        if (linnGrid)           updateLinnGrid();
-        else if (tick % 6 == 0) updateLinn();
+        if (e.type == T::Release) virtualLinnSwitches &= ~(1 << e.row);
+        else                      virtualLinnSwitches |= 1 << e.row;
     }
+    else
+        playLinn (e, linnSurface.keysLive() && ((virtualLinnSwitches | linnSwitchMask.load()) & kLinnModifiers) == 0, virtualLinnSounding);
+    if (virtualLinnEvents.size() < 256) virtualLinnEvents.push_back (e);
 }
 
 void ControllerHub::setVirtualActive (bool on)
@@ -824,6 +877,7 @@ void ControllerHub::updateLaunchpad()
         if (n < 256) evs[n++] = { v.id, v.pressed, v.velocity };
     virtualEvents.clear();
     cmds.clear();
+    surface.setFollowing (registry().padsFollow);
     bool anyPress = false;
     if (n > 0)
     {
@@ -836,6 +890,7 @@ void ControllerHub::updateLaunchpad()
             surface.handle (processor.getProject(), ctx, evs[i].id, evs[i].pressed, evs[i].velocity, cmds);
         }
     }
+    setPadsFollow (surface.isFollowing());      // its own button was pressed
     for (const auto& c : cmds) apply (c);
     processor.getSequencer().setHoldFx (surface.heldFx(), 1);
     processor.getSequencer().setMutesWait (surface.holdsMutes(), 1);
@@ -955,14 +1010,19 @@ void ControllerHub::updateLinnGrid()
         }
         else ++touches;
     }
-    if (! linnInUfm)
+    const bool device = linnOut != nullptr && linnGrid && linnInUfm;
+    if (! device) { linnKeysLive.store (false); n = touches = 0; }      // not our touches
+    for (const auto& e : virtualLinnEvents)
+        if (n < 256) { evs[n++] = e; ++touches; }
+    virtualLinnEvents.clear();
+    if (! device && ! virtualLinnActive && touches == 0)
     {
-        linnKeysLive.store (false);
         lastLinnWindow = {};
         return;
     }
 
     cmds.clear();
+    linnSurface.setFollowing (registry().padsFollow);
     if (touches > 0)
     {
         ScopedStateLock sl (processor.getStateLock());
@@ -971,6 +1031,7 @@ void ControllerHub::updateLinnGrid()
         for (int i = 0; i < n; ++i)
             linnSurface.handle (processor.getProject(), ctx, evs[i], cmds);
     }
+    setPadsFollow (linnSurface.isFollowing());
     for (const auto& c : cmds) apply (c);
 
     linnstrument::LedFrame frame;
@@ -986,8 +1047,10 @@ void ControllerHub::updateLinnGrid()
             for (int col = 0; col < linnstrument::kMaxCols; ++col)
                 linnKeysPitch[(size_t) linnstrument::cellIndex (col, r)].store (keys ? linnSurface.keysPitch (proj, ctx.focusAct, r, col) : -1);
         linnKeysChannel.store (juce::jlimit (1, 16, proj.acts[(size_t) ctx.focusAct].midiChannel));
-        linnKeysLive.store (linnSurface.keysLive());
+        linnKeysLive.store (device && linnSurface.keysLive());
     }
+    linnFrame = frame;
+    if (! device) return;
 
     // A slow rolling refresh (one column every 4th tick, the whole 128 in
     // ~2 s) repairs LEDs the firmware ignored while a settings panel was
@@ -1548,7 +1611,11 @@ void ControllerHub::apply (const Command& c)
             const int b    = juce::jlimit (0, (int) proj.blocks.size() - 1, c.value);
             const int cell = juce::jlimit (0, 63, c.step);
             const int to   = juce::jlimit (kBlockCellBlank, (int) proj.acts.size() - 1, c.arg);
-            editProject ("lp-block", [&] (Project& p) { p.blocks[(size_t) b].cells[(size_t) cell].actIndex = to; });
+            editProject ("lp-block", [&] (Project& p)
+            {
+                if (c.flag) removeBlockCell (p.blocks[(size_t) b], cell);
+                else        p.blocks[(size_t) b].cells[(size_t) cell].actIndex = to;
+            });
             break;
         }
 

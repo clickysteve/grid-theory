@@ -1,6 +1,7 @@
 // BlockComponent.cpp
 
 #include "BlockComponent.h"
+#include "../ActTools.h"
 #include "../BlockWalk.h"
 #include "../Motion.h"
 #include "Theme.h"
@@ -546,11 +547,30 @@ void BlockComponent::mouseDown (const juce::MouseEvent& e)
         else if (cell.actIndex < 0)
             cell.actIndex = activeActIndex;
         else if (cell.actIndex == activeActIndex)
-            cell.actIndex = gridtheory::kBlockCellEmpty;
+            gridtheory::removeBlockCell (block, cellGlobal);
         else
             cell.actIndex = activeActIndex;
     }
 
+    showPageInRange();
+    repaint();
+    if (onBlockChanged) onBlockChanged();
+}
+
+// The Block can have got shorter than the page showing.
+void BlockComponent::showPageInRange()
+{
+    currentPage = juce::jlimit (0, juce::jmax (0, project.blocks[(size_t) currentBlockIndex].pageCount - 1), currentPage);
+}
+
+void BlockComponent::removeCell (int cell)
+{
+    if (onBeginEdit) onBeginEdit();
+    {
+        ScopedStateLock sl (stateLock);
+        gridtheory::removeBlockCell (project.blocks[(size_t) currentBlockIndex], cell);
+    }
+    showPageInRange();
     repaint();
     if (onBlockChanged) onBlockChanged();
 }
@@ -569,7 +589,7 @@ juce::PopupMenu BlockComponent::buildCellMenu (int cell)
         { ScopedStateLock sl (safe->stateLock); std::swap (target, copy); }
         safe->repaint();
         if (safe->onBlockChanged) safe->onBlockChanged();
-    });
+    }, [safe, block, cell] { if (safe != nullptr && safe->currentBlockIndex == block) safe->removeCell (cell); });
 }
 
 void BlockComponent::showLengthMenu()
@@ -582,6 +602,7 @@ void BlockComponent::showLengthMenu()
         menu.addItem (juce::String (n), true, block.length == n,
                       [this, n]
                       {
+                          if (onBeginEdit) onBeginEdit();
                           {
                               ScopedStateLock sl (stateLock);
                               auto& b = project.blocks[currentBlockIndex];
@@ -643,6 +664,7 @@ void BlockComponent::showRateMenu()
         menu.addItem (rateDivisionLabel (d) + " per cell", true, block.seqRateDivision == d,
                       [this, d]
                       {
+                          if (onBeginEdit) onBeginEdit();
                           {
                               ScopedStateLock sl (stateLock);
                               project.blocks[currentBlockIndex].seqRateDivision = d;
