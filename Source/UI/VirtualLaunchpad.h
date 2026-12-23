@@ -106,8 +106,11 @@ public:
         auto top = r.removeFromTop (22);
         closeBtn.setBounds (top.removeFromRight (22));
         titleArea = top.withTrimmedRight (6);
-        r.removeFromTop (4);
-        auto second = r.removeFromTop (22);
+        // A short panel gives the height to the pads: everything on one row,
+        // without the view's name (its button is lit).
+        auto second = titleArea;
+        if (isShort()) titleArea = {};
+        else { r.removeFromTop (4); second = r.removeFromTop (22); }
         followBtn.setBounds (second.removeFromRight (66));
         modelBox.setBounds (second.removeFromLeft (juce::jmin (142, second.getWidth() - 6)));
         layoutPads();
@@ -242,6 +245,7 @@ private:
     juce::TextButton closeBtn, followBtn { "Follow" };
     VirtualLinnStrument linn;
     juce::Rectangle<int> titleArea;
+    bool isShort() const { return getHeight() < 240; }
 
     // modelBox ids: 1..3 the Launchpad layouts, or
     static constexpr int kMine = 4;         // the Launchpad that is plugged in
@@ -384,7 +388,7 @@ private:
         pads.clear();
 
         auto r = getLocalBounds().reduced (6);
-        r.removeFromTop (52);
+        r.removeFromTop (isShort() ? 26 : 52);
         // In a short window the pads need the room: the hint is then only in
         // the hover text.
         hintArea = r.getHeight() >= 260 ? r.removeFromTop (58) : juce::Rectangle<int>();

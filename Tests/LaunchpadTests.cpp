@@ -96,6 +96,20 @@ namespace
 
 int main()
 {
+    // --- Following the playhead is a switch ---
+    {
+        Rig r;
+        r.proj.acts[0].mode = Mode::Poly;
+        r.proj.acts[0].length = 32;
+        r.ctx.focusAct = 0; r.ctx.playing = true; r.ctx.playingAct = 0;
+        auto from = [&] (int step) { r.ctx.playStep = step; r.s.sync (r.proj, r.ctx); return r.s.window (r.proj, r.ctx).stepBegin; };
+        CHECK (r.s.isFollowing() && from (20) == 16 && from (26) == 24, "the pads follow the playhead");
+        r.s.setFollowing (false);
+        CHECK (from (3) == 24 && from (12) == 24, "switched off, they stay on their page");
+        r.s.setFollowing (true);
+        CHECK (from (3) == 0, "and catch up again");
+    }
+
     // --- Protocol bytes (quoted from the programmer's reference manuals) ---
     {
         const auto pro = programmerModeSysex (Model::ProMk3, true);
@@ -989,7 +1003,7 @@ int main()
         r.proj.blocks[0].cells[9].actIndex = 11;
         r.tap (padId (6, 1));
         c = r.first (Command::Type::SetBlockCell);
-        CHECK (c != nullptr && c->arg == kBlockCellEmpty, "tapping the same Act again empties the cell");
+        CHECK (c != nullptr && c->arg == kBlockCellEmpty && c->flag, "tapping the same Act again takes it out, as on the screen");
         CHECK (r.first (Command::Type::SetBlockLength) == nullptr, "a tap inside the Block does not resize it");
         r.tap (padId (3, 0));   // BLANK brush
         r.tap (padId (7, 2));

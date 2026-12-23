@@ -108,6 +108,14 @@ namespace
         LedFrame frame() { LedFrame f; s.sync (proj, ctx); s.render (proj, ctx, f); return f; }
     };
 
+    // The page while the Act plays its second 16 steps.
+    int litPageAt (Rig& r, int playStep)
+    {
+        r.ctx.playing = true; r.ctx.playStep = playStep; r.ctx.playingAct = 0;
+        (void) r.frame();
+        return r.s.window (r.proj, r.ctx).stepBegin / 16;
+    }
+
     std::vector<Msg> bytes (std::initializer_list<int> b)
     {
         std::vector<Msg> out;
@@ -133,6 +141,16 @@ namespace
 
 int main()
 {
+    // --- Following the playhead is a switch ---
+    {
+        auto r = std::make_unique<Rig>();
+        r->proj.acts[0].length = 32;
+        CHECK (r->s.isFollowing() && litPageAt (*r, 20) == 1, "it follows to page 2");
+        CHECK (litPageAt (*r, 3) == 0, "and back");
+        r->s.setFollowing (false);
+        CHECK (litPageAt (*r, 20) == 0, "switched off, it stays");
+    }
+
     // --- Messages (user_firmware_mode.md / midi.md) ---
     {
         std::vector<Msg> m;

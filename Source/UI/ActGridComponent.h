@@ -164,6 +164,7 @@ public:
     void flash (const juce::String& text, bool stay = false);   // stay = until the next one
     juce::String getMessage() const { return dropHint.isNotEmpty() ? dropHint : message; }
 
+    juce::uint64 lookForTest() const { return lookSignature(); }
     int columnWidthForTest() const { return columnWidth(); }
     std::function<void (std::function<void (gridtheory::GridStep&)>)> stepEditorForTest (int s) { return stepEditor (s); }
     juce::Point<float> stripTabCentre (int tab) const { return stripTabBounds (tab).getCentre().toFloat(); }

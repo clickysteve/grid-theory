@@ -885,7 +885,7 @@ namespace
     public:
         explicit ControllersTab (GridTheoryProcessor& p) : processor (p)
         {
-            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &padColRow, &linnRow, &linnSizeRow, &linnChordRow })
+            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &padColRow, &followRow, &linnRow, &linnSizeRow, &linnChordRow })
                 addAndMakeVisible (r);
             for (auto* l : { &lpStatus, &linnStatus })
             {
@@ -1010,6 +1010,11 @@ namespace
                 ControllerHub::setPadsMatchTheme (! ControllerHub::isPadsMatchTheme());
                 refresh();
             };
+            followRow.onClick = [this]
+            {
+                ControllerHub::setPadsFollow (! ControllerHub::isPadsFollow());
+                refresh();
+            };
             brightRow.onClick = [this]
             {
                 juce::PopupMenu menu;
@@ -1057,8 +1062,8 @@ namespace
             help.setBounds (r);
 
             auto row = [&left] (juce::Component& c, int h) { c.setBounds (left.removeFromTop (h)); left.removeFromTop (3); };
-            // Ten rows + two status notes: rows tighten in the smallest window.
-            const int h = juce::jlimit (20, 28, (left.getHeight() - 2 * 45 - 10) / 10 - 3);
+            // Eleven rows + two status notes: rows tighten in the smallest window.
+            const int h = juce::jlimit (17, 28, (left.getHeight() - 2 * 45 - 10) / 11 - 3);
             row (lpRow, h);
             row (lpDeviceRow, h);
             row (ownerRow, h);
@@ -1066,6 +1071,7 @@ namespace
             row (scrollRow, h);
             row (brightRow, h);
             row (padColRow, h);
+            row (followRow, h);
             row (lpStatus, 42);
             left.removeFromTop (10);
             row (linnRow, h);
@@ -1096,6 +1102,7 @@ namespace
             const int bl = ControllerHub::getBrightnessLevel();
             brightRow.setValue (bl == 0 ? juce::String ("Device") : juce::String (bl) + " / 8");
             padColRow.setValue (ControllerHub::isPadsMatchTheme() ? "Match theme" : "Mode colours");
+            followRow.setValue (ControllerHub::isPadsFollow() ? "On" : "Off");
             lpStatus.setText (hub.getLaunchpadStatus(), juce::dontSendNotification);
             using LM = ControllerHub::LinnMode;
             const auto lm = ControllerHub::getLinnMode();
@@ -1113,6 +1120,7 @@ namespace
         ClickRow scrollRow    { "Scroll view names (X, Mini MK3)", "On" };
         ClickRow brightRow    { "Brightness (X, Mini MK3)",      "Device" };
         ClickRow padColRow    { "Controller colours",            "Match theme" };
+        ClickRow followRow    { "Pads: turn to the steps that are playing", "On" };
         ClickRow linnRow      { "LinnStrument",                  "Off" };
         ClickRow linnSizeRow  { "LinnStrument size",             "128" };
         ClickRow linnChordRow { "Accent the chord track's chord", "On" };

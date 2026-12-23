@@ -34,6 +34,7 @@ public:
     std::function<void (const GenSettings&)> onLocksChanged;    // stored, nothing re-rendered
     std::function<void (int lane, bool locked)> onLaneLock;
     std::function<void()> onUnpinAll;
+    juce::ComboBox& roleBoxForTest() { return roleBox; }
     std::function<void (Mode)> onNeedsMode;     // a role was picked that another mode plays
     std::function<void()> onHeightChanged;
     std::function<void()> onDice, onNext, onThin, onFill, onMore, onClose;

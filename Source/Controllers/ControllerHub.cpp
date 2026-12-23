@@ -19,6 +19,9 @@ using launchpad::Command;
 
 namespace
 {
+    // Tests and headless pictures: defaults, and nothing written to the disk.
+    bool settingsInMemory = false;
+
     // Process-wide state: which instance drives the devices, and the
     // machine-level settings every instance shares. Touched on the message
     // thread only (constructors, destructors, timers, the Settings tab).
@@ -48,6 +51,7 @@ namespace
             o.filenameSuffix      = "settings";
             o.folderName          = "AMFAS/Grid Theory";
             o.osxLibrarySubFolder = "Application Support";
+            if (settingsInMemory) return;
             props = std::make_unique<juce::PropertiesFile> (o);
             launchpadEnabled = props->getBoolValue ("launchpadEnabled", true);
             // "linnLights" was the on/off switch before the grid surface existed.
@@ -68,6 +72,7 @@ namespace
 
         void save()
         {
+            if (props == nullptr) return;
             props->setValue ("launchpadEnabled", launchpadEnabled);
             props->setValue ("linnMode",         linnMode);
             props->setValue ("linnSize",         linnSize);
@@ -165,6 +170,7 @@ bool ControllerHub::isScrollNamesOn()    { return registry().scrollNames; }
 int  ControllerHub::getBrightnessLevel() { return registry().brightnessLevel; }
 bool ControllerHub::isPadsMatchTheme()   { return registry().padsMatchTheme; }
 
+void ControllerHub::keepSettingsInMemory() { settingsInMemory = true; }
 bool ControllerHub::isPadsFollow()   { return registry().padsFollow; }
 bool ControllerHub::isVirtualLinn()  { return registry().virtualLinn; }
 

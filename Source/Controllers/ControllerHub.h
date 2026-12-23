@@ -68,6 +68,8 @@ public:
     // Whether the pads turn to the page that is playing. One switch for every
     // controller, on the screen or not; the Follow button on one sets it too.
     static bool isPadsFollow();
+    // For test programs: call before the first plugin instance is made.
+    static void keepSettingsInMemory();
     static void setPadsFollow (bool);
 
     // LinnStrument: what Grid Theory does with it.
