@@ -823,7 +823,7 @@ namespace
     }
 }
 
-juce::PopupMenu buildBlockCellMenu (const Project& project, int block, int cellIndex, ApplyBlockCell apply)
+juce::PopupMenu buildBlockCellMenu (const Project& project, int block, int cellIndex, ApplyBlockCell apply, std::function<void()> remove)
 {
     const auto& b    = project.blocks[(size_t) block];
     const auto& cell = b.cells[(size_t) cellIndex];
@@ -876,7 +876,7 @@ juce::PopupMenu buildBlockCellMenu (const Project& project, int block, int cellI
                     false, drumNames (project, cell.actIndex));
 
     menu.addSeparator();
-    menu.addItem ("Clear cell", [apply] { apply ([] (BlockCell& c) { c = BlockCell{}; }); });
+    menu.addItem ("Clear cell", std::move (remove));
     return menu;
 }
 

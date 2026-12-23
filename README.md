@@ -417,6 +417,11 @@ row, and the Pro MK3 and 2015 Pro have direct buttons (table below).
   an octave or to the first or last page. FOLLOW makes the pages chase the
   playhead. In Poly with Chord Assist on, a tap stamps the whole chord
   (and plays it); a tap on a chord clears the step.
+  Hold a note and turn the page with Right to end it on a later page. Keep
+  holding a note on its own and three rows offer its chance (always, 90 to
+  10%) and the step's condition: pass 1-2 of 2, 1-3 of 3, 1-4 of 4, first
+  or last of 8, FILL / not FILL, first pass / not first pass. With LENGTH
+  held, Right adds 8 steps to the Act and Left takes 8 away.
 - **NOTE**: per-step editing, eight steps at a time. The bottom row picks
   VEL, GATE, CHANCE, NUDGE, RATCHET, COND (step condition), SLIDE (Mono)
   or MUTE; the seven rows above are its value, drawn as a bar per step.
@@ -445,13 +450,19 @@ row, and the Pro MK3 and 2015 Pro have direct buttons (table below).
   down / up, then MUTATE, HUMANIZE, rotate left / right. Moving a fader
   re-renders the current take; UNDO steps back through takes. Arp Acts get
   the transforms only.
-- **KEYS**: play the Act's scale, rows a fourth apart, root lit and the
-  chord track's tones in green. Press REC to record what you play, or put
-  the Act in Arp mode to arpeggiate it. Drum Acts get a 4x4 pad block.
+- **KEYS**: play notes. Each octave has its own colour, bright on the key
+  note, so two key notes of one colour are the same note. Hold a pad and
+  every other pad with that note lights dark green. The chord track's tones
+  glow green. Press REC to record what you play, or put the Act in Arp mode
+  to arpeggiate it. Drum Acts get a 4x4 pad block. Six layouts, picked in
+  SCALE or in Settings > Controllers > KEYS layout: In key (the scale, a
+  fourth up each row), Octaves (the scale, an octave a row), Fourths (every
+  semitone, a fourth up each row), Wicki (whole tones across, fifths on the
+  diagonal), Thirds (triads are three pads that touch) and Piano.
 - **SCALE**: the key on two piano rows, 13 scales, Chord Assist voicing
   (triad / 7th / 9th / sus2 / sus4) and inversion, Chord Assist on / off,
-  chord-track follow (off / transpose / snap), make this Act the chord
-  track, and the Act's octave.
+  the KEYS layout, how the Act follows the chord track, make this Act the
+  chord track, and the Act's octave.
 - **ACTS**: top two rows pick Acts (hold one and tap another to copy it
   there), next two rows pick Blocks, then Mono / Poly / Drum / Arp and Act
   lengths, SEQ / SONG and the four START pads (Beat, Bass, Chords,
@@ -468,7 +479,14 @@ row, and the Pro MK3 and 2015 Pro have direct buttons (table below).
 
 Right column, top to bottom: REC, UNDO (Shift: redo), CLEAR (hold + pad:
 clear that step; Shift: clear the Act), DUPLICATE (Shift: halve), LENGTH,
-FOLLOW, FILL (hold), MUTE.
+FOLLOW, HEAR (whether a note sounds when you place it; with Shift: FILL while
+held), PLAY (Shift: mute).
+
+PLAY starts and stops your DAW (macOS and Linux). A plugin cannot do that
+itself, so Grid Theory opens a MIDI port called **Grid Theory Transport** and
+sends MIDI Machine Control on it. In Logic, tick "Listen to MMC Input" in File >
+Project Settings > Synchronization > MIDI (saved with each project), and
+leave that port ticked in Settings > MIDI > Inputs.
 
 The other buttons, per model (button names as printed on the hardware):
 
@@ -496,13 +514,14 @@ KEYS and the grid becomes a staircase of 8 levels (16, 32, 48, 64, 80,
 100, 112, 127); tap a column to pick one. It is also in Settings >
 Controllers, and NOTE > VEL still reshapes notes afterwards.
 
-**X and Mini MK3 extras.** These two can scroll text, so the view's name
-(with the Act letter, e.g. "NOTE B") scrolls across the pads when it
-changes, as do NOTE parameters and MOD targets. Any press stops it. They
-also take a brightness level from Settings > Controllers (the same 8 steps
-as their Setup menu) while Grid Theory drives them, and get their own
-setting back when it lets go. The Pro MK3's reference has neither
-command, so it gets neither. On the 2015 Pro, Grid Theory uses its Standalone port; if
+**View names.** When the view, a NOTE parameter or a MOD target changes, its
+name shows on the pads in small letters for about a second. Any press ends
+it. Settings > Controllers > "Show view names on the pads" turns it off.
+
+**X and Mini MK3 brightness.** These two take a brightness level from
+Settings > Controllers (the same 8 steps as their Setup menu) while Grid
+Theory drives them, and get their own setting back when it lets go.
+On the 2015 Pro, Grid Theory uses its Standalone port; if
 detection ever picks the wrong one, choose the port in Settings >
 Controllers > Launchpad device.
 

@@ -141,6 +141,13 @@ public:
     // is selected by identifier so it survives device re-enumeration.
     juce::String getSelectedMidiOutputIdentifier() const { return selectedMidiOutIdentifier; }
     void         setSelectedMidiOutputIdentifier (const juce::String& id);
+    // How much later that device gets everything. The host's plug-in delay
+    // compensation cannot reach what we send ourselves, so with it on the
+    // device plays ahead of the song by the host's latency. Saved in the
+    // session; not undoable, like the device.
+    static constexpr int kMaxMidiOutDelayMs = 500;
+    int  getMidiOutDelayMs() const { return midiOutDelayMs.load(); }
+    void setMidiOutDelayMs (int ms);
 
     // ---- Clipboard (Acts & Blocks) ----
     //
@@ -149,6 +156,8 @@ public:
     // writes under the state lock so the audio thread never sees a torn Act.
     void copyActToClipboard    (int actIndex);
     void pasteActFromClipboard (int actIndex);
+    void duplicateAct          (int from, int to);
+    void putAct (int actIndex, std::unique_ptr<gridtheory::Act>);
     bool hasActClipboard()       const { return actClipboardValid; }
 
     void copyBlockToClipboard    (int blockIndex);
@@ -277,6 +286,7 @@ private:
     // External MIDI output
     std::unique_ptr<juce::MidiOutput> externalMidiOut;
     juce::String                      selectedMidiOutIdentifier;    // empty = no external output
+    std::atomic<int>                  midiOutDelayMs { 0 };
     juce::CriticalSection             midiOutLock;                   // short-held: protects swap of the unique_ptr
 
     // Declared last so it is destroyed FIRST: it stops its devices (and the

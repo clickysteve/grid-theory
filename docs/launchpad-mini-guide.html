@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Launchpad Mini pad guide</title>
+<meta name="claude:search" content="A visual guide to playing the Grid Theory MIDI sequencer from a Novation Launchpad Mini MK3. A clickable Launchpad at the top shows what each pad does, with a working step sequencer and playhead. Below it, every view is drawn row by row in its real pad colours with an explanation. Black page, coloured pads. Also a cheat sheet, controller map or manual.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#000;--panel:#141416;--ink:#f4f4f4;--soft:#c3c3c8;--line:#3a3a40;--go:#00e05a;--hot:#ff3b5c}
+*{box-sizing:border-box;min-width:0}
+html{background:var(--bg);scroll-behavior:smooth}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+.w{max-width:1160px;margin:0 auto;padding:0 max(16px,3vw)}
+h1,h2,h3{font-stretch:115%;line-height:1.08;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,50px);font-weight:750}
+h2{font-size:clamp(28px,3.6vw,40px);font-weight:750}
+h3{font-size:26px;font-weight:700}
+p{margin:0;max-width:66ch}
+b{font-weight:700}
+a{color:var(--ink)}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+section{padding-block:clamp(40px,6vw,76px)}
+header{padding-block:28px 48px}
+header .lede{margin-top:10px;color:var(--soft)}
+.hero{display:grid;grid-template-columns:minmax(0,600px) minmax(0,1fr);gap:32px;margin-top:26px;align-items:start}
+.dev{background:linear-gradient(#26262a,#17171a);border-radius:18px;padding:clamp(8px,1.6vw,16px);display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:clamp(3px,.6vw,6px);box-shadow:inset 0 1px 0 #4a4a50}
+.dev button{aspect-ratio:1;border:0;border-radius:clamp(4px,.7vw,7px);padding:0;background:#2a2b2f;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.dev .k{background:#0b0b0d;color:#fff;font-size:clamp(9.5px,1.45vw,13.5px);font-weight:650;line-height:1.1;box-shadow:inset 0 0 0 1px #46464d}
+.dev .logo{display:grid;place-items:center;font-size:clamp(9px,1.2vw,12px);color:#99999f;text-align:center;line-height:1.1}
+.dev .sel{outline:3px solid #fff;outline-offset:1px}
+.info{background:var(--panel);border-radius:14px;padding:22px;min-height:100%;display:flex;flex-direction:column;gap:14px}
+.info .now{font-size:34px;font-weight:750;font-stretch:115%;line-height:1}
+.info .pad{border-top:1px solid var(--line);padding-top:14px;min-height:9.5em}
+.info .pad b{display:block;font-size:20px;margin-bottom:4px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+.tabs button{border:0;border-radius:7px;background:#2c2c31;min-height:44px;padding:0 13px;font-weight:600;font-size:15px}
+.tabs button[aria-pressed=true]{background:#fff;color:#000}
+.nav{display:flex;gap:22px;overflow-x:auto;border-block:1px solid var(--line);padding-block:12px;font-weight:600}
+.nav a{flex:none;text-decoration:none;padding-block:6px}
+.nav a:hover{text-decoration:underline}
+.steps{list-style:none;margin:26px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:28px 36px}
+.steps b{display:block;font-size:20px;margin-bottom:4px}
+.white{background:#f4f4f4;color:#0c0c0d}
+.white p,.white td{color:#26262a}
+.map{width:100%;border-collapse:collapse;margin-top:24px;font-size:18px}
+.map th,.map td{text-align:left;padding:14px 10px 14px 0;border-bottom:2px solid #0c0c0d;vertical-align:middle}
+.map thead th{font-weight:600;font-size:15px}
+.map a{color:#0c0c0d;font-weight:750;font-stretch:112%}
+.key{display:inline-block;background:#0c0c0d;color:#fff;border-radius:6px;padding:5px 11px;font-weight:650;font-size:16px;line-height:1.3}
+.dark .key,.view .key{background:#f4f4f4;color:#0c0c0d}
+.side{list-style:none;margin:26px 0 0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 44px;grid-auto-flow:column;grid-template-rows:repeat(4,auto)}
+.side li{display:grid;grid-template-columns:54px minmax(0,1fr);gap:16px;padding-block:14px;border-top:1px solid var(--line);align-items:start}
+.side i{height:54px;border-radius:8px;display:grid;place-items:center;font-style:normal;font-weight:700;font-size:15px;color:#fff}
+.side b{font-size:19px}
+.side .star{background:#0d2a17;margin-inline:-14px;padding-inline:14px;border-radius:10px;border-color:transparent}
+.group{border-top:1px solid var(--line)}
+.group>.w>p{margin-top:10px;color:var(--soft)}
+.view{margin-top:48px;scroll-margin-top:20px}
+.view .top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
+.view .how{font-size:16px;color:var(--soft)}
+.view>p{margin:8px 0 18px}
+.board{background:#17171a;border-radius:14px;padding:10px 14px}
+.row{display:grid;grid-template-columns:minmax(0,clamp(272px,42vw,392px)) minmax(0,1fr);gap:22px;align-items:center;padding-block:3px}
+.row+.row{border-top:1px solid #2c2c31}
+.strip{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px}
+.strip i{line-height:1.05;text-align:center;aspect-ratio:1;border-radius:6px;background:#2a2b2f;display:grid;place-items:center;font-style:normal;font-size:12.5px;font-weight:700;overflow:hidden}
+.txt{display:flex;flex-wrap:wrap;gap:4px 22px;padding-block:6px;font-size:16px;line-height:1.4}
+.txt>div{flex:1 1 200px}
+.txt b{font-size:17px}
+.txt ol{margin:6px 0 0;padding-left:24px}
+.tips{margin:16px 0 0;padding:0;list-style:none;display:grid;gap:8px;color:var(--soft)}
+.tips b{color:var(--ink)}
+.view h4{font-size:22px;margin:34px 0 0;scroll-margin-top:20px}.view h4+p{margin:8px 0 18px}
+.lays{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:28px 30px}.lays .strip{background:#17171a;border-radius:12px;padding:10px}.lays b{display:block;font-size:19px;margin-top:10px}.lays p{color:var(--soft);font-size:16px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:34px;margin-top:26px}
+.cols h3{font-size:22px;margin-bottom:10px}
+.cols ol{margin:0;padding-left:22px}.cols li{margin-bottom:8px}
+.fix{columns:2;column-gap:52px}.fix div{break-inside:avoid;padding-top:22px}.fix dt{font-weight:700;font-size:19px}.fix dd{margin:4px 0 0;max-width:66ch;color:var(--soft)}
+@media(max-width:900px){.hero{grid-template-columns:minmax(0,1fr);gap:16px}.dev{max-width:600px;width:100%;margin:0 auto}.info .pad{min-height:7em}}
+@media(max-width:760px){.fix{columns:1}}@media(max-width:600px){.row{grid-template-columns:minmax(0,1fr);gap:2px;padding-block:10px}.side{grid-template-columns:minmax(0,1fr);grid-auto-flow:row;grid-template-rows:none}.map{font-size:15px}.map th,.map td{padding-right:6px}.key{padding:4px 8px;font-size:14px}.map a{font-stretch:100%}}
+</style></head><body>
+<header class="w">
+<h1>Grid Theory on the Launchpad Mini</h1>
+<p class="lede">Press the pads. This one works like yours: change views, tap in notes, press PLAY and try FOLLOW.</p>
+<div class="hero"><div class="dev" id="dev" aria-label="Launchpad Mini MK3"></div>
+<div class="info"><div class="now" id="now"></div><p id="hint"></p><div class="pad" id="pad" aria-live="polite"></div>
+<div class="tabs" id="tabs" aria-label="Jump to a view"></div></div></div>
+</header>
+<nav class="nav"><div class="w" style="display:flex;gap:22px"><a href="#setup">Set up</a><a href="#map">Find a view</a><a href="#side">Right column</a><a href="#session">Session</a><a href="#drums">Drums</a><a href="#keys">Keys</a><a href="#try">Things to try</a><a href="#fix">If it goes wrong</a></div></nav>
+
+<section id="setup"><div class="w"><h2>Set it up once</h2>
+<ol class="steps">
+<li><b>Plug it in</b>Grid Theory finds the Launchpad and takes over the pads when its window is open. There is no mode to choose on the Launchpad.</li>
+<li><b>Stop Logic hearing the pads</b>In Logic, open Settings &gt; MIDI &gt; Inputs and untick both Launchpad Mini MK3 ports. Otherwise every press also plays a note.</li>
+<li><b>Let PLAY start Logic</b>In your project, open File &gt; Project Settings &gt; Synchronization &gt; MIDI and tick Listen to MMC Input. Leave the port called Grid Theory Transport ticked. </li>
+</ol></div></section>
+
+<section id="map" class="white"><div class="w"><h2>Three buttons reach ten views</h2>
+<p style="margin-top:10px">Session, Drums and Keys sit in the top row. Tap one again for its next view, or hold User while you tap it. The view’s name shows on the pads for about a second. Any press ends it, and Settings &gt; Controllers &gt; Show view names on the pads turns it off.</p>
+<table class="map"><thead><tr><th>Button</th><th>Tap</th><th>Tap again</th><th>With User held</th></tr></thead><tbody>
+<tr><td><span class="key">Session</span></td><td><a href="#v-acts">ACTS</a></td><td><a href="#v-arrange">ARRANGE</a>, then <a href="#v-perform">PERFORM</a></td><td><a href="#v-gen">GEN</a></td></tr>
+<tr><td><span class="key">Drums</span></td><td><a href="#v-step">STEP</a></td><td><a href="#v-note">NOTE</a></td><td><a href="#v-mod">MOD</a></td></tr>
+<tr><td><span class="key">Keys</span></td><td><a href="#v-keys">KEYS</a></td><td><a href="#v-scale">SCALE</a></td><td><a href="#v-chords">CHORDS</a></td></tr>
+</tbody></table></div></section>
+
+<section id="side" class="dark"><div class="w"><h2>The right column never changes</h2>
+<p style="margin-top:10px;color:var(--soft)">These eight do the same job in every view, from top to bottom. Go by position: the symbols printed on the Launchpad belong to other software. This guide is for Grid Theory 0.31 or later.</p>
+<ul class="side" id="sidelist"></ul></div></section>
+
+<section class="group" id="session"><div class="w"><h2><span class="key" style="font-size:.8em;background:#f4f4f4;color:#0c0c0d">Session</span> Choose, arrange, perform, generate</h2><div id="g-session"></div></div></section>
+<section class="group" id="drums"><div class="w"><h2><span class="key" style="font-size:.8em;background:#f4f4f4;color:#0c0c0d">Drums</span> Write and shape steps</h2><p>The button says Drums, but this is the step grid for every kind of Act.</p><div id="g-drums"></div></div></section>
+<section class="group" id="keys"><div class="w"><h2><span class="key" style="font-size:.8em;background:#f4f4f4;color:#0c0c0d">Keys</span> Play notes and chords</h2><div id="g-keys"></div></div></section>
+
+<section id="try" class="white"><div class="w"><h2>Things to try</h2><div class="cols">
+<div><h3>A beat in a minute</h3><ol><li>Press <b>Session</b> and tap an empty Act.</li><li>Tap the first START pad, Beat. The Act turns into drums with a pattern.</li><li>Press <b>PLAY</b>.</li><li>Hold <b>User</b> and press <b>Session</b> for GEN. Tap the bottom left pad until you like it.</li><li>Press <b>Drums</b> and tap hits in or out.</li></ol></div>
+<div><h3>Play a riff in</h3><ol><li>Pick a Mono Act and press <b>Keys</b>.</li><li>Press <b>REC</b>, then <b>PLAY</b>, and play. Notes land on the nearest step.</li><li>Press <b>REC</b> again to stop recording.</li><li>Press <b>Drums</b> twice for NOTE, pick VEL, and shape the accents.</li></ol></div>
+<div><h3>Build a section</h3><ol><li>In ACTS, hold Act A and tap B to copy it. Change B a little.</li><li>Press <b>Session</b> again for ARRANGE.</li><li>Tap A in the bottom two rows, then paint some cells. Do the same with B.</li><li>Turn on SEQ, the green pad on the third row from the bottom, and press <b>PLAY</b>.</li></ol></div>
+</div></div></section>
+
+<section id="fix"><div class="w"><h2>If it goes wrong</h2><dl class="fix">
+<div><dt>The pads stay dark, or show something else</dt><dd>Open the Grid Theory window, then Settings &gt; Controllers. Launchpad should be On. If “Hardware follows this window” says “Use here”, click it: only one Grid Theory drives the pads at a time. If Logic’s Live Loops are showing, remove the Launchpad in Logic’s Control Surfaces &gt; Setup.</dd></div>
+<div><dt>The view keeps jumping to the next 8 steps</dt><dd>Tap FOLLOW, sixth down on the right, so it goes dim. The left and right arrows then turn the page.</dd></div>
+<div><dt>Every note is the same loudness</dt><dd>The Mini’s pads can’t feel how hard you hit them. Hold User in STEP, KEYS or CHORDS and tap a column to choose the loudness of the next notes, from 16 on the left to 127 on the right. NOTE &gt; VEL changes notes you already have.</dd></div>
+<div><dt>PLAY does nothing</dt><dd>Listen to MMC Input is saved with each project, so check it is ticked in this one. Then check Grid Theory Transport is ticked in Logic’s Settings &gt; MIDI &gt; Inputs.</dd></div>
+<div><dt>Which pads are the same note?</dt><dd>In KEYS, bright pads of the same colour are the same note. Hold any pad and its twins light dark green.</dd></div>
+<div><dt>Pads play extra notes</dt><dd>Logic is listening to the Launchpad too. Untick its ports in Settings &gt; MIDI &gt; Inputs.</dd></div>
+</dl><p style="margin-top:34px;color:var(--soft)">Pads are drawn in the plugin’s colours with example patterns. Your own mode colours, set in Settings &gt; Display, show on the real pads.</p></div></section>
+
+<script>{
+const D=(c,k=1)=>c.map(v=>v*k),W=[127,127,127],O=[0,0,0],F=[2,2,2];
+const mono=[127,33,33],poly=[127,80,2],drum=[75,0,95],arp=W,cur=[127,29,46],play=[0,112,45];
+const cGen=[127,45,0],cNote=[115,95,0],cMod=[0,55,127],cKeys=[0,110,40],cScale=[0,100,90],cArr=[110,0,70],cLen=[0,90,110],cCC=[127,40,0];
+const gold=[127,90,0],mag=[110,0,90],teal=[0,90,110],yel=[110,110,0],grn=[0,120,30];
+// LED value to a screen colour: the hue at full strength, over an unlit pad.
+const css=c=>{const m=Math.max(...c)/127;if(m<.012)return'#2a2b2f';const a=Math.pow(m,.68),o=[42,43,47];return`rgb(${c.map((v,i)=>Math.round(o[i]*(1-a)+(v/127/m*255)*a)).join()})`};
+const ink=c=>{const n=css(c).match(/\d+/g);if(!n||css(c)[0]=='#')return'#fff';return n[0]*.3+n[1]*.59+n[2]*.11>135?'#000':'#fff'};
+const rep=(n,f)=>Array.from({length:n},(_,i)=>typeof f=='function'?f(i):f);
+const fade=(l,c)=>rep(8,i=>i<l?D(c,.35):i==l?c:F),pick=(n,s,c,k=.12)=>rep(n,i=>i==s?c:D(c,k));
+// A part: [how many pads, name, what it does, colours, names of the pads]
+const gap=n=>[n,'','',rep(n,O)];
+const bars=(ls,c)=>(r,i)=>{const l=ls[i];return l?r==l?c:r<l?D(c,.3):F:F};
+const letters='ABCDEFGHIJKLMNOP'.split('');
+const actC=i=>i==0?cur:i==2?play:D([mono,drum,poly,mono,arp,poly][i]||mono,i<6?.35:.06);
+const mel={'0,3':1,'2,3':.6,'3,5':.9,'6,4':.7,'8,3':1,'10,6':.8,'11,5':.6,'14,1':.9};
+const scaleNames=['Major','Natural minor','Dorian','Mixolydian','Major pentatonic','Minor pentatonic','Blues','Harmonic minor','Melodic minor','Phrygian','Lydian','Locrian','Chromatic'];
+const styles=['House','Techno','Electro','Funk','Hip-hop','Boom bap','Garage','D&B','Jungle','Half-time','Broken'];
+const roman=['I','II','III','IV','V','VI','VII','I up'];
+// KEYS in C major from C3: the pitch of a pad, and its light.
+const maj=[0,2,4,5,7,9,11],blk=[-1,1,3,-1,6,8,10,-1],deg=n=>48+12*Math.floor(n/7)+maj[(n%7+7)%7];
+const keyPitch=(l,r,c)=>{const p=[()=>deg(r*3+c),()=>deg(r*7+c-14),()=>48+5*r+c,()=>48+5*r+2*c,()=>48+3*r+4*c,()=>{const k=r%2?blk[c]:c==7?12:maj[c];return k<0?-1:48+12*(r>>1)+k}][l]();return p>127?-1:p};
+const octC=[[0,40,127],[127,50,0],[127,0,80],[110,110,0],[90,90,90]];
+const keyCol=(l,r,c)=>{const p=keyPitch(l,r,c);if(p<0)return O;const o=octC[(Math.floor(p/12)+1)%5];return p%12==0?o:maj.includes(p%12)?D(o,.14):F};
+const noteName=p=>['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'][p%12]+(Math.floor(p/12)-1);
+const lays=[['In key','Only the scale. Each row starts a fourth higher, so notes repeat from row to row and most chords fit under one hand.'],['Octaves','Only the scale. Each row is the next octave, and the last pad is the first of the row above.'],['Fourths','Every semitone, a fourth up each row, like a bass guitar. Isomorphic: a chord is the same shape in every key.'],['Wicki','Whole tones across, a fourth up, a fifth diagonally. Isomorphic, and good for big jumps.'],['Thirds','Major thirds across, minor thirds up. Isomorphic: a major or minor chord is three pads that touch.'],['Piano','White keys, with the black keys on the row above. An octave is two rows.']];
+const cHold=[127,50,0],c3=[127,0,80],c4=[80,0,127],c8=[0,100,110],cFill=[120,100,0],cFst=[0,110,60];
+const holdRows=[['Chance','Always, then 90, 75, 60, 50, 40, 25 or 10%. <b>Always</b> also removes the condition.',rep(8,i=>i?D([0,60,127],i==4?1:.35):D([100,100,100],.35)),['All','90','75','60','50','40','25','10']],
+['Every 2 or 3 passes, and FILL','2/2 plays on the second of every two passes. <b>Fill</b> plays only during a FILL (hold User, then HEAR), <b>No fill</b> only outside one.',[cHold,cHold,c3,c3,c3,O,cFill,cFill].map((c,i)=>D(c,i==1?1:.35)),['1/2','2/2','1/3','2/3','3/3','','Fill','No fill']],
+['Every 4 or 8 passes, and the first','4/4 plays on the last of every four. <b>1st</b> plays on the first pass only, <b>Not 1st</b> on all the others.',[c4,c4,c4,c4,c8,c8,cFst,cFst].map(c=>D(c,.35)),['1/4','2/4','3/4','4/4','1/8','8/8','1st','Not 1st']]];
+const V={
+acts:{g:'session',t:'ACTS',how:['Session'],p:'Home. Pick what you are working on and how it plays.',rows:[
+[2,[[8,'Acts A to P','Tap one to open it. Hold one and tap another to copy it there. Red is the open Act, green the one playing; the rest are brighter when they hold notes.',rep(16,actC),letters]]],
+[2,[[8,'Blocks 1 to 16','A Block is a chain of Acts. Tap to open one.',rep(16,i=>i==0?cur:D(W,i<3?.4:.08)),rep(16,i=>i+1+'')]]],
+[1,[[4,'Mode','Mono, Poly, Drum, Arp.',[D([38,108,115]),D([122,101,29],.15),D([114,28,26],.15),D([127,61,30],.15)],['Mono','Poly','Drum','Arp']],[4,'Length','8, 16, 32 or 64 steps.',pick(4,1,cLen,.15),['8','16','32','64']]]],
+[1,[[1,'SEQ','Play the Block’s chain of Acts.',[[0,110,30]],['SEQ']],[1,'SONG','Play the Song.',[[12,0,10]],['Song']],gap(2),[4,'START','Write a first pattern: beat, bass, chords or melody. They pulse while the Act is empty.',[[114,28,26],[0,40,127],[122,101,29],[38,108,115]].map(c=>D(c,.6)),['Beat','Bass','Chd','Mel']]]],
+[1,[[5,'Shortcuts','Open GEN, NOTE, MOD, SCALE or ARRANGE.',[cGen,cNote,cMod,cScale,cArr].map(c=>D(c,.5)),['Gen','Note','Mod','Scale','Arr']],[3,'Voices 2, 3, 4','Add a copy of the line that follows behind it, like a round. Mono and Poly only; set the delay and pitch in the Voices panel.',[D([90,70,127]),D([46,112,69],.12),D([127,61,92],.12)],['V2','V3','V4']]]],
+[1,[[6,'Step rate','1/4, 1/8, 1/16, 1/32, 1/8 triplet, 1/16 triplet.',rep(6,i=>i==2?[90,90,90]:[8,8,8]),['1/4','1/8','1/16','1/32','1/8T','16T']],gap(2)]]]},
+arrange:{g:'session',t:'ARRANGE',how:['Session','Session'],p:'Paint Acts into the open Block. It plays them left to right, top to bottom.',rows:[
+[4,[[8,'The Block’s cells','Tap to paint the chosen Act, tap again to take it out. Hold one cell and tap another to fill between. Painting past the end makes the Block longer. Left and Right show the next 32. Green is the cell playing.',rep(32,i=>i==5?play:i<4?D(mono,.7):i<8?D(poly,.7):i<12?D(drum,.7):i<14?D(mono,.7):O),rep(32,i=>i<4?'A':i<8?'C':i<12?'B':i<14?'A':'')]]],
+[1,[[1,'BLANK','Paint silence.',[[20,0,0]],['Blank']],[1,'ERASE','Paint empty cells. The Act before carries on.',[[10,10,10]],['Erase']],gap(2),[4,'Length','4, 8, 16 or 32 cells.',pick(4,2,cLen),['4','8','16','32']]]],
+[1,[[1,'SEQ','Has to be on for the Block to play.',[[0,110,30]],['SEQ']],gap(7)]],
+[2,[[8,'Acts A to P, as brushes','Choose what to paint with.',rep(16,i=>i==0?cur:D([mono,drum,poly,mono,arp,poly][i]||mono,i<6?.3:.06)),letters]]]]},
+perform:{g:'session',t:'PERFORM',how:['Session','Session','Session'],p:'Play the arrangement live. Nothing here changes your patterns.',rows:[
+[2,[[8,'Acts A to P','Tap to start one. It blinks while it waits for its moment (see Launch below).',rep(16,actC),letters]]],
+[2,[[8,'Drum mutes','One pad per drum, when a Drum Act is open. Dim is muted.',rep(16,i=>i<10?D(drum,i==3||i==6?.08:.8):O),['Kick','Snare','HH-C','HH-O','Tom-L','Tom-R','FX','Clap','Crash','Ride']]]],
+[1,[[8,'Held effects','Hold for: repeat the beat, repeat half a beat, freeze, reverse, half speed, double speed, octave up, thin out.',rep(8,D(play,.3)),['Beat','Half','Frze','Rev','Slow','Fast','Oct+','Thin']]]],
+[1,[[8,'Scene fader','Move from scene A on the left to scene B on the right. Set the scenes in the Perform panel.',rep(8,i=>i==2?W:D(cMod,i<2?.6:.12)),['A','','','','','','','B']]]],
+[1,[[4,'Launch','When a tapped Act starts: now, next beat, next bar, end of the pattern.',pick(4,2,cKeys),['Now','Beat','Bar','End']],[1,'Carry on','Start the new Act from the same step, not step 1.',[D(cScale,.12)],['Same']],gap(2),[1,'Record','Write what you do into the Song.',[[19,0,0]],['Rec']]]],
+[1,[[1,'Collect mutes','Hold it and tap several drum mutes. They all change together on the bar after you let go.',[D(play,.3)],['Hold']],gap(7)]]]},
+gen:{g:'session',t:'GEN',how:['User + Session'],p:'Let Grid Theory write the part. This is a Mono or Poly Act; a Drum Act has its own layout below. Every fader is a row: tap further right for more.',rows:[
+[1,[[4,'What to write','Melody, bass, then acid (in Mono) or chords (in Poly), then Muse. Tap the fourth again for Shapes.',[[38,108,115],D([0,40,127],.12),D([90,127,0],.12),D(teal,.12)],['Mel','Bass','Acid','Muse']],[1,'Follow chords','Fit the song’s chords.',[[0,12,6]],['Chd']],[3,'Range','1, 2 or 3 octaves.',[D(cGen,.3),cGen,F],['1','2','3']]]],
+[1,[[8,'Density','Few notes to many.',fade(4,gold)]]],
+[1,[[8,'Change','How much the line drifts each time round.',fade(2,mag)]]],
+[1,[[8,'Smooth','Leaps to small steps.',fade(5,teal)]]],
+[1,[[8,'Loop','Repeat after 2, 3, 4, 5, 6, 8, 12 or 16 steps.',pick(8,5,yel,.1),['2','3','4','5','6','8','12','16']]]],
+[1,[[7,'Octave','Low to high.',pick(7,3,cLen),['1','2','3','4','5','6','7']],gap(1)]],
+[1,[[1,'Keep rhythm','New notes, same rhythm.',[D([127,40,20],.12)],['Rhy']],[1,'Keep pitches','New rhythm, same notes.',[D([127,40,20],.12)],['Pit']],gap(1),[5,'Phrase','How much it repeats and answers itself.',rep(5,i=>i<3?[0,100,40]:F)]]],
+[1,[[1,'New','A fresh pattern. UNDO brings the last one back.',[[150,80,45].map(v=>Math.min(127,v))],['New']],[1,'Next','The next variation.',[cGen],['Next']],[2,'Octave','Down, up.',rep(2,[30,30,110]),['−','+']],[1,'Mutate','Small changes.',[mag],['Mut']],[1,'Humanize','Loosen timing and velocity.',[[0,100,110]],['Hum']],[2,'Shift','One step left, right.',rep(2,[50,50,50]),['←','→']]]]],
+tips:['<b>Bass</b> has no range pads.','<b>Acid</b> swaps Change, Smooth and Loop for slides, accents and octave jumps. The three pads top right set how many notes of the scale it uses.','<b>Chords</b> swaps Change for six styles (Classic, Wander, Borrowed, Jazz, Tonnetz, Walk) and Loop for triads, 7ths, 9ths and sus4. The three pads top right give 2, 4 or 8 chords.','In an <b>Arp</b> Act only the last four pads of the bottom row work.']},
+gendrum:{g:'session',t:'GEN for drums',how:['User + Session'],p:'The same view when a Drum Act is open.',rows:[
+[2,[[8,'Style','House, Techno, Electro, Funk, Hip-hop, Boom bap, Garage, D&B on top; Jungle, Half-time, Broken below. The three blue pads are other engines: Map, Shapes and Counters.',rep(16,i=>i==5?cGen:i<11?D(cGen,.15):i<13?O:D(teal,.15)),['Hous','Tech','Elec','Funk','Hip','Boom','Gar','D&B','Jngl','Half','Brkn','','','Map','Shp','Cnt'],[...styles,'','','Map','Shapes','Counters']]]],
+[1,[[8,'Density','Few hits to many.',fade(4,gold)]]],
+[1,[[8,'Syncopation','On the beat to off it.',fade(3,mag)]]],
+[1,[[8,'Ghosts','Quiet extra snares.',fade(2,teal)]]],
+[1,[[8,'Hats','More hi-hat.',fade(5,yel)]]],
+[1,[[8,'Fills','Bigger endings.',fade(2,grn)]]],
+[1,[[1,'New','A fresh beat.',[[127,80,45]],['New']],[1,'Next','The next variation.',[cGen],['Next']],[2,'Thin, Thicken','Take hits out or add them.',[[0,40,127],[0,120,30]],['−','+']],[1,'Mutate','Small changes.',[mag],['Mut']],[1,'Humanize','Loosen it.',[[0,100,110]],['Hum']],[2,'Shift','One step left, right.',rep(2,[50,50,50]),['←','→']]]]],
+tips:['With <b>Map</b>, <b>Shapes</b> or <b>Counters</b> chosen, the five fader rows control that engine instead.']},
+step:{g:'drums',t:'STEP',how:['Drums'],p:'Eight steps across, eight notes or drums up. A dashed box on the plugin’s grid shows where you are.',rows:[
+[8,[[8,'The step grid','<b>Tap</b> an empty pad to add a note, tap a note to remove it.<br><b>Hold a note</b> and tap further right on its row to make it longer. To go past the pads, keep holding, press Right to turn the page, then tap where it ends.<br><b>Keep holding a note</b> on its own to choose when it plays. <a href="#hold">See the choices</a>.<br><b>Up and Down</b> move one row; hold User to jump an octave.<br><b>Left and Right</b> move 8 steps; hold User for the first or last page.<br><b>Hold LENGTH</b> and tap a pad to end the Act there, or press Right to add 8 steps and Left to take 8 away.<br><b>Hold CLEAR</b> and tap a pad to empty that step.<br><br>The green column is the playhead. Rows with a slightly brighter glow are the key note. A pad that breathes might not play every time: it has a condition or a chance below 100%.',(r,c)=>stepCol(r,c,0,4)]]]],
+tips:['In Poly with chord assist on (SCALE view), one tap adds a whole chord.','In a <b>Drum</b> Act each row is a drum, and a row goes dark where that drum’s own loop ends.'],
+after:()=>`<h4 id="hold">Hold a note: when does it play?</h4><p>Hold a note for a moment without touching another pad and three rows light up, at the top or the bottom, whichever is away from your finger. Keep holding and tap a choice. The bright ones are set; tap a condition again to remove it. Let go when you are done: the note stays.</p><div class="board">${holdRows.map(([t,d,cols,labs])=>`<div class="row"><div class="strip">${cols.map((c,i)=>`<i style="background:${css(c)};color:${ink(c)}">${labs[i]}</i>`).join('')}</div><div class="txt"><div><b>${t}</b><br>${d}</div></div></div>`).join('')}</div><ul class="tips"><li><b>Chance</b> belongs to that one note. <b>A condition</b> belongs to the step, so in a Drum Act it covers every drum on that step.</li><li>You can have both: 2/2 with 50% plays on every second pass, half the time.</li></ul>`},
+note:{g:'drums',t:'NOTE',how:['Drums','Drums'],p:'The same eight steps as sliders. Choose what to change in the bottom row, then tap a height above each step.',rows:[
+[7,[[8,'A value for each step','Higher is more. Hold one step and tap another to draw a ramp between them (VEL, GATE, CHANCE, NUDGE). Hold CLEAR and tap a step to reset it.<br><br><b>RATCHET</b>, from the bottom: 1, 2, 3, 4, 6, 8 repeats.<br><b>COND</b>, from the bottom:<ol><li>always</li><li>1st pass of 2</li><li>2nd pass of 2</li><li>1st pass of 4</li><li>only during a FILL</li><li>only outside a FILL</li><li>first pass only</li></ol>',bars([7,0,4,6,0,0,5,0],mono)]]],
+[1,[[8,'What to change','Velocity, gate (note length), chance, nudge (early or late), ratchet (repeats), condition, slide (Mono only), mute.',[[115,95,0],[0,100,110],[20,120,20],[80,0,127],[127,50,0],[100,100,100],[0,80,127],[127,0,20]].map((c,i)=>i?D(c,.12):c),['Vel','Gate','Chnc','Ndge','Rtch','Cond','Slide','Mute'],['Velocity','Gate','Chance','Nudge','Ratchet','Condition','Slide','Mute']]]]],
+tips:['In a Drum Act, velocity, gate and chance belong to one drum: the last one you tapped in STEP. Up and Down change it.']},
+mod:{g:'drums',t:'MOD',how:['User + Drums'],p:'Movement: four LFOs and four controller (CC) lanes. This is an LFO’s page.',rows:[
+[1,[[8,'Shape','Sine, triangle, saw, square, random, envelope, velocity follower, drawn.',rep(8,i=>i==0?[0,90,127]:i==7?[32,5,18]:[15,15,15]),['Sine','Tri','Saw','Sqr','Rnd','Env','Vel','Draw']]]],
+[1,[[7,'Speed','From 1/1 to 1/64.',pick(7,3,[0,90,127]),['1/1','1/2','1/4','1/8','1/16','1/32','1/64']],[1,'Sync','Green follows the tempo, red runs free.',[[0,100,20]],['Sync']]]],
+[1,[[8,'Depth','The dim fourth pad is off; left of it is upside down.',rep(8,i=>i==5?[0,90,127]:i==4?[0,27,38]:i==3?[8,8,8]:F),['−100','−50','−25','0','25','50','75','100']]]],
+[1,[[4,'Moves','Nothing, velocity, gate, chance.',[[5,5,5],cNote,D([0,100,110],.12),D([20,120,20],.12)],['None','Vel','Gate','Chnc']],[4,'Sends','CC 1, 11, 71 or 74 to your synth.',pick(4,9,cCC,.12),['1','11','71','74']]]],
+[1,[[1,'Reset','Restart on every Act change.',[[0,90,30]],['Rst']],[1,'Smooth','Glide between drawn points.',[[10,10,10]],['Smth']],gap(1),[3,'Also moves','Pitch, ratchet, strum.',rep(3,D([0,90,127],.12)),['Pit','Rtch','Strm']],gap(1),[1,'Draw','Draw the shape yourself.',[[127,20,70]],['Draw']]]],
+[1,[gap(8)]],
+[1,[[8,'Position','Shows the LFO moving while the Act plays.',rep(8,i=>i==3?[0,70,100]:F)]]],
+[1,[[4,'LFO 1 to 4','Tap the lit one again to draw its shape.',[[0,90,127],D([110,0,110],.3),D([120,100,0],.08),D([0,120,40],.08)],['1','2','3','4']],[4,'CC lane 1 to 4','The seven rows above become a slider for each step. Tap the top of a bar to clear it.',[D(cCC,.3),...rep(3,D(cCC,.08))],['CC1','CC2','CC3','CC4']]]]],
+tips:['<b>Drawing a shape:</b> 16 points, eight at a time (Left and Right). The fourth row up is the middle. Hold one point and tap another for a straight line.','<b>User + CLEAR</b> empties the CC lane or the drawing.']},
+keys:{g:'keys',t:'KEYS',how:['Keys'],p:'An instrument with no wrong notes: every pad is in the Act’s scale.',rows:[
+[8,[[8,'Which note is which','<b>Each octave has its own colour.</b> The bright pads are the key note (C here), the dim pads after them the rest of that octave. Two bright pads of the same colour are the same note; a new colour is an octave up.<br><br><b>Hold a pad</b> and every other pad with that same note lights dark green. Try it on the Launchpad at the top.<br><br><b>Up and Down</b> move an octave, <b>Left and Right</b> one note of the scale.<br><br>Turn on <b>REC</b> to record what you play. In an <b>Arp</b> Act, hold a chord and it is played as an arpeggio.<br><br>When the song has chords, their notes glow green as it plays.',(r,c)=>keyCol(0,r,c)]]]],
+tips:['Want every semitone? Pick another layout below, or in SCALE choose Chromatic, the last lit scale pad.','In a <b>Drum</b> Act you get a 4 by 4 block of drums in the bottom left corner, with the first drum at the very bottom left.'],
+after:()=>`<h4 id="layouts">Six layouts</h4><p>Choose one in SCALE, on the second row from the bottom, or in Settings &gt; Controllers &gt; KEYS layout. In the last four, notes outside the scale are dark but still play.</p><div class="lays">${lays.map((l,i)=>`<div><div class="strip">${rep(64,k=>{const r=7-(k>>3),c=k%8,p=keyPitch(i,r,c),k2=keyCol(i,r,c);return`<i style="background:${css(k2)};color:${ink(k2)}">${p>=0&&p%12==0?noteName(p):''}</i>`}).join('')}</div><b>${l[0]}</b><p>${l[1]}</p></div>`).join('')}</div>`},
+scale:{g:'keys',t:'SCALE',how:['Keys','Keys'],p:'The key, the scale and chord settings.',rows:[
+[2,[[8,'Key','A piano octave: black keys above, white keys below. The coloured pad is the key; brighter keys are in the scale.',[O,[2,2,6],[2,2,6],O,[18,18,40],[2,2,6],[2,2,6],O,...rep(7,i=>i==4?mono:i==3?[5,5,5]:[40,40,40]),O],['','C#','D#','','F#','G#','A#','','C','D','E','F','G','A','B','']]]],
+[1,[[6,'Follow the chords','Off, transpose, snap to chord notes, smooth, play the root, hold the key note. Not for drums.',pick(6,0,[0,120,60],.1),['Off','Tran','Snap','Smth','Root','Key']],gap(2)]],
+[2,[[8,'Scale','Major, natural minor, Dorian, Mixolydian, major pentatonic, minor pentatonic, blues, harmonic minor. Below: melodic minor, Phrygian, Lydian, Locrian, chromatic.',rep(16,i=>i==0?cScale:i<13?D(cScale,.12):O),['Maj','Min','Dor','Mix','Maj5','Min5','Blue','Harm','Mel','Phr','Lyd','Loc','Chr'],scaleNames]]],
+[1,[[5,'Assist chord','Triad, 7th, 9th, sus2, sus4.',pick(5,0,[120,100,0],.08),['Tri','7','9','sus2','sus4']],[3,'Inversion','Root, 1st, 2nd.',pick(3,0,[127,60,0],.08),['Root','1st','2nd']]]],
+[1,[[1,'Chord assist','One tap in STEP adds a chord. Poly only.',[[120,100,0]],['On']],[6,'KEYS layout','In key, octaves, fourths, Wicki, thirds, piano. <a href="#layouts">See them</a>.',pick(6,0,cKeys,.12),['Key','Oct','4ths','Wick','3rds','Pno']],[1,'Song’s chords','Make this Poly Act the chords the others follow.',[[14,10,0]],['Trk']]]],
+[1,[[7,'Octave','Shift the Act down or up to 3 octaves. The middle pad is normal.',pick(7,3,cLen,.08),['−3','−2','−1','0','+1','+2','+3']],gap(1)]]]},
+chords:{g:'keys',t:'CHORDS',how:['User + Keys'],p:'Chords that fit your key, one per pad. Play them, or build the song’s chords.',rows:[
+[1,[[8,'Borrowed','Triads from the parallel key, for a surprise.',rep(8,D([0,50,90],.6)),roman]]],
+[1,[[8,'Sus4','Seven chords of the key, left to right, then the first an octave up.',rep(8,i=>D(i%7?[70,30,110]:[120,90,0],.4)),roman]]],
+[1,[[8,'Sus2','',rep(8,i=>D(i%7?[70,30,110]:[120,90,0],.2)),roman]]],
+[1,[[8,'9ths','',rep(8,i=>D(i%7?[70,30,110]:[120,90,0],.4)),roman]]],
+[1,[[8,'7ths','',rep(8,i=>D(i%7?[70,30,110]:[120,90,0],.2)),roman]]],
+[1,[[8,'Triads','The plain chords, and the best place to start.',rep(8,i=>D(i%7?[70,30,110]:[120,90,0],.9)),roman]]],
+[1,[[8,'The song’s chords','Hold one and press a chord above to replace it. Hold the first dim pad to add one. Left and Right show the next eight.',rep(8,i=>i==1?play:i<4?[60,60,60]:i==4?[6,6,6]:O),['1','2','3','4','+','','','']]]],
+[1,[[3,'Hold for','Spread out, 1st inversion, 2nd inversion.',[D([0,90,110],.6),D([0,90,110],.25),D([0,90,110],.25)],['Sprd','1st','2nd']],gap(3),[2,'Octave','Down, up.',rep(2,D(cLen,.3)),['−','+']]]]],
+tips:['<b>Colours:</b> yellow is the key’s home chord, purple the other chords in the key, blue the borrowed ones, white the song’s chords. Green is the chord playing now.','With <b>REC</b> on, chords you play go into the open Act.']}};
+const side=[
+['REC','Record what you play. While stopped, notes go in step by step.',[127,0,0]],
+['UNDO','Take back the last change. User + UNDO: redo.',[70,45,0]],
+['CLEAR','Hold it and tap a pad to empty that step. User + CLEAR empties the whole Act.',[80,20,0]],
+['DUP','Double the Act’s length and copy it into the new half. User + DUP: halve it.',[0,60,22]],
+['LEN','Hold it and tap a pad in STEP to end the Act there. Hold it and press Right to add 8 steps, Left to take 8 away.',[0,80,80]],
+['FOLLOW','<b>Off</b> stops the pads jumping to the next 8 steps as it plays. Bright is on, dim is off. The left and right arrows turn the page yourself.',[0,90,0]],
+['HEAR','Whether a note sounds when you place it. Bright is on. Hold User, then hold this, for a FILL: steps set to FILL in NOTE &gt; COND play until you let go.',[0,70,127]],
+['PLAY','Start and stop Logic. User + PLAY mutes Grid Theory. It is the one marked Stop, Solo, Mute.',[0,127,20]]];
+const top=['▲','▼','◀','▶','Session','Drums','Keys','User'];
+const topTip=['Up: a higher row, or an octave up in KEYS. Hold User to jump further in STEP.','Down: a lower row, or an octave down in KEYS. Hold User to jump further in STEP.','Left: the 8 steps before.','Right: the next 8 steps.','ACTS, then ARRANGE, then PERFORM. With User: GEN.','STEP, then NOTE. With User: MOD.','KEYS, then SCALE. With User: CHORDS.','Shift. Hold it on the Launchpad; here it stays down until your next press.'];
+
+const S={lay:0,view:'step',shift:0,play:0,follow:1,hear:1,rec:0,page:0,step:0,len:16,sel:null,n:{...mel}};
+function stepCol(r,c,pg,ps,notes=mel){const s=pg*8+c,v=notes[s+','+r],root=r%7==1;
+ if(v)return ps==s?mono:D(mono,.3+.7*v);if(ps==s)return D(play,.75);return D(W,root?(s%4?.11:.18):(s%4?.025:.06))}
+// Every pad of a view: colour, short label, full name and explanation.
+function grid(k){const out={};let r=7;for(const[sp,parts]of V[k].rows){let c0=0;for(const[n,name,desc,col,lab,full]of parts){for(let y=0;y<sp;y++)for(let i=0;i<n;i++){const idx=y*8+i,rr=r-y;out[rr+','+(c0+i)]={c:typeof col=='function'?col(rr,c0+i):col[idx]||O,l:lab?.[idx]||'',f:full?.[idx]||'',name,desc}}c0+=n}r-=sp}return out}
+const el=i=>document.getElementById(i),dev=el('dev');
+const names={gendrum:'GEN (drums)'};
+dev.innerHTML=top.map((t,i)=>`<button class="k" data-t="${i}" aria-label="${['Up','Down','Left','Right'][i]||t}">${t}</button>`).join('')+'<div class="logo">Mini</div>'+
+ rep(8,y=>rep(8,c=>`<button data-p="${7-y},${c}" aria-label="Row ${y+1}, pad ${c+1}"></button>`).join('')+`<button class="k" data-s="${y}">${side[y][0]}</button>`).join('');
+el('tabs').innerHTML=Object.keys(V).map(k=>`<button data-v="${k}">${names[k]||V[k].t}</button>`).join('');
+const vel=[16,32,48,64,80,100,112,127];
+const picker=()=>S.shift&&['step','keys','chords'].includes(S.view);
+function draw(){const G=grid(S.view);
+ dev.querySelectorAll('[data-p]').forEach(b=>{const[r,c]=b.dataset.p.split(',').map(Number);
+  let col=S.view=='keys'?keyCol(S.lay,r,c):S.view=='scale'&&r==1&&c>0&&c<7?D(cKeys,S.lay==c-1?1:.12):S.view=='step'?stepCol(r,c,S.page,S.play?S.step:-1,S.n):G[r+','+c].c;
+  if(S.view=='keys'&&S.sel&&!picker()){const h=S.sel.split(',').map(Number),p=keyPitch(S.lay,...h);if(p>=0&&keyPitch(S.lay,r,c)==p)col=S.sel==b.dataset.p?[0,127,0]:[0,60,0]}
+  if(picker())col=r<=c?(c==5?(r==c?W:mono):D(mono,r==c?.45:.12)):O;
+  b.style.background=css(col);b.classList.toggle('sel',S.sel==b.dataset.p)});
+ dev.querySelectorAll('[data-t]').forEach(b=>{const i=+b.dataset.t,g=V[S.view].g;const on=i==4&&g=='session'||i==5&&g=='drums'||i==6&&g=='keys'||i==7&&S.shift;b.style.background=on?'#f4f4f4':'';b.style.color=on?'#000':''});
+ dev.querySelectorAll('[data-s]').forEach(b=>{const i=+b.dataset.s,on=[S.rec,0,0,0,0,S.follow,S.hear,S.play][i];b.style.background=css(D(side[i][2],on?1:.14));b.style.color=on?ink(side[i][2]):'#fff'});
+ el('now').textContent=names[S.view]||V[S.view].t;el('hint').textContent=picker()?'With User held, choose how loud new notes are: quiet on the left, loud on the right.':V[S.view].p;
+ el('tabs').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==S.view))}
+const say=(t,d)=>el('pad').innerHTML=`<b>${t}</b>${d}`;
+const go=v=>{S.view=v;S.sel=null;S.shift=0;say('Press any pad','to see what it does.')};
+let timer;const run=()=>{clearInterval(timer);if(S.play)timer=setInterval(()=>{S.step=(S.step+1)%S.len;if(S.follow)S.page=S.step>>3;draw()},170)};
+dev.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.p){const[r,c]=d.p.split(',').map(Number);S.sel=d.p;
+  if(picker()){say('Velocity '+vel[c],'New notes go in at this loudness.');S.shift=0}
+  else if(S.view=='step'){const k=S.page*8+c+','+r;if(S.n[k]){delete S.n[k];say('Note removed','Step '+(S.page*8+c+1)+'. Tap again to put it back.')}else{S.n[k]=.8;say('Note added','Step '+(S.page*8+c+1)+'. Tap it again to remove it.')}}
+  else if(S.view=='keys'){const p=keyPitch(S.lay,r,c);let n=0;for(let y=0;y<8;y++)for(let x=0;x<8;x++)n+=keyPitch(S.lay,y,x)==p;
+   if(p<0)say('Not used','There is no black key here.');else say(noteName(p),n>1?`${n} pads play this same note. The others are dark green.`:'Only this pad plays this note.')}
+  else if(S.view=='scale'&&r==1&&c>0&&c<7){S.lay=c-1;say('KEYS layout: '+lays[S.lay][0],lays[S.lay][1]+' Press Keys to play it.')}
+  else{const g=grid(S.view)[d.p];const j=S.view=='acts'&&r==1&&c<5?['gen','note','mod','scale','arrange'][c]:0;
+   if(j)go(j);else if(g.name)say(g.name+(g.f||g.l?': '+(g.f||g.l):''),g.desc||'See this row below.');else say('Not used','This pad does nothing in this view.')}}
+ else if(d.t){const i=+d.t,v=S.view;
+  if(i==7){S.shift=S.shift?0:1;S.sel=null}
+  else if(i>3){const n=S.shift?['gen','mod','chords'][i-4]:i==4?(v=='acts'?'arrange':v=='arrange'?'perform':'acts'):i==5?(v=='step'?'note':'step'):v=='keys'?'scale':'keys';go(n);draw();say(top[i],topTip[i]);return}
+  else if(i>1&&v=='step')S.page=i-2;
+  say(['Up','Down','Left','Right'][i]||top[i],topTip[i])}
+ else{const i=+d.s;if(i==5)S.follow^=1;if(i==0)S.rec^=1;if(i==6)S.hear^=1;if(i==7){S.play^=1;if(S.play&&S.view!='step')S.view='step';run()}
+  say(side[i][0]+(i==5?S.follow?' is on':' is off':''),i==5?(S.follow?'The pads turn the page to keep up with the playhead.':'The pads stay on this page. The arrows turn it.'):side[i][1]);S.shift=0}
+ draw()});
+el('tabs').addEventListener('click',e=>{const v=e.target.dataset.v;if(v){go(v);draw()}});
+el('sidelist').innerHTML=side.map((s,i)=>`<li${i==5?' class="star"':''}><i style="background:${css(s[2])};color:${ink(s[2])}">${i+1}</i><div><b>${s[0]=='DUP'?'DUPLICATE':s[0]=='LEN'?'LENGTH':s[0]}</b><br>${s[1]}</div></li>`).join('');
+const how=h=>h.map(x=>x.split(' + ').map(y=>`<span class="key">${y}</span>`).join(' + ')).join(' then ');
+const board=k=>{const G=grid(k);let r=7;return V[k].rows.map(([sp,parts])=>{const cells=rep(sp*8,i=>{const g=G[(r-(i>>3))+','+(i%8)];return`<i style="background:${css(g.c)};color:${ink(g.c)}">${g.l}</i>`}).join('');r-=sp;
+ return`<div class="row"><div class="strip">${cells}</div><div class="txt">${parts.filter(p=>p[1]).map(p=>`<div><b>${p[1]}</b> ${p[2]?'<br>'+p[2]:''}</div>`).join('')||'<div>Not used</div>'}</div></div>`}).join('')};
+for(const k in V){const v=V[k];el('g-'+v.g).insertAdjacentHTML('beforeend',`<article class="view" id="v-${k}"><div class="top"><h3>${v.t}</h3><span class="how">${how(v.how)}</span></div><p>${v.p}</p><div class="board">${board(k)}</div>${v.tips?`<ul class="tips">${v.tips.map(t=>`<li>${t}</li>`).join('')}</ul>`:''}${v.after?v.after():''}</article>`)}
+say('Press any pad','to see what it does. PLAY is at the bottom right.');draw();
+}</script></body></html>

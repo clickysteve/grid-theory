@@ -5,6 +5,7 @@
 // to the project. The musical part is in Progression.h and ChordTrack.h.
 
 #include "PluginEditor.h"
+#include "ActTools.h"
 #include "ScaleNames.h"
 #include "UI/HarmonyEditors.h"
 
@@ -35,13 +36,64 @@ void GridTheoryEditor::editAct (const std::function<void (Act&)>& edit)
 // Key and scale
 // ---------------------------------------------------------------------------
 
-void GridTheoryEditor::showScaleMenu()
+void GridTheoryEditor::showScaleMenu() { buildScaleMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&scaleBtn)); }
+void GridTheoryEditor::showKeyMenu()   { buildKeyMenu()  .showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&keyBtn)); }
+
+void GridTheoryEditor::setKeyAndScale (int key, Scale scale, bool everyAct)
+{
+    const int open = juce::jlimit (0, 15, processor.getCurrentActIndex());
+    const bool move = ui::notesFollowScale();
+    processor.editProject ([=] (Project& p)
+    {
+        for (int i = 0; i < (int) p.acts.size(); ++i)
+            if (everyAct || i == open) gridtheory::setKeyAndScale (p.acts[(size_t) i], key, scale, move);
+        return true;
+    });
+    refreshAfterProjectSwap();
+    if (everyAct) actGrid.flash ("Every Act is in " + juce::String (keyName (key)) + " " + scaleName (scale) + " now"
+                                 + (move ? ", notes included" : ""));
+}
+
+// What the key and the scale menu share.
+void GridTheoryEditor::addEveryActItems (juce::PopupMenu& menu)
+{
+    auto safe = juce::Component::SafePointer<GridTheoryEditor> (this);
+    const auto& acts = processor.getProject().acts;
+    const auto& a = acts[(size_t) processor.getCurrentActIndex()];
+    const juce::String name = juce::String (keyName (a.key)) + " " + scaleName (a.scale);
+    bool same = true;
+    for (const auto& o : acts) same = same && o.key == a.key && o.scale == a.scale;
+    menu.addSeparator();
+    menu.addItem (same ? "Every Act is in " + name : "Use " + name + " in every Act", ! same, false,
+                  [safe, k = a.key, s = a.scale] { if (safe != nullptr) safe->setKeyAndScale (k, s, true); });
+    menu.addItem ("Notes move along when I change it", true, ui::notesFollowScale(),
+                  [] { ui::setNotesFollowScale (! ui::notesFollowScale()); });
+    if (hasNotesOutsideScale (a))
+        menu.addItem ("Move the notes outside " + name + " into it", [safe]
+        {
+            if (safe == nullptr) return;
+            const int ai = safe->processor.getCurrentActIndex();
+            safe->processor.editProject ([ai] (Project& p)
+            {
+                auto& act = p.acts[(size_t) ai];
+                gridtheory::setKeyAndScale (act, act.key, act.scale, true);
+                return true;
+            });
+            safe->refreshAfterProjectSwap();
+        });
+}
+
+juce::PopupMenu GridTheoryEditor::buildScaleMenu()
 {
     auto safe = juce::Component::SafePointer<GridTheoryEditor> (this);
     const auto now = processor.getProject().acts[(size_t) processor.getCurrentActIndex()].scale;
     auto item = [safe, now] (juce::PopupMenu& m, const NamedScale& s)
     {
-        m.addItem (s.name, true, s.scale == now, [safe, sc = s.scale] { if (safe != nullptr) safe->editAct ([sc] (Act& a) { a.scale = sc; }); });
+        m.addItem (s.name, true, s.scale == now, [safe, sc = s.scale]
+        {
+            if (safe == nullptr) return;
+            safe->setKeyAndScale (safe->processor.getProject().acts[(size_t) safe->processor.getCurrentActIndex()].key, sc, false);
+        });
     };
     juce::PopupMenu menu, more;
     for (const auto& s : builtInScales()) item (menu, s);
@@ -57,17 +109,23 @@ void GridTheoryEditor::showScaleMenu()
     menu.addItem ("Make your own...", [safe] { if (safe != nullptr) safe->openScaleEditor(); });
     if (saved)
         menu.addItem ("Remove \"" + scaleName (now) + "\" from this menu", [now] { removeUserScale (now); });
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&scaleBtn));
+    addEveryActItems (menu);
+    return menu;
 }
 
-void GridTheoryEditor::showKeyMenu()
+juce::PopupMenu GridTheoryEditor::buildKeyMenu()
 {
     auto safe = juce::Component::SafePointer<GridTheoryEditor> (this);
     const int now = processor.getProject().acts[(size_t) processor.getCurrentActIndex()].key;
     juce::PopupMenu menu;
     for (int k = 0; k < 12; ++k)
-        menu.addItem (keyName (k), true, k == now, [safe, k] { if (safe != nullptr) safe->editAct ([k] (Act& a) { a.key = k; }); });
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&keyBtn));
+        menu.addItem (keyName (k), true, k == now, [safe, k]
+        {
+            if (safe == nullptr) return;
+            safe->setKeyAndScale (k, safe->processor.getProject().acts[(size_t) safe->processor.getCurrentActIndex()].scale, false);
+        });
+    addEveryActItems (menu);
+    return menu;
 }
 
 std::unique_ptr<ScaleEditor> GridTheoryEditor::makeScaleEditor()

@@ -241,6 +241,11 @@ void              setStepLines (int parts, bool save = true);
 bool              clickSelects();
 void              setClickSelects (bool on, bool save = true);
 
+// Changing the key or scale moves the notes along (off: they stay where they
+// are, and may be outside it). Per machine.
+bool              notesFollowScale();
+void              setNotesFollowScale (bool on, bool save = true);
+
 // Resting the mouse on a note explains it (StepExplain.h). Per machine.
 bool              explainNotes();
 void              setExplainNotes (bool on, bool save = true);

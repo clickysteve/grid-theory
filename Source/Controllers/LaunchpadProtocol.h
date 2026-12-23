@@ -217,7 +217,7 @@ enum class Button
 {
     None, Up, Down, Left, Right,
     ViewActs, ViewStep, ViewKeys, Shift,
-    Rec, Undo, Clear, Duplicate, Length, Follow, Fill, Mute,
+    Rec, Undo, Clear, Duplicate, Length, Follow, Hear, Fill, Play, Mute,   // Hear: notes sound when placed; Play: the host's transport
     ActSelect,  // Pro MK3 Track Select row (CC 101..108): arg = column
     // Direct view buttons on the models that have spare labelled buttons
     // (every model reaches these views from the view buttons too).
@@ -230,7 +230,7 @@ struct ButtonHit { Button button = Button::None; int arg = 0; };
 inline Button rightColumnButton (int rowFromTop)
 {
     static const Button col[8] = { Button::Rec, Button::Undo, Button::Clear, Button::Duplicate,
-                                   Button::Length, Button::Follow, Button::Fill, Button::Mute };
+                                   Button::Length, Button::Follow, Button::Hear, Button::Play };
     return (rowFromTop >= 0 && rowFromTop < 8) ? col[rowFromTop] : Button::None;
 }
 
@@ -258,6 +258,7 @@ inline const std::vector<ButtonEntry>& buttonTable (Model m)
         { 98, Button::ViewArrange },// Projects
         { 80, Button::Up }, { 70, Button::Down },
         { 60, Button::Clear }, { 50, Button::Duplicate }, { 30, Button::Length },   // Fixed Length
+        { 20, Button::Play },       // Play
         { 10, Button::Rec },        // Record
         { 1,  Button::Rec },        // Record Arm
         { 2,  Button::Mute } };     // Mute
@@ -310,7 +311,7 @@ inline bool isRightColumnFunction (Button b)
 inline int idForButton (Model m, Button b)
 {
     for (int r = 0; r < 8; ++r)
-        if (rightColumnButton (r) == b) return rightColumnId (7 - r);   // Rec..Mute live on the right column
+        if (rightColumnButton (r) == b) return rightColumnId (7 - r);   // Rec..Play live on the right column
     for (const auto& e : buttonTable (m))
         if (e.button == b) return e.id;
     return -1;
@@ -330,6 +331,14 @@ inline int secondaryIdForButton (Model m, Button b)
 inline std::vector<uint8_t> header (Model m)
 {
     return { 0xF0, 0x00, 0x20, 0x29, 0x02, productByte (m) };
+}
+
+// MIDI Machine Control, to every device (7F): what starts and stops the host.
+// A plugin cannot move Logic's transport itself, but Logic follows MMC when
+// the project's "Listen to MMC Input" is on (Synchronization > MIDI).
+inline std::vector<uint8_t> mmcTransport (bool play)
+{
+    return { 0xF0, 0x7F, 0x7F, 0x06, (uint8_t) (play ? 0x02 : 0x01), 0xF7 };
 }
 
 inline std::vector<uint8_t> programmerModeSysex (Model m, bool programmer)
@@ -515,50 +524,16 @@ inline RawMessages closeMessages (Model m)
     return {};
 }
 
-// ---- Text scrolling and brightness (X and Mini [MK3] only) ----------------
+// ---- Brightness (X and Mini [MK3] only) -----------------------------------
 // Both programmer's references document, with the same bytes after their own
-// product byte (Mini [MK3] reference "Text scrolling" p.20 and "Brightness
-// level" p.22; X reference p.23 and p.25):
-//   Text:       header 07 [<loop> [<speed> [<colourspec> [<text>]]]] F7
-//               loop 0/1; speed in pads per second, 40h and above = negative
-//               (subtract 80h: scrolls left to right); colourspec 00 <palette>
-//               or 01 <R> <G> <B> (0..127); text = ASCII. An empty 07 stops
-//               a scroll. It covers the pads and the right-hand buttons, not
-//               the top row, and the lighting under it comes back after.
+// product byte (Mini [MK3] reference "Brightness level" p.22; X reference
+// p.25). Their text scroll (07h) is not used: PadText.h draws our own.
 //   Brightness: header 08 <0..127>. Readback: header 08 F7, which the device
 //               answers as header 08 <brightness> F7 (the references' general
 //               readback rule: the reply carries the data as it would be sent).
-// The Pro MK3 reference has neither command, and the older models' are
+// The Pro MK3 reference has no such command, and the older models' are
 // different messages, so nothing is sent to them.
-inline bool supportsTextScroll (Model m) { return m == Model::X || m == Model::MiniMk3; }
 inline bool supportsBrightness (Model m) { return m == Model::X || m == Model::MiniMk3; }
-
-inline std::vector<uint8_t> paletteColourSpec (int index) { return { 0x00, (uint8_t) juce::jlimit (0, 127, index) }; }
-inline std::vector<uint8_t> rgbColourSpec (Rgb c)        { return { 0x01, (uint8_t) (c.r & 0x7F), (uint8_t) (c.g & 0x7F), (uint8_t) (c.b & 0x7F) }; }
-
-inline std::vector<uint8_t> textScrollSysex (Model m, const std::string& text, bool loop, int padsPerSecond,
-                                             const std::vector<uint8_t>& colourSpec)
-{
-    if (! supportsTextScroll (m)) return {};
-    auto v = header (m);
-    v.push_back (0x07);
-    v.push_back (loop ? 0x01 : 0x00);
-    const int speed = juce::jlimit (-64, 63, padsPerSecond);
-    v.push_back ((uint8_t) (speed < 0 ? speed + 0x80 : speed));
-    v.insert (v.end(), colourSpec.begin(), colourSpec.end());
-    for (char ch : text)
-        if (ch >= 0x20 && ch <= 0x7E) v.push_back ((uint8_t) ch);   // ASCII only (SysEx data must stay below 80h)
-    v.push_back (0xF7);
-    return v;
-}
-
-inline std::vector<uint8_t> stopTextScrollSysex (Model m)
-{
-    if (! supportsTextScroll (m)) return {};
-    auto v = header (m);
-    v.insert (v.end(), { 0x07, 0xF7 });
-    return v;
-}
 
 inline std::vector<uint8_t> brightnessSysex (Model m, int level)
 {

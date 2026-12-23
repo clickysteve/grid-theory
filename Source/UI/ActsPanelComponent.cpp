@@ -202,80 +202,82 @@ void ActsPanelComponent::paint (juce::Graphics& g)
 
 void ActsPanelComponent::resized() {}
 
+juce::PopupMenu ActsPanelComponent::buildActMenu (int idx)
+{
+    juce::PopupMenu menu;
+    const auto& act = project.acts[idx];
+    char c = (char) ('A' + idx);
+    juce::String hdr = juce::String ("Act ") + juce::String::charToString ((juce_wchar) c);
+    if (act.name.isNotEmpty() && act.name != juce::String::charToString ((juce_wchar) c))
+        hdr += ": " + act.name;
+    menu.addSectionHeader (hdr);
+    if (addActItems) addActItems (menu, idx);
+    menu.addSeparator();
+    menu.addItem (juce::String::fromUTF8 ("Rename\xe2\x80\xa6"),
+                  [this, idx]
+                  {
+                      // Named first: MSVC reads `this` inside a nested
+                      // lambda's init-capture as the outer lambda (C2440).
+                      ActsPanelComponent* self = this;
+                      auto* aw = new juce::AlertWindow (
+                          "Rename Act",
+                          "Enter a new name for this Act:",
+                          juce::AlertWindow::NoIcon);
+                      aw->addTextEditor ("name", project.acts[idx].name);
+                      aw->addButton ("OK",     1, juce::KeyPress (juce::KeyPress::returnKey));
+                      aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                      aw->enterModalState (true,
+                          juce::ModalCallbackFunction::create (
+                              [safe = juce::Component::SafePointer<ActsPanelComponent> (self),
+                               aw, idx] (int result)
+                              {
+                                  // A DAW can close the plugin editor while
+                                  // this modal is still open, destroying the
+                                  // component; the old raw `this` capture
+                                  // then called the onRenameAct / onBeginEdit
+                                  // std::functions on freed memory.
+                                  // `delete aw` still runs on every path.
+                                  if (safe == nullptr) { delete aw; return; }
+
+                                  if (result == 1 && safe->onRenameAct)
+                                  {
+                                      auto n = aw->getTextEditorContents ("name").trim();
+                                      if (safe->onBeginEdit) safe->onBeginEdit();
+                                      safe->onRenameAct (idx, n);
+                                  }
+                                  delete aw;
+                              }),
+                          true);
+                  });
+
+    if (onLaunch)
+    {
+        juce::PopupMenu when;
+        auto add = [&] (const char* text, gridtheory::Project::Launch l)
+        { when.addItem (text, true, project.launch == l, [this, l] { onLaunch (l, project.launchCarryOn); }); };
+        add ("At once", gridtheory::Project::Launch::Now);
+        add ("On the next beat", gridtheory::Project::Launch::Beat);
+        add ("On the next bar", gridtheory::Project::Launch::Bar);
+        add ("When the pattern ends", gridtheory::Project::Launch::PatternEnd);
+        when.addSeparator();
+        when.addItem ("Go on from the same step", project.launch != gridtheory::Project::Launch::Now, project.launchCarryOn,
+                      [this] { onLaunch (project.launch, ! project.launchCarryOn); });
+        menu.addSeparator();
+        menu.addSubMenu ("While playing, an Act you pick starts", when);
+    }
+    return menu;
+}
+
 void ActsPanelComponent::mouseDown (const juce::MouseEvent& e)
 {
     int idx = chipAt (e.getPosition());
     if (idx < 0) return;
 
-    // Right-click — copy/paste/rename menu for this Act.
+    // Right-click: this Act's menu.
     if (e.mods.isRightButtonDown())
     {
-        juce::PopupMenu menu;
-        const auto& act = project.acts[idx];
-        char c = (char) ('A' + idx);
-        juce::String hdr = juce::String ("Act ") + juce::String::charToString ((juce_wchar) c);
-        if (act.name.isNotEmpty() && act.name != juce::String::charToString ((juce_wchar) c))
-            hdr += ": " + act.name;
-        menu.addSectionHeader (hdr);
-        menu.addItem ("Copy",  [this, idx] { if (onCopyAct)  onCopyAct (idx); });
-        bool canPaste = hasActClipboard ? hasActClipboard() : false;
-        menu.addItem ("Paste", canPaste, false,
-                      [this, idx] { if (onPasteAct) onPasteAct (idx); });
-        menu.addItem (juce::String::fromUTF8 ("Rename\xe2\x80\xa6"),
-                      [this, idx]
-                      {
-                          // Named first: MSVC reads `this` inside a nested
-                          // lambda's init-capture as the outer lambda (C2440).
-                          ActsPanelComponent* self = this;
-                          auto* aw = new juce::AlertWindow (
-                              "Rename Act",
-                              "Enter a new name for this Act:",
-                              juce::AlertWindow::NoIcon);
-                          aw->addTextEditor ("name", project.acts[idx].name);
-                          aw->addButton ("OK",     1, juce::KeyPress (juce::KeyPress::returnKey));
-                          aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-                          aw->enterModalState (true,
-                              juce::ModalCallbackFunction::create (
-                                  [safe = juce::Component::SafePointer<ActsPanelComponent> (self),
-                                   aw, idx] (int result)
-                                  {
-                                      // A DAW can close the plugin editor while
-                                      // this modal is still open, destroying the
-                                      // component; the old raw `this` capture
-                                      // then called the onRenameAct / onBeginEdit
-                                      // std::functions on freed memory.
-                                      // `delete aw` still runs on every path.
-                                      if (safe == nullptr) { delete aw; return; }
-
-                                      if (result == 1 && safe->onRenameAct)
-                                      {
-                                          auto n = aw->getTextEditorContents ("name").trim();
-                                          if (safe->onBeginEdit) safe->onBeginEdit();
-                                          safe->onRenameAct (idx, n);
-                                      }
-                                      delete aw;
-                                  }),
-                              true);
-                      });
-
-        if (onLaunch)
-        {
-            juce::PopupMenu when;
-            auto add = [&] (const char* text, gridtheory::Project::Launch l)
-            { when.addItem (text, true, project.launch == l, [this, l] { onLaunch (l, project.launchCarryOn); }); };
-            add ("At once", gridtheory::Project::Launch::Now);
-            add ("On the next beat", gridtheory::Project::Launch::Beat);
-            add ("On the next bar", gridtheory::Project::Launch::Bar);
-            add ("When the pattern ends", gridtheory::Project::Launch::PatternEnd);
-            when.addSeparator();
-            when.addItem ("Go on from the same step", project.launch != gridtheory::Project::Launch::Now, project.launchCarryOn,
-                          [this] { onLaunch (project.launch, ! project.launchCarryOn); });
-            menu.addSeparator();
-            menu.addSubMenu ("While playing, an Act you pick starts", when);
-        }
-
-        auto screen = e.getScreenPosition();
-        menu.showMenuAsync (juce::PopupMenu::Options()
+        const auto screen = e.getScreenPosition();
+        buildActMenu (idx).showMenuAsync (juce::PopupMenu::Options()
                               .withTargetComponent (this)
                               .withTargetScreenArea ({ screen.x, screen.y, 1, 1 }));
         return;

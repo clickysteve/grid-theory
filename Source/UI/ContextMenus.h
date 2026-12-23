@@ -53,7 +53,8 @@ void showStepMenu (juce::Component* parent, const Act& act, int step, int notePi
 
 // Everything a Block cell can do. Edits run on a copy, like ApplyStep.
 using ApplyBlockCell = std::function<void (std::function<void (BlockCell&)>)>;
-juce::PopupMenu buildBlockCellMenu (const Project& project, int block, int cell, ApplyBlockCell apply);
+juce::PopupMenu buildBlockCellMenu (const Project& project, int block, int cell, ApplyBlockCell apply,
+                                    std::function<void()> remove);
 
 // "x2", ">3", ">3/?": plays twice, goes to cell 3, or sometimes anywhere.
 juce::String followSummary (const CellFollow& f);

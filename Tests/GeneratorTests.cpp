@@ -9,7 +9,11 @@
 #include "Progression.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
+#include "ActTools.h"
+#include "MelodyTools.h"
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <set>
 
 using namespace gridtheory;
@@ -1088,6 +1092,166 @@ int main()
         CHECK (loops > total * 9 / 10, "walk: comes back to where it began, " << loops << " of " << total);
         CHECK (inKey * 10 > chordsSeen * 5 && inKey < chordsSeen, "walk: mostly in key, " << inKey << " of " << chordsSeen);
         CHECK (seen.size() > 40, "walk: gets around");
+    }
+
+    // --- Whole-Act edits (ActTools.h) ---
+    {
+        CHECK (pitchInNewScale (64, Scale::Major, 0, Scale::NaturalMinor, 0) == 63, "E in C major is Eb in C minor");
+        CHECK (pitchInNewScale (64, Scale::Major, 0, Scale::Major, 2) == 66 && pitchInNewScale (60, Scale::Major, 0, Scale::Major, 11) == 59, "a new key takes the short way");
+        for (int s = 0; s < 7; ++s)
+            for (int key = 0; key < 12; ++key)
+                for (int p = 0; p < 128; ++p)
+                {
+                    const int q = pitchInNewScale (p, (Scale) s, 3, Scale::NaturalMinor, key);
+                    if (inScale ((Scale) s, 3, p) && ! inScale (Scale::NaturalMinor, key, q)) { CHECK (false, "note " << p << " left the scale"); }
+                    if (q < 0 || q > 127) { CHECK (false, "note " << p << " left the keyboard"); }
+                }
+        auto a = pitchedAct (16);
+        for (int p : { 60, 64, 67 }) { Note n; n.pitch = p; a.steps[0].notes.push_back (n); }
+        auto b = a;
+        setKeyAndScale (b, 0, Scale::NaturalMinor, false);
+        CHECK (pitchAt (b, 0) == 60 && b.steps[0].notes[1].pitch == 64 && hasNotesOutsideScale (b), "a scale change leaves the notes alone");
+        setKeyAndScale (a, 0, Scale::NaturalMinor, true);
+        CHECK (a.steps[0].notes[1].pitch == 63 && ! hasNotesOutsideScale (a) && a.scale == Scale::NaturalMinor, "unless they are to come along");
+        auto d = drumAct (16);
+        Note k; k.pitch = 36; d.steps[0].notes = { k };
+        setKeyAndScale (d, 5, Scale::NaturalMinor, true);
+        CHECK (d.steps[0].notes[0].pitch == 36, "drums never move");
+        const auto lanes = d.drum.lanes.size();
+        emptyAct (d);
+        CHECK (d.steps[0].notes.empty() && d.drum.lanes.size() == lanes && d.key == 5, "emptying keeps the kit and the key");
+
+        auto block = [] (std::initializer_list<int> acts)
+        { auto x = std::make_unique<Block>(); int i = 0; for (int v : acts) x->cells[(size_t) i++].actIndex = v; x->length = (int) acts.size(); return x; };
+        auto shows = [] (const Block& x, std::initializer_list<int> acts)
+        { int i = 0; if (x.length != (int) acts.size()) return false; for (int v : acts) if (x.cells[(size_t) i++].actIndex != v) return false; return true; };
+        const int none = kBlockCellEmpty;
+        auto two = block ({ 0, 1 }); removeBlockCell (*two, 1); CHECK (shows (*two, { 0 }), "two Acts less one is one");
+        two = block ({ 0, 1 }); removeBlockCell (*two, 0); CHECK (shows (*two, { 1 }), "the first one too");
+        two = block ({ 0, 1, 2 }); removeBlockCell (*two, 1); CHECK (shows (*two, { 0, none, 2 }), "one in the middle leaves its place");
+        removeBlockCell (*two, 2); CHECK (shows (*two, { 0 }), "and goes with the end");
+        removeBlockCell (*two, 0); CHECK (shows (*two, { none }), "a Block has at least one cell");
+        two = block ({ 0, 1, 2, 3 }); two->cells[3].follow.then = 1; two->cells[2].follow.then = 0;
+        removeBlockCell (*two, 0);
+        CHECK (shows (*two, { 1, 2, 3 }) && two->cells[2].follow.then == 0 && two->cells[1].follow.then == kFollowOn, "'then go to' still means the same cell");
+        removeBlockCell (*two, -1); removeBlockCell (*two, 64); CHECK (two->length == 3, "nothing outside the Block");
+    }
+
+    // --- Melody tools (MelodyTools.h) ---
+    {
+        struct Tool { const char* name; std::function<void (Act&, juce::uint32)> fn; bool keepsRhythm, keepsScale; };
+        const std::vector<Tool> tools {
+            { "run up",   [] (Act& a, juce::uint32) { scaleRun (a, Contour::Up); }, true, true },
+            { "run down", [] (Act& a, juce::uint32) { scaleRun (a, Contour::UpDown); }, true, true },
+            { "arpeggio", [] (Act& a, juce::uint32) { arpeggiate (a, Contour::Down, nullptr); }, true, true },
+            { "climb",    [] (Act& a, juce::uint32) { climbMotif (a, 2); }, false, true },
+            { "answer",   [] (Act& a, juce::uint32 s) { answerFirstHalf (a, s); }, false, true },
+            { "thin",     [] (Act& a, juce::uint32 s) { thinLine (a, s); }, false, true },
+            { "fill",     [] (Act& a, juce::uint32 s) { fillLine (a, s); }, false, true },
+            { "octaves",  [] (Act& a, juce::uint32 s) { octaveJumps (a, s); }, true, true },
+            { "chord",    [] (Act& a, juce::uint32) { chordTonesOnly (a, nullptr); }, true, true },
+            { "move",     [] (Act& a, juce::uint32) { moveInScale (a, -3); }, true, true },
+            { "mirror",   [] (Act& a, juce::uint32) { mirrorInScale (a); }, true, true } };
+        auto same = [] (const Act& x, const Act& y)
+        {
+            for (size_t i = 0; i < 64; ++i)
+            {
+                if (x.steps[i].notes.size() != y.steps[i].notes.size()) return false;
+                for (size_t n = 0; n < x.steps[i].notes.size(); ++n)
+                    if (x.steps[i].notes[n].pitch != y.steps[i].notes[n].pitch || x.steps[i].notes[n].velocity != y.steps[i].notes[n].velocity) return false;
+            }
+            return true;
+        };
+        const Scale scales[] = { Scale::Major, Scale::NaturalMinor, scaleForMask (0b000010010011) };
+        for (int len : { 1, 2, 3, 7, 16, 64 })
+            for (auto scale : scales)
+                for (juce::uint32 seed = 1; seed <= 12; ++seed)
+                    for (const auto& t : tools)
+                    {
+                        auto a = std::make_unique<Act> (pitchedAct (len, scale, (int) seed % 12));
+                        a->gen.seed = seed;
+                        if (seed % 4 != 0) generateMelody (*a, a->gen, nullptr);       // else an empty one
+                        a->steps[0].ratchetCount = 3;
+                        Note past; past.pitch = 1; if (len < 64) a->steps[(size_t) len].notes = { past };
+                        const auto before = std::make_unique<Act> (*a);
+                        auto twin = std::make_unique<Act> (*a);
+                        t.fn (*a, seed); t.fn (*twin, seed);
+                        CHECK (same (*a, *twin), t.name << " is the same for the same seed");
+                        CHECK (a->steps[0].ratchetCount == 3 && (len == 64 || pitchAt (*a, len) == -1 || a->steps[(size_t) len].notes[0].pitch == 1), t.name << " leaves the rest alone");
+                        const bool was = ! melody::onsets (*before).empty();
+                        for (int i = 0; i < len; ++i)
+                        {
+                            if (t.keepsRhythm && was && a->steps[(size_t) i].notes.empty() != before->steps[(size_t) i].notes.empty()) { CHECK (false, t.name << " changed the rhythm, length " << len); }
+                            for (const auto& n : a->steps[(size_t) i].notes)
+                                if (n.pitch < 0 || n.pitch > 127 || ! inScale (scale, a->key, n.pitch)) { CHECK (false, t.name << " made note " << n.pitch); }
+                        }
+                    }
+        auto a = pitchedAct (16);
+        scaleRun (a, Contour::Up);
+        CHECK (pitchAt (a, 2) - pitchAt (a, 0) == 2 && pitchAt (a, 14) - pitchAt (a, 0) == 12 && pitchAt (a, 1) == -1, "a run on an empty Act: a scale in eighths");
+        mirrorInScale (a);
+        CHECK (pitchAt (a, 0) - pitchAt (a, 14) == 12, "upside down");
+        a = pitchedAct (16);
+        scaleRun (a, Contour::Up); climbMotif (a, 1);
+        CHECK (pitchAt (a, 4) == pitchAt (a, 0) + 2 && pitchAt (a, 6) == pitchAt (a, 2) + 2 && pitchAt (a, 8) == pitchAt (a, 0) + 4, "the first quarter climbs a step at a time");
+        for (juce::uint32 seed = 1; seed < 20; ++seed)
+        {
+            auto b = pitchedAct (16, Scale::NaturalMinor, 9);
+            b.gen.seed = seed; b.gen.melDensity = 0.9f;
+            generateMelody (b, b.gen, nullptr);
+            const auto on = melody::onsets (b).size();
+            auto t = b; thinLine (t, seed); CHECK (melody::onsets (t).size() < on && pitchAt (t, melody::onsets (b)[0]) == pitchAt (b, melody::onsets (b)[0]), "thinner, first note kept");
+            auto f = t; fillLine (f, seed); CHECK (melody::onsets (f).size() > melody::onsets (t).size(), "fuller");
+            answerFirstHalf (b, seed);
+            const auto all = melody::onsets (b);
+            CHECK (pitchAt (b, all.back()) % 12 == 9, "an answer ends on the key note");
+            CHECK (pitchAt (b, 8) == pitchAt (b, 0), "and starts like the question");
+        }
+        a = pitchedAct (16);
+        for (int p : { 60, 64, 67 }) { Note n; n.pitch = p; a.steps[0].notes.push_back (n); }
+        a.mode = Mode::Poly;
+        arpeggiate (a, Contour::Up, nullptr);
+        CHECK (pitchAt (a, 0) == 60 && pitchAt (a, 2) == 64 && pitchAt (a, 4) == 67 && pitchAt (a, 6) == 72 && a.steps[0].notes.size() == 1, "a chord is broken up");
+    }
+
+    // --- What the melody sliders do ---
+    {
+        struct Sum { double length = 0, offBeat = 0, spread = 0, repeats = 0, rise = 0, arch = 0, bassMoves = 0; int notes = 0; std::set<int> most; };
+        auto over = [] (std::function<void (GenSettings&)> set)
+        {
+            Sum s; int pairs = 0;
+            for (juce::uint32 seed = 1; seed <= 60; ++seed)
+            {
+                auto a = std::make_unique<Act> (pitchedAct (32, Scale::Major, 2));
+                a->gen.seed = seed * 7919u; set (a->gen);
+                generateMelody (*a, a->gen, nullptr);
+                std::set<int> pcs; int last = -1; double q[4] = {}; int qn[4] = {};
+                for (int i = 0; i < 32; ++i)
+                    for (const auto& n : a->steps[(size_t) i].notes)
+                    {
+                        CHECK (inScale (a->scale, a->key, n.pitch), "slider melody in scale");
+                        CHECK (n.gate > 0.05f && n.gate <= 1.0f && n.lengthSteps >= 1 && i + n.lengthSteps <= 33, "slider note length, " << n.lengthSteps << " at " << i);
+                        ++s.notes; s.length += n.lengthSteps * n.gate; s.offBeat += i % 4 != 0; s.spread += std::abs (n.velocity - 0.74f);
+                        if (last >= 0) { ++pairs; s.repeats += n.pitch == last; }
+                        last = n.pitch; pcs.insert (n.pitch % 12); q[i / 8] += n.pitch; ++qn[i / 8];
+                        s.bassMoves += n.pitch % 12 != 2;
+                    }
+                if (qn[0] && qn[1] && qn[2] && qn[3]) { s.rise += q[3] / qn[3] - q[0] / qn[0]; s.arch += q[1] / qn[1] + q[2] / qn[2] - q[0] / qn[0] - q[3] / qn[3]; }
+                if (pcs.size() > s.most.size()) s.most = pcs;
+            }
+            s.length /= s.notes; s.offBeat /= s.notes; s.spread /= s.notes; s.repeats /= juce::jmax (1, pairs); s.bassMoves /= s.notes;
+            return s;
+        };
+        const auto plain = over ([] (GenSettings&) {});
+        CHECK (over ([] (GenSettings& g) { g.melLong = 0.0f; }).length < plain.length * 0.6 && over ([] (GenSettings& g) { g.melLong = 1.0f; }).length > plain.length * 1.2, "Note length");
+        CHECK (over ([] (GenSettings& g) { g.melSync = 1.0f; }).offBeat > plain.offBeat + 0.05, "Off-beat");
+        CHECK (over ([] (GenSettings& g) { g.melAccent = 0.0f; }).spread < 0.01 && over ([] (GenSettings& g) { g.melAccent = 1.0f; }).spread > plain.spread * 1.3, "Accents");
+        CHECK (over ([] (GenSettings& g) { g.melRepeat = 0.8f; }).repeats > plain.repeats + 0.2, "Repeats");
+        CHECK (over ([] (GenSettings& g) { g.melShape = kShapeRise; }).rise > plain.rise + 120 && over ([] (GenSettings& g) { g.melShape = kShapeFall; }).rise < plain.rise - 120, "Rising and falling");
+        CHECK (over ([] (GenSettings& g) { g.melShape = kShapeArch; }).arch > plain.arch + 120 && over ([] (GenSettings& g) { g.melShape = kShapeDip; }).arch < plain.arch - 120, "Arch and dip");
+        for (int n : { 2, 3, 5 }) CHECK ((int) over ([n] (GenSettings& g) { g.melNotes = n; }).most.size() <= n, "Notes: " << n);
+        const auto bass = [&] (float m) { return over ([m] (GenSettings& g) { g.melRole = kRoleBass; g.bassMove = m; }).bassMoves; };
+        CHECK (bass (0.0f) < 0.01 && bass (0.5f) > bass (0.0f) + 0.1 && bass (1.0f) > bass (0.5f) + 0.1, "Movement: " << bass (0.0f) << " " << bass (0.5f) << " " << bass (1.0f));
     }
 
     if (failures == 0) { std::cout << "all generator tests passed\n"; return 0; }

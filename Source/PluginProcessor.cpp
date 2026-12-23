@@ -391,6 +391,13 @@ namespace
             genXml->setAttribute ("melSmooth",  g.melSmooth);
             genXml->setAttribute ("melFollow",  g.melFollowAct);
             genXml->setAttribute ("melPhrase",  g.melPhrase);
+            genXml->setAttribute ("melLong", g.melLong);
+            genXml->setAttribute ("melSync", g.melSync);
+            genXml->setAttribute ("melAccent", g.melAccent);
+            genXml->setAttribute ("melRepeat", g.melRepeat);
+            genXml->setAttribute ("melShape", g.melShape);
+            genXml->setAttribute ("melNotes", g.melNotes);
+            genXml->setAttribute ("bassMove", g.bassMove);
             genXml->setAttribute ("acidSlide",  g.acidSlide);
             genXml->setAttribute ("acidAccent", g.acidAccent);
             genXml->setAttribute ("acidJump",   g.acidJump);
@@ -632,6 +639,13 @@ namespace
             g.melSmooth    = f01 ("melSmooth", 0.5);
             g.melFollowAct = juce::jlimit (-1, 15, genXml->getIntAttribute ("melFollow", -1));
             g.melPhrase    = f01 ("melPhrase", 0.0f);
+            g.melLong = f01 ("melLong", 0.5f);
+            g.melSync = f01 ("melSync", 0.0f);
+            g.melAccent = f01 ("melAccent", 0.5f);
+            g.melRepeat = f01 ("melRepeat", 0.0f);
+            g.bassMove = f01 ("bassMove", 0.5f);
+            g.melShape     = juce::jlimit (0, kNumMelodyShapes - 1, genXml->getIntAttribute ("melShape", 0));
+            g.melNotes     = juce::jlimit (2, 8, genXml->getIntAttribute ("melNotes", 8));
             g.acidSlide    = f01 ("acidSlide", 0.35f);
             g.acidAccent   = f01 ("acidAccent", 0.35f);
             g.acidJump     = f01 ("acidJump", 0.3f);
@@ -1291,7 +1305,7 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             combinedScratch.addEvents (midiMessages, 0, buffer.getNumSamples(), 0);
             combinedScratch.addEvents (externalOnly, 0, buffer.getNumSamples(), 0);
             externalMidiOut->sendBlockOfMessages (combinedScratch,
-                                                  juce::Time::getMillisecondCounterHiRes(),
+                                                  juce::Time::getMillisecondCounterHiRes() + midiOutDelayMs.load(),
                                                   getSampleRate());
         }
     }
@@ -1794,6 +1808,27 @@ void GridTheoryProcessor::setSelectedMidiOutputIdentifier (const juce::String& i
     markStateDirty();
 }
 
+void GridTheoryProcessor::setMidiOutDelayMs (int ms)
+{
+    ms = juce::jlimit (0, kMaxMidiOutDelayMs, ms);
+    const int before = midiOutDelayMs.exchange (ms);
+    if (ms == before) return;
+    if (ms < before)
+    {
+        // What is still waiting was booked with the longer delay: a note-off
+        // sent from now on could overtake its own note-on and leave the note
+        // ringing. Drop it and silence the device; the pattern plays on.
+        juce::ScopedLock sl (midiOutLock);
+        if (externalMidiOut != nullptr)
+        {
+            externalMidiOut->clearAllPendingMessages();
+            for (int ch = 1; ch <= 16; ++ch)
+                externalMidiOut->sendMessageNow (juce::MidiMessage::allNotesOff (ch));
+        }
+    }
+    markStateDirty();
+}
+
 // ----------------------------------------------------------------------------
 // Clipboard
 // ----------------------------------------------------------------------------
@@ -1801,32 +1836,33 @@ void GridTheoryProcessor::setSelectedMidiOutputIdentifier (const juce::String& i
 void GridTheoryProcessor::copyActToClipboard (int actIndex)
 {
     if (actIndex < 0 || actIndex >= (int) project.acts.size()) return;
-    ScopedStateLock sl (stateLock);
-    actClipboard      = project.acts[actIndex];
+    // No lock: the message thread is the only one that changes what is copied.
+    actClipboard      = project.acts[(size_t) actIndex];
     actClipboardValid = true;
 }
 
 void GridTheoryProcessor::pasteActFromClipboard (int actIndex)
 {
-    if (! actClipboardValid) return;
-    if (actIndex < 0 || actIndex >= (int) project.acts.size()) return;
+    if (actClipboardValid) putAct (actIndex, std::make_unique<gridtheory::Act> (actClipboard));
+}
 
-    // Snapshot BEFORE the mutation and OUTSIDE the lock (pushUndoSnapshot
-    // takes the same non-recursive spinlock internally). Pasting an Act used
-    // to push nothing, so it destroyed the destination Act's steps,
-    // modeStash, LFOs, drum lanes and mode with no way back: Cmd+Z either
-    // did nothing or reverted an older, unrelated edit while leaving the
-    // paste in place.
-    pushUndoSnapshot();
+void GridTheoryProcessor::duplicateAct (int from, int to)
+{
+    if (from == to || from < 0 || from >= (int) project.acts.size()) return;
+    putAct (to, std::make_unique<gridtheory::Act> (project.acts[(size_t) from]));
+}
+
+// Replaces an Act. Its name stays: only the pattern and how it plays move.
+void GridTheoryProcessor::putAct (int actIndex, std::unique_ptr<gridtheory::Act> act)
+{
+    if (actIndex < 0 || actIndex >= (int) project.acts.size()) return;
+    act->name = project.acts[(size_t) actIndex].name;
+    pushUndoSnapshot();                          // takes the lock itself
     {
         ScopedStateLock sl (stateLock);
-        // Preserve the destination Act's name and mode-specific runtime state
-        // only the pattern + behaviour transfers. If the user wants a full
-        // clone including name, they can rename after pasting.
-        auto savedName = project.acts[actIndex].name;
-        gridtheory::keepRuntime (actClipboard, project.acts[actIndex]);
-        project.acts[actIndex] = actClipboard;
-        project.acts[actIndex].name = savedName;
+        auto& here = project.acts[(size_t) actIndex];
+        gridtheory::keepRuntime (*act, here);
+        std::swap (*act, here);                  // the old one is freed outside the lock
     }
     markStateDirty();
 }
@@ -1877,6 +1913,7 @@ void GridTheoryProcessor::getStateInformation (juce::MemoryBlock& destData)
     root->setAttribute ("currentActIndex",   actIdxSnap);
     root->setAttribute ("currentBlockIndex", blockIdxSnap);
     root->setAttribute ("externalMidiOutId", selectedMidiOutIdentifier);
+    root->setAttribute ("externalMidiOutDelay", midiOutDelayMs.load());
 
     // Embed parameter state too
     auto paramState = parameters.copyState();
@@ -1915,6 +1952,7 @@ void GridTheoryProcessor::setStateInformation (const void* data, int sizeInBytes
     const int blockIdxLoaded = juce::jlimit (0, (int) loaded->blocks.size() - 1,
                                              xml->getIntAttribute ("currentBlockIndex", 0));
     const juce::String midiOutIdSaved = xml->getStringAttribute ("externalMidiOutId", {});
+    setMidiOutDelayMs (xml->getIntAttribute ("externalMidiOutDelay", 0));
 
     // Build the parameter tree outside the lock too: ValueTree::fromXml
     // allocates a node per parameter.

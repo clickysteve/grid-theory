@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.22)
 #   0.3.1  README split into usage guide (README.md) + build instructions
 #          (BUILDING.md), local paths scrubbed
 # -----------------------------------------------------------------------------
-project(GridTheory VERSION 0.28.0 LANGUAGES C CXX)
+project(GridTheory VERSION 0.31.0 LANGUAGES C CXX)
 # NB: C is required alongside CXX because juce_graphics pulls in SheenBidi,
 # which is a C library. Without `C` here, CMake never generates a C compile
 # rule and the linker chokes on the missing juce_graphics_Sheenbidi.c.o.
@@ -139,6 +139,7 @@ function(grid_theory_configure_target T)
             Source/PluginEditorMidi.cpp
             Source/PluginEditorPlay.cpp
             Source/PluginEditorPerform.cpp
+            Source/PluginEditorActs.cpp
             Source/PluginEditorHarmony.cpp
             Source/Controllers/ControllerHub.cpp
             Source/Controllers/LaunchpadSurface.cpp
@@ -428,7 +429,7 @@ endif()
 #   cmake --build build --target UISnapshot
 juce_add_console_app(UISnapshot PRODUCT_NAME "UISnapshot")
 set_target_properties(UISnapshot PROPERTIES EXCLUDE_FROM_ALL TRUE)
-target_sources(UISnapshot PRIVATE tools/ui-snapshot/UISnapshot.cpp)
+target_sources(UISnapshot PRIVATE tools/ui-snapshot/UISnapshot.cpp tools/ui-snapshot/Cpu.cpp)
 grid_theory_configure_target(UISnapshot)
 target_compile_definitions(UISnapshot PRIVATE
     JucePlugin_IsSynth=1

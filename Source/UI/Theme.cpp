@@ -280,7 +280,7 @@ namespace
 
     bool noteGaps = false;
     int  stepParts = 1;
-    bool clickSelect = false, explainOn = true;
+    bool clickSelect = false, explainOn = true, scaleMoves = false;
 
     juce::File noteGapsFile()
     {
@@ -290,6 +290,7 @@ namespace
 
     juce::File stepLinesFile() { return noteGapsFile().getSiblingFile ("ui-step-lines.txt"); }
     juce::File clickFile()     { return noteGapsFile().getSiblingFile ("ui-click-note.txt"); }
+    juce::File scaleMoveFile() { return noteGapsFile().getSiblingFile ("ui-notes-follow-scale.txt"); }
     juce::File explainFile()   { return noteGapsFile().getSiblingFile ("ui-explain-notes.txt"); }
 
     void saveText (const juce::File& f, const juce::String& text)
@@ -458,6 +459,7 @@ void loadSavedThemeOnce()
     noteGaps = noteGapsFile().loadFileAsString().trim() == "on";
     stepParts = juce::jlimit (1, 4, stepLinesFile().loadFileAsString().getIntValue());
     clickSelect = clickFile().loadFileAsString().trim() == "selects";
+    scaleMoves  = scaleMoveFile().loadFileAsString().trim() == "on";
     explainOn   = explainFile().loadFileAsString().trim() != "off";
     const auto f = themeSettingsFile();
     if (! f.existsAsFile()) return;
@@ -479,6 +481,9 @@ void setShowNoteGaps (bool on, bool save)
 
 bool clickSelects() { return clickSelect; }
 void setClickSelects (bool on, bool save) { clickSelect = on; if (save) saveText (clickFile(), on ? "selects" : "deletes"); }
+
+bool notesFollowScale() { return scaleMoves; }
+void setNotesFollowScale (bool on, bool save) { scaleMoves = on; if (save) saveText (scaleMoveFile(), on ? "on" : "off"); }
 
 bool explainNotes() { return explainOn; }
 void setExplainNotes (bool on, bool save) { explainOn = on; if (save) saveText (explainFile(), on ? "on" : "off"); }

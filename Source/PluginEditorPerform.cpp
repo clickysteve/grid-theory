@@ -63,7 +63,7 @@ void GridTheoryEditor::showPlayMenu()
 {
     juce::Component::SafePointer<GridTheoryEditor> safe (this);
     juce::PopupMenu m;
-    m.addItem ("Pads: a Launchpad on the screen", true, padsPanel.isVisible(), [safe] { if (safe != nullptr) safe->togglePads(); });
+    m.addItem ("Pads: a Launchpad or LinnStrument on the screen", true, padsPanel.isVisible(), [safe] { if (safe != nullptr) safe->togglePads(); });
     m.addItem ("Perform: held effects, scenes, launching", true, performPanel.isVisible(), [safe] { if (safe != nullptr) safe->togglePerformPanel(); });
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&playBtn));
 }

@@ -3,6 +3,8 @@
 #include "../StepValues.h"
 #include "../NewMaterial.h"
 #include "ControllerHub.h"
+#include "PadText.h"
+#include "../ActTools.h"
 #include "../PluginProcessor.h"
 #include "../ChordTrack.h"
 #include "../SeqHelpers.h"
@@ -18,6 +20,9 @@ using launchpad::Command;
 
 namespace
 {
+    // Tests and headless pictures: defaults, and nothing written to the disk.
+    bool settingsInMemory = false;
+
     // Process-wide state: which instance drives the devices, and the
     // machine-level settings every instance shares. Touched on the message
     // thread only (constructors, destructors, timers, the Settings tab).
@@ -36,7 +41,13 @@ namespace
         bool scrollNames = true;
         int  brightnessLevel = 0;   // 0 = leave the device's own setting, 1..8
         bool padsMatchTheme = true;
+        bool padsFollow = true;
+        bool padsHearNotes = true;
+        launchpad::KeysLayout keysLayout = launchpad::KeysLayout::InKey;
+        bool virtualLinn = false;
         std::unique_ptr<juce::PropertiesFile> props;
+        // A MIDI port of our own, which the host listens to for play / stop.
+        std::unique_ptr<juce::MidiOutput> transport;
 
         Registry()
         {
@@ -45,6 +56,7 @@ namespace
             o.filenameSuffix      = "settings";
             o.folderName          = "AMFAS/Grid Theory";
             o.osxLibrarySubFolder = "Application Support";
+            if (settingsInMemory) return;
             props = std::make_unique<juce::PropertiesFile> (o);
             launchpadEnabled = props->getBoolValue ("launchpadEnabled", true);
             // "linnLights" was the on/off switch before the grid surface existed.
@@ -59,10 +71,15 @@ namespace
             scrollNames      = props->getBoolValue ("scrollNames", true);
             brightnessLevel  = juce::jlimit (0, 8, props->getIntValue ("brightnessLevel", 0));
             padsMatchTheme   = props->getBoolValue ("padsMatchTheme", true);
+            padsFollow       = props->getBoolValue ("padsFollow", true);
+            padsHearNotes    = props->getBoolValue ("padsHearNotes", true);
+            keysLayout       = (launchpad::KeysLayout) juce::jlimit (0, launchpad::kNumKeysLayouts - 1, props->getIntValue ("keysLayout", 0));
+            virtualLinn      = props->getBoolValue ("virtualLinn", false);
         }
 
         void save()
         {
+            if (props == nullptr) return;
             props->setValue ("launchpadEnabled", launchpadEnabled);
             props->setValue ("linnMode",         linnMode);
             props->setValue ("linnSize",         linnSize);
@@ -73,6 +90,10 @@ namespace
             props->setValue ("scrollNames",      scrollNames);
             props->setValue ("brightnessLevel",  brightnessLevel);
             props->setValue ("padsMatchTheme",   padsMatchTheme);
+            props->setValue ("padsFollow",       padsFollow);
+            props->setValue ("padsHearNotes",    padsHearNotes);
+            props->setValue ("keysLayout",       (int) keysLayout);
+            props->setValue ("virtualLinn",      virtualLinn);
             props->saveIfNeeded();
         }
     };
@@ -158,6 +179,46 @@ bool ControllerHub::isScrollNamesOn()    { return registry().scrollNames; }
 int  ControllerHub::getBrightnessLevel() { return registry().brightnessLevel; }
 bool ControllerHub::isPadsMatchTheme()   { return registry().padsMatchTheme; }
 
+void ControllerHub::keepSettingsInMemory() { settingsInMemory = true; }
+bool ControllerHub::isPadsFollow()   { return registry().padsFollow; }
+bool ControllerHub::isVirtualLinn()  { return registry().virtualLinn; }
+
+bool ControllerHub::isPadsHearNotes() { return registry().padsHearNotes; }
+
+launchpad::KeysLayout ControllerHub::getKeysLayout() { return registry().keysLayout; }
+
+void ControllerHub::setKeysLayout (launchpad::KeysLayout l)
+{
+    auto& r = registry();
+    if (r.keysLayout == l) return;
+    r.keysLayout = l;
+    r.save();
+}
+
+void ControllerHub::setPadsHearNotes (bool on)
+{
+    auto& r = registry();
+    if (r.padsHearNotes == on) return;
+    r.padsHearNotes = on;
+    r.save();
+}
+
+void ControllerHub::setPadsFollow (bool on)
+{
+    auto& r = registry();
+    if (r.padsFollow == on) return;
+    r.padsFollow = on;
+    r.save();
+}
+
+void ControllerHub::setVirtualLinn (bool on)
+{
+    auto& r = registry();
+    if (r.virtualLinn == on) return;
+    r.virtualLinn = on;
+    r.save();
+}
+
 void ControllerHub::setPadsMatchTheme (bool on)
 {
     auto& r = registry();
@@ -179,7 +240,7 @@ void ControllerHub::setScrollNames (bool on)
     auto& r = registry();
     r.scrollNames = on;
     r.save();
-    if (! on && r.owner != nullptr) r.owner->stopTextScroll();
+    if (! on && r.owner != nullptr) r.owner->padText.clear();
 }
 
 void ControllerHub::setBrightnessLevel (int level)
@@ -210,6 +271,8 @@ ControllerHub::ControllerHub (GridTheoryProcessor& p) : processor (p)
     for (auto& k : keysNotes) k.store (kNoNotes);
     for (auto& k : linnKeysPitch) k.store (-1);
     linnSounding.fill (-1);
+    virtualLinnSounding.fill (-1);
+    linnSurface.setSize (getLinnSize());
     virtualEvents.reserve (64);
     surface.setModel (registry().virtualModel);
     cmds.reserve (1024);   // surface.handle appends under the state lock: never grow there
@@ -228,6 +291,7 @@ ControllerHub::~ControllerHub()
     r.hubs.removeAllInstancesOf (this);
     if (r.owner == this)
         r.owner = r.hubs.isEmpty() ? nullptr : r.hubs.getLast();   // most recently loaded takes over
+    if (r.hubs.isEmpty()) r.transport.reset();   // not at process exit, when CoreMIDI may be gone
 }
 
 bool ControllerHub::isOwner() const { return registry().owner == this; }
@@ -326,6 +390,7 @@ void ControllerHub::openLaunchpad (const juce::MidiDeviceInfo& outInfo, launchpa
 {
     auto out = juce::MidiOutput::openDevice (outInfo.identifier);
     if (out == nullptr) return;
+    openTransportPort();   // now, so the host knows it before PLAY is pressed
 
     // The input port has the same name as the output on macOS; elsewhere
     // fall back to that model's preferred input port.
@@ -347,7 +412,7 @@ void ControllerHub::openLaunchpad (const juce::MidiDeviceInfo& outInfo, launchpa
     lpModel = model;
     lpModelAtomic.store (model);
     surface.setModel (model);
-    keysSounding.fill ({});
+    keysSounding.forget();
     padFifo.reset();
 
     for (const auto& msg : launchpad::openMessages (model))
@@ -355,7 +420,7 @@ void ControllerHub::openLaunchpad (const juce::MidiDeviceInfo& outInfo, launchpa
     forceFullFrame = true;
     deviceBrightness.store (-1);
     brightnessSent = -1;
-    scrollingUntil = 0.0;
+    padText.clear();
 
     if (inInfo.identifier.isNotEmpty())
     {
@@ -392,13 +457,6 @@ void ControllerHub::letGoOfPads()
     processor.getSequencer().setMutesWait (false, 1);
 }
 
-void ControllerHub::stopTextScroll()
-{
-    if (lpOut != nullptr && launchpad::supportsTextScroll (lpModel) && scrollingUntil > 0.0)
-        sendRaw (launchpad::stopTextScrollSysex (lpModel));
-    scrollingUntil = 0.0;
-}
-
 void ControllerHub::closeLaunchpad()
 {
     if (lpIn != nullptr)
@@ -410,14 +468,14 @@ void ControllerHub::closeLaunchpad()
     hwShiftDown = false;
     // The input is closed, so keysSounding is ours now: end any KEYS notes
     // still held so nothing hangs.
-    for (auto& k : keysSounding) endPad (k);
+    keysSounding.endAll (sendLive());
 
     if (lpOut != nullptr)
     {
         // Hand the device back (MK3: Live mode, which redraws its own LEDs;
         // older models: LEDs off and their default layout), with its own
-        // brightness and no scroll left running.
-        stopTextScroll();
+        // brightness.
+        padText.clear();
         if (brightnessSent >= 0 && deviceBrightness.load() >= 0)
             sendRaw (launchpad::brightnessSysex (lpModel, deviceBrightness.load()));
         brightnessSent = -1;
@@ -521,7 +579,30 @@ void ControllerHub::closeLinn()
     linnGrid = false;
     linnInUfm = false;
     linnUserLeft = false;
-    lastLinnWindow = {};
+    linnModel = 0;
+    linnSurface.setSize (getLinnSize());
+    if (! virtualLinnActive) lastLinnWindow = {};
+}
+
+void ControllerHub::openTransportPort()
+{
+   #if JUCE_MAC || JUCE_LINUX
+    auto& r = registry();
+    if (r.transport == nullptr && ! settingsInMemory)
+        r.transport = juce::MidiOutput::createNewDevice ("Grid Theory Transport");
+   #endif
+}
+
+// Start or stop the host. Its own transport comes back to us as usual, so
+// nothing here assumes that the host listened.
+void ControllerHub::toggleHostPlay()
+{
+    openTransportPort();
+    if (auto* out = registry().transport.get())
+    {
+        const auto m = launchpad::mmcTransport (! processor.getSequencer().isPlaying());
+        out->sendMessageNow (juce::MidiMessage::createSysExMessage (m.data() + 1, (int) m.size() - 2));
+    }
 }
 
 void ControllerHub::sendRaw (const std::vector<uint8_t>& bytes)
@@ -575,14 +656,13 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput* source, const ju
 
     if (isNote && launchpad::isGridPad (id))
     {
-        auto& sounding = keysSounding[(size_t) id];
-        endPad (sounding);   // a release, or a retrigger: end the old note first
+        keysSounding.end (id, sendLive());   // a release, or a retrigger: end the old note first
         // Shift + pad on a pad without dynamics picks the entry velocity.
         if (down && keysActive.load() && ! (hwShiftDown.load() && velocityPicker.load()))
         {
             if (chordKeys.load() && launchpad::padRow (id) >= 2)
-                for (int c = 0; c < 8; ++c) endPad (keysSounding[(size_t) launchpad::padId (1, c)]);
-            startPad (sounding, id, vel);
+                for (int c = 0; c < 8; ++c) keysSounding.end (launchpad::padId (1, c), sendLive());
+            keysSounding.start (id, keysChannel.load(), keysNotes[(size_t) id].load(), sendLive (vel));
         }
     }
 
@@ -591,19 +671,29 @@ void ControllerHub::handleIncomingMidiMessage (juce::MidiInput* source, const ju
     padBuf[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { id, down, vel };
 }
 
-void ControllerHub::startPad (Sounding& s, int id, float velocity)
+// Switches that turn a KEYS press into something other than a note.
+static constexpr int kLinnModifiers = (1 << linnstrument::kSwitch2Row) | (1 << linnstrument::kSwitch1Row)
+                                    | (1 << linnstrument::kOctaveRow) | (1 << linnstrument::kVolumeRow);
+
+void ControllerHub::endLinn (int& s)
 {
-    s.notes   = keysNotes[(size_t) id].load();
-    s.channel = keysChannel.load();
-    for (int i = 0; i < 8; ++i)
-        if (const int n = (int) ((s.notes >> (8 * i)) & 0xFF); n < 128) processor.injectLiveNote (s.channel, n, velocity, true);
+    if (s >= 0) processor.injectLiveNote ((s >> 8) & 0x1F, s & 0x7F, 0.0f, false);
+    s = -1;
 }
 
-void ControllerHub::endPad (Sounding& s)
+void ControllerHub::playLinn (const linnstrument::InEvent& e, bool live, std::array<int, kLinnCells>& sounding)
 {
-    for (int i = 0; i < 8; ++i)
-        if (const int n = (int) ((s.notes >> (8 * i)) & 0xFF); n < 128) processor.injectLiveNote (s.channel, n, 0.0f, false);
-    s.notes = kNoNotes;
+    using T = linnstrument::InEvent::Type;
+    const auto cell = (size_t) linnstrument::cellIndex (e.col, e.row);
+    if (e.type == T::Slide && e.fromCol >= 0 && e.fromCol < linnstrument::kMaxCols)
+        endLinn (sounding[(size_t) linnstrument::cellIndex (e.fromCol, e.row)]);
+    endLinn (sounding[cell]);
+    if (e.type == T::Release || ! live) return;
+    const int pitch = linnKeysPitch[cell].load();
+    if (pitch < 0) return;
+    const int ch = linnKeysChannel.load();
+    processor.injectLiveNote (ch, pitch, juce::jlimit (1, 127, e.velocity) / 127.0f, true);
+    sounding[cell] = (ch << 8) | pitch;
 }
 
 void ControllerHub::handleLinnMidi (const juce::MidiMessage& m)
@@ -626,32 +716,7 @@ void ControllerHub::handleLinnMidi (const juce::MidiMessage& m)
         }
         else
         {
-            constexpr int kModifiers = (1 << linnstrument::kSwitch2Row) | (1 << linnstrument::kSwitch1Row)
-                                     | (1 << linnstrument::kOctaveRow) | (1 << linnstrument::kVolumeRow);
-            const bool live = linnKeysLive.load() && (linnSwitchMask.load() & kModifiers) == 0;
-            auto end = [this] (int cell)
-            {
-                auto& sd = linnSounding[(size_t) cell];
-                if (sd >= 0) { processor.injectLiveNote ((sd >> 8) & 0x1F, sd & 0x7F, 0.0f, false); sd = -1; }
-            };
-            auto start = [this, live] (int cell, int vel)
-            {
-                if (! live) return;
-                const int pitch = linnKeysPitch[(size_t) cell].load();
-                if (pitch < 0) return;
-                const int ch = linnKeysChannel.load();
-                processor.injectLiveNote (ch, pitch, juce::jlimit (1, 127, vel) / 127.0f, true);
-                linnSounding[(size_t) cell] = (ch << 8) | pitch;
-            };
-            const int cell = linnstrument::cellIndex (e.col, e.row);
-            if (e.type == T::Press)        { end (cell); start (cell, e.velocity); }
-            else if (e.type == T::Release) end (cell);
-            else
-            {
-                if (e.fromCol >= 0 && e.fromCol < linnstrument::kMaxCols) end (linnstrument::cellIndex (e.fromCol, e.row));
-                end (cell);
-                start (cell, e.velocity);
-            }
+            playLinn (e, linnKeysLive.load() && (linnSwitchMask.load() & kLinnModifiers) == 0, linnSounding);
         }
     }
 
@@ -675,11 +740,39 @@ void ControllerHub::timerCallback()
     auto& seq = processor.getSequencer();
     if (seq.isBarLogOn() && ! seq.isPlaying() && seq.getBarLogCount() > 0 && processor.getActiveEditor() == nullptr)
         processor.toggleSongRecording();
-    if (owner && linnOut != nullptr)
+    if (virtualLinnActive || (owner && linnOut != nullptr && linnGrid)) updateLinnGrid();
+    if (owner && linnOut != nullptr && ! linnGrid && tick % 6 == 0)     updateLinn();
+}
+
+void ControllerHub::setVirtualLinnActive (bool on)
+{
+    if (virtualLinnActive == on) return;
+    virtualLinnActive = on;
+    if (on) return;
+    for (auto& s : virtualLinnSounding) endLinn (s);
+    // Deliver what was let go of just before, as setVirtualActive does.
+    if (! virtualLinnEvents.empty()) updateLinnGrid();
+    virtualLinnSwitches = 0;
+    if (! isLinnGridConnected()) lastLinnWindow = {};
+}
+
+void ControllerHub::virtualLinn (const linnstrument::InEvent& e)
+{
+    using T = linnstrument::InEvent::Type;
+    if (e.col < 0 || e.col >= linnstrument::kMaxCols || e.row < 0 || e.row >= linnstrument::kRows) return;
+    if (e.col == 0)
     {
-        if (linnGrid)           updateLinnGrid();
-        else if (tick % 6 == 0) updateLinn();
+        if (e.type == T::Release) virtualLinnSwitches &= ~(1 << e.row);
+        else                      virtualLinnSwitches |= 1 << e.row;
     }
+    else
+        playLinn (e, linnSurface.keysLive() && ((virtualLinnSwitches | linnSwitchMask.load()) & kLinnModifiers) == 0, virtualLinnSounding);
+    if (virtualLinnEvents.size() < 256) virtualLinnEvents.push_back (e);
+}
+
+void ControllerHub::liveNote (int channel, int note, float velocity, bool on)
+{
+    processor.injectLiveNote (channel, note, velocity, on);
 }
 
 void ControllerHub::setVirtualActive (bool on)
@@ -690,7 +783,7 @@ void ControllerHub::setVirtualActive (bool on)
     if (! on)
     {
         // End anything the mouse was holding in KEYS.
-        for (auto& k : virtualSounding) endPad (k);
+        virtualSounding.endAll (sendLive());
         // Deliver what is queued (the panel releases its latched pads just
         // before this): dropping it would leave SHIFT / CLEAR / a hold stuck
         // in the surface, which the hardware shares.
@@ -708,14 +801,13 @@ void ControllerHub::virtualPad (int id, bool down, float vel)
     {
         // A mouse click has no dynamics: the entry velocity, like a Mini MK3.
         vel = down ? (float) registry().entryVelocity.load() / 127.0f : 0.0f;
-        auto& sounding = virtualSounding[(size_t) id];
-        endPad (sounding);
+        virtualSounding.end (id, sendLive());
         const bool picking = (virtualShiftDown || hwShiftDown.load()) && velocityPicker.load();
         if (down && keysActive.load() && ! picking)
         {
             if (chordKeys.load() && launchpad::padRow (id) >= 2)
-                for (int c = 0; c < 8; ++c) endPad (virtualSounding[(size_t) launchpad::padId (1, c)]);
-            startPad (sounding, id, vel);
+                for (int c = 0; c < 8; ++c) virtualSounding.end (launchpad::padId (1, c), sendLive());
+            virtualSounding.start (id, keysChannel.load(), keysNotes[(size_t) id].load(), sendLive (vel));
         }
     }
     if (virtualEvents.size() < 256) virtualEvents.push_back ({ id, down, vel });
@@ -771,6 +863,7 @@ launchpad::Context ControllerHub::buildContext()
     c.recArmed     = seq.isRecordArmed();
     c.muted        = paramValue (processor, "globalMute") > 0.5f;
     c.fill         = paramValue (processor, "fill") > 0.5f;
+    c.hearNotes    = registry().padsHearNotes;
     c.canUndo      = processor.canUndo();
     c.canRedo      = processor.canRedo();
     c.seqOn        = proj.blockSequencerEnabled;
@@ -807,6 +900,7 @@ launchpad::Context ControllerHub::buildContext()
     // One pulse cycle per two beats at the current tempo.
     const double beats = juce::Time::getMillisecondCounterHiRes() / 60000.0 * seq.getLastKnownBpm();
     c.pulse = (float) std::fmod (beats * 0.5, 1.0);
+    c.nowMs = juce::Time::getMillisecondCounterHiRes();
     return c;
 }
 
@@ -824,6 +918,8 @@ void ControllerHub::updateLaunchpad()
         if (n < 256) evs[n++] = { v.id, v.pressed, v.velocity };
     virtualEvents.clear();
     cmds.clear();
+    surface.setFollowing (registry().padsFollow);
+    surface.setKeysLayout (registry().keysLayout);
     bool anyPress = false;
     if (n > 0)
     {
@@ -836,28 +932,21 @@ void ControllerHub::updateLaunchpad()
             surface.handle (processor.getProject(), ctx, evs[i].id, evs[i].pressed, evs[i].velocity, cmds);
         }
     }
+    setPadsFollow (surface.isFollowing());      // its own button was pressed
+    setKeysLayout (surface.getKeysLayout());    // or a SCALE pad
     for (const auto& c : cmds) apply (c);
     processor.getSequencer().setHoldFx (surface.heldFx(), 1);
     processor.getSequencer().setMutesWait (surface.holdsMutes(), 1);
 
-    // ---- Text: name what changed, on models that scroll text ----
-    // A press ends a running scroll so it never sits over the pads being
-    // used; the press that changed the view then starts the new one.
+    // ---- Text: name what changed ----
+    // A press ends it, so it never sits over the pads being used; the press
+    // that changed the view then brings up the new one.
     const double now = juce::Time::getMillisecondCounterHiRes();
-    if (scrollingUntil > 0.0 && (anyPress || now > scrollingUntil))
+    if (anyPress) padText.clear();
+    if (auto said = surface.takeAnnouncement(); ! said.empty() && registry().scrollNames)
     {
-        if (anyPress) stopTextScroll();
-        scrollingUntil = 0.0;
-    }
-    const auto said = surface.takeAnnouncement();
-    if (! said.empty() && lpOut != nullptr && launchpad::supportsTextScroll (lpModel) && registry().scrollNames)
-    {
-        const auto col = launchpad::Rgb { 127, 127, 127 };
-        sendRaw (launchpad::textScrollSysex (lpModel, said, false, kScrollSpeed, launchpad::rgbColourSpec (col)));
-        // Long enough for the text to leave the surface (a character is a
-        // few pads wide; the references do not give the font), after which
-        // a press no longer needs to send a stop.
-        scrollingUntil = now + 1000.0 * (said.size() * 6.0 + 9.0) / kScrollSpeed + 500.0;
+        padText = std::move (said);
+        padTextStart = now;
     }
 
     // ---- Output: render, then send only the LEDs that changed ----
@@ -879,8 +968,9 @@ void ControllerHub::updateLaunchpad()
         keysActive.store (keys);
         velocityPicker.store (ctx.velocityPicker);
     }
-    lastFrame = frame;
+    lastFrame = frame;   // the on-screen pads: they have the name above them
     if (lpOut == nullptr) return;
+    if (! launchpad::drawText (frame, padText, now - padTextStart, { 127, 127, 127 })) padText.clear();
     for (const auto& msg : launchpad::ledUpdateMessages (lpModel, sentFrame, frame, forceFullFrame))
         sendRaw (msg);
     sentFrame = frame;
@@ -955,14 +1045,19 @@ void ControllerHub::updateLinnGrid()
         }
         else ++touches;
     }
-    if (! linnInUfm)
+    const bool device = linnOut != nullptr && linnGrid && linnInUfm;
+    if (! device) { linnKeysLive.store (false); n = touches = 0; }      // not our touches
+    for (const auto& e : virtualLinnEvents)
+        if (n < 256) { evs[n++] = e; ++touches; }
+    virtualLinnEvents.clear();
+    if (! device && ! virtualLinnActive && touches == 0)
     {
-        linnKeysLive.store (false);
         lastLinnWindow = {};
         return;
     }
 
     cmds.clear();
+    linnSurface.setFollowing (registry().padsFollow);
     if (touches > 0)
     {
         ScopedStateLock sl (processor.getStateLock());
@@ -971,6 +1066,7 @@ void ControllerHub::updateLinnGrid()
         for (int i = 0; i < n; ++i)
             linnSurface.handle (processor.getProject(), ctx, evs[i], cmds);
     }
+    setPadsFollow (linnSurface.isFollowing());
     for (const auto& c : cmds) apply (c);
 
     linnstrument::LedFrame frame;
@@ -986,8 +1082,10 @@ void ControllerHub::updateLinnGrid()
             for (int col = 0; col < linnstrument::kMaxCols; ++col)
                 linnKeysPitch[(size_t) linnstrument::cellIndex (col, r)].store (keys ? linnSurface.keysPitch (proj, ctx.focusAct, r, col) : -1);
         linnKeysChannel.store (juce::jlimit (1, 16, proj.acts[(size_t) ctx.focusAct].midiChannel));
-        linnKeysLive.store (linnSurface.keysLive());
+        linnKeysLive.store (device && linnSurface.keysLive());
     }
+    linnFrame = frame;
+    if (! device) return;
 
     // A slow rolling refresh (one column every 4th tick, the whole 128 in
     // ~2 s) repairs LEDs the firmware ignored while a settings panel was
@@ -1244,11 +1342,20 @@ void ControllerHub::apply (const Command& c)
             setParam (processor, "globalMute", paramValue (processor, "globalMute") < 0.5f);
             break;
 
+        case T::TogglePlay:
+            toggleHostPlay();
+            break;
+
         case T::SetFill:
             setParam (processor, "fill", c.flag);
             break;
 
+        case T::ToggleHear:
+            setPadsHearNotes (! isPadsHearNotes());
+            break;
+
         case T::Audition:
+            if (! isPadsHearNotes()) break;
             processor.auditionNote (juce::jlimit (1, 16, proj.acts[(size_t) act].midiChannel),
                                     c.pitch, c.velocity);
             break;
@@ -1289,6 +1396,10 @@ void ControllerHub::apply (const Command& c)
             });
             break;
         }
+
+        case T::SetStepTrig:
+            edit ("lp-note", [&] (Act& a) { a.steps[(size_t) step].trig = c.trig; });
+            break;
 
         case T::SetStepParam:
             edit ("lp-note", [&] (Act& a)
@@ -1548,7 +1659,11 @@ void ControllerHub::apply (const Command& c)
             const int b    = juce::jlimit (0, (int) proj.blocks.size() - 1, c.value);
             const int cell = juce::jlimit (0, 63, c.step);
             const int to   = juce::jlimit (kBlockCellBlank, (int) proj.acts.size() - 1, c.arg);
-            editProject ("lp-block", [&] (Project& p) { p.blocks[(size_t) b].cells[(size_t) cell].actIndex = to; });
+            editProject ("lp-block", [&] (Project& p)
+            {
+                if (c.flag) removeBlockCell (p.blocks[(size_t) b], cell);
+                else        p.blocks[(size_t) b].cells[(size_t) cell].actIndex = to;
+            });
             break;
         }
 

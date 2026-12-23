@@ -601,11 +601,41 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
         const int rootPc   = homePc (i);
         const int rootRow  = rowForPc (rootPc, 0);
         const int fifthRow = rowForPc ((rootPc + 7) % 12, rootRow + 4);
-        const int choice = (v >> 6) & 3;
-        if (strength (i) >= 4 || choice <= 1) return rootRow;
-        if (choice == 2)                      return fifthRow;
-        return (rootRow + deg <= span) ? rootRow + deg : rootRow;
+        const int octRow = (rootRow + deg <= span) ? rootRow + deg : rootRow;
+        const float move = juce::jlimit (0.0f, 1.0f, g.bassMove);
+        if (strength (i) >= 4) return rootRow;
+        if (v >= 128)       // the fifth or the octave; fewer of them below half way
+            return (float) v < 256.0f - 256.0f * move ? rootRow : v < 192 ? fifthRow : octRow;
+        // Above half way the root gives up some of its steps to the notes next to it.
+        if ((float) v >= 256.0f * (1.0f - move)) return juce::jlimit (0, span, rootRow + 1 + (v & 1));
+        return rootRow;
     };
+
+    // NOTES: the scale thinned to its steadiest few, seen from the key.
+    std::array<bool, 12> allowed {};
+    const bool few = ! bass && g.melNotes < juce::jmin (8, deg);
+    if (few)
+    {
+        int left = juce::jmax (2, g.melNotes);
+        for (int semis : { 0, 7, 4, 3, 5, 2, 9, 10, 8, 11, 6, 1 })
+            for (int d = 0; d < deg && left > 0; ++d)
+                if (def.steps[d] == semis) { allowed[(size_t) ((semis + act.key) % 12)] = true; --left; }
+    }
+    // SHAPE: the height the line heads for at each point of the Act, 0..1.
+    auto heightAt = [&] (int i)
+    {
+        const float t = len > 1 ? (float) i / (float) (len - 1) : 0.0f;
+        switch (g.melShape)
+        {
+            case kShapeRise: return t;
+            case kShapeFall: return 1.0f - t;
+            case kShapeArch: return 1.0f - std::abs (2.0f * t - 1.0f);
+            case kShapeDip:  return std::abs (2.0f * t - 1.0f);
+            default:         return 0.5f;
+        }
+    };
+    const float sync = juce::jlimit (0.0f, 1.0f, g.melSync);
+    Rng again (g.seed, 4);
 
     std::array<bool, 64>  gated {};
     std::array<int, 64>   rows {};
@@ -621,8 +651,9 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
         const int st = strength (i);
 
         bool gate = dens > 0.001f
-                 && ((float) gv / 255.0f) < dens + (float) (st - 3) * 0.08f;
-        if ((i % 16) == 0 && dens > 0.15f) gate = true;     // downbeat anchor
+                 && ((float) gv / 255.0f) < dens + (float) (st - 3) * (0.08f - 0.26f * sync);
+        if ((i % 16) == 0 && dens > 0.15f && (i == 0 || sync < 0.6f)) gate = true;     // downbeat anchor
+        const bool repeats = again.chance (g.melRepeat);
         if (! gate) continue;
 
         int row;
@@ -631,6 +662,8 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
         else
         {
             row = (int) std::lround ((float) v / 255.0f * (float) span);
+            if (g.melShape != kShapeFree)
+                row = (int) std::lround ((float) span * (0.7f * heightAt (i) + 0.3f * (float) v / 255.0f));
 
             // Octave folding: bring a leap back towards the last note without
             // changing the pitch class, so SMOOTH tames the line but keeps
@@ -647,6 +680,9 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
             // between them (passing notes).
             if (follow && st >= 3)
                 row = snapToSet (row, chords->pcs[(size_t) i]);
+            else if (few)
+                row = snapToSet (juce::jlimit (0, span, row), allowed);
+            if (repeats && prevRow >= 0) row = prevRow;
         }
 
         row = juce::jlimit (0, span, row);
@@ -732,6 +768,14 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
         }
     }
 
+    // The phrase's answer and its endings can step off the few notes chosen.
+    if (few && ! follow)
+        for (int i = 0; i < len; ++i)
+            if (gated[(size_t) i]) rows[(size_t) i] = snapToSet (rows[(size_t) i], allowed);
+
+    const float longer = 2.0f * juce::jlimit (0.0f, 1.0f, g.melLong) - 1.0f;     // -1..1, 0 = as below
+    const float loud   = 2.0f * juce::jlimit (0.0f, 1.0f, g.melAccent);          // 1 = as made
+
     for (int i = 0; i < len; ++i)
         act.steps[(size_t) i].notes.clear();
 
@@ -752,6 +796,17 @@ void generateMelody (Act& act, const GenSettings& g, const ChordMap* chords)
             lengthSteps = 1 + juce::jmin (gap, smooth > 0.5f ? 2 : 1);
             gate = 0.85f;
         }
+        if (longer < 0.0f)
+        {
+            lengthSteps = juce::jmax (1, (int) std::lround ((float) lengthSteps * (1.0f + longer)));
+            gate = juce::jmax (0.12f, gate * (1.0f + 0.8f * longer));
+        }
+        else if (longer > 0.0f)
+        {
+            lengthSteps = juce::jmax (lengthSteps, (int) std::lround (lerp ((float) lengthSteps, (float) (gap + 1), longer)));
+            gate = lerp (gate, 0.98f, longer);
+        }
+        if (loud != 1.0f) vels[(size_t) i] = juce::jlimit (0.2f, 1.0f, 0.74f + (vels[(size_t) i] - 0.74f) * (loud < 1.0f ? loud : 1.0f + 2.0f * (loud - 1.0f)));
 
         const int pitch = act.key + 12 * baseOct + semisOfRow (rows[(size_t) i]);
         act.steps[(size_t) i].notes.push_back (makeNote (pitch, vels[(size_t) i], gate, lengthSteps));

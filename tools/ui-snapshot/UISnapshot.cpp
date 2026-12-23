@@ -6,7 +6,7 @@
 // with actual JUCE output instead of hand-drawn mockups.
 //
 //   UISnapshot <out.png> <scene> [theme] [scale]
-//     scene: muse | shapes | pins | drumshapes | counters | map | poly | mono (every gate length + slides) | voices | develop | path | stepfx (long, skipped and listening steps) | drum | mod | arp | settings | midi | state (saves and reloads, no picture) | clicks (mouse and keys, no picture) | values | drumvalues | gen (GEN + Inspector docks) | pads | padsdrum
+//     scene: muse | shapes | pins | drumshapes | counters | map | poly | mono (every gate length + slides) | voices | develop | path | stepfx (long, skipped and listening steps) | drum | mod | arp | settings | midi | state (saves and reloads, no picture) | tools (Act, scale and pattern menus, taps, pads; no picture) | clicks (mouse and keys, no picture) | values | drumvalues | gen (GEN + Inspector docks) | pads | padsdrum
 //     theme: index into gridtheory::ui::themeName() (default 0)
 //     scale: render scale, 1 or 2 (default 2)
 
@@ -136,7 +136,7 @@ void walkMenu (const juce::PopupMenu& m, MenuPath at, const std::function<void (
 int runArrange()
 {
     int bad = 0, picked = 0;
-    auto check = [&] (bool ok, const juce::String& what) { if (! ok) { ++bad; std::printf ("FAIL: %s\n", what.toRawUTF8()); } };
+    auto check = [&] (bool ok, const juce::String& what) { if (! ok) { ++bad; std::printf ("FAIL: %s\n", what.toRawUTF8()); std::fflush (stdout); } };
     auto proc = std::make_unique<GridTheoryProcessor>();
     auto& p = proc->getProject();
     proc->setActMode (0, Mode::Drum);
@@ -311,6 +311,217 @@ int runArrange()
 }
 
 // Drives the real editor with mouse and key events and checks what they did.
+// Whole Acts, scales, the pattern tools and the controllers on the screen.
+int runTools()
+{
+    int bad = 0, picked = 0;
+    auto check = [&] (bool ok, const juce::String& what) { if (! ok) { ++bad; std::printf ("FAIL: %s\n", what.toRawUTF8()); std::fflush (stdout); } };
+    auto proc = std::make_unique<GridTheoryProcessor>();
+    auto& p = proc->getProject();
+    proc->setActMode (0, Mode::Poly);
+    ui::setNotesFollowScale (false, false);
+    std::unique_ptr<GridTheoryEditor> ed (dynamic_cast<GridTheoryEditor*> (proc->createEditor()));
+    ed->setSize (1020, 700);
+    ed->setSnapshotMode (Mode::Poly);
+    auto& grid = ed->gridForSnapshot();
+    auto pick = [&] (juce::PopupMenu m, const juce::String& start)
+    {
+        std::function<void()> f;
+        walkMenu (m, {}, [&] (const juce::PopupMenu::Item& i, const MenuPath&) { if (! f && i.text.startsWith (start)) f = i.action; });
+        check (f != nullptr, "there is a menu item " + start);
+        if (f) f();
+    };
+    auto undo = [&] { proc->undo(); ed->refreshForTest(); };
+    auto act  = [&] (int i) -> Act& { return p.acts[(size_t) i]; };
+    auto notesIn = [&] (int i) { int n = 0; for (const auto& s : act (i).steps) n += (int) s.notes.size(); return n; };
+
+    // --- Copy, cut, paste, duplicate ---
+    fillPoly (act (0)); act (0).length = 16;
+    ed->refreshForTest();
+    const int n0 = notesIn (0);
+    pick (ed->actMenuForTest(), "Duplicate to B");
+    check (notesIn (1) == n0 && act (1).key == 9 && act (1).length == 16, "an Act is duplicated whole");
+    undo(); check (notesIn (1) == 0, "in one undo step");
+    pick (ed->actMenuForTest(), "Cut");
+    check (notesIn (0) == 0, "cut empties the Act");
+    pick (ed->actMenuForTest(), "Paste");
+    check (notesIn (0) == n0, "and paste brings it back");
+    undo(); undo(); check (notesIn (0) == n0, "both undoable");
+    pick (ed->actMenuForTest(), "Empty this Act");
+    check (notesIn (0) == 0, "emptied"); undo();
+
+    // --- One scale for every Act ---
+    addNote (act (3), 0, 61, 0.8f);
+    proc->setActMode (4, Mode::Drum);
+    check (! act (4).drum.lanes.empty(), "a Drum Act has drums");
+    pick (ed->scaleMenuForTest(), "Use ");
+    check (! act (4).drum.lanes.empty(), "and keeps them");
+    bool all = true;
+    for (int i = 0; i < 16; ++i) all = all && act (i).scale == Scale::NaturalMinor && act (i).key == 9;
+    check (all && act (3).steps[0].notes[0].pitch == 61, "every Act has the scale, no note moved");
+    undo(); check (act (3).key != 9 || act (3).scale != Scale::NaturalMinor, "one undo step");
+    check (! act (4).drum.lanes.empty(), "drums after undo");
+
+    // --- Every pattern tool, in every mode ---
+    const auto kit = act (4).drum;          // the undoing below goes back past it
+    for (auto mode : { Mode::Mono, Mode::Poly, Mode::Drum, Mode::Arp })
+    {
+        auto pattern = std::make_unique<Act> (act (0));
+        pattern->mode = mode; pattern->length = 16;
+        for (auto& s : pattern->steps) s = GridStep{};
+        if (mode == Mode::Drum) { pattern->drum = kit; fillDrum (*pattern); }
+        else for (int i : { 0, 3, 6, 8, 11, 14 }) addNote (*pattern, i, 57 + (i % 3 == 0 ? i / 3 * 2 % 8 : 3), 0.8f);
+        pattern->length = 16;
+        std::vector<MenuPath> items;
+        auto reset = [&]
+        {
+            ed->tapForTest (false); grid.onPress (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), {}, juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier),
+                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &grid, &grid, juce::Time(), {}, juce::Time(), 1, false));     // no tap left over
+            act (0) = *pattern; ed->setSnapshotMode (mode); ed->refreshForTest();
+        };
+        reset();
+        walkMenu (ed->patternMenuForTest(), {}, [&] (const juce::PopupMenu::Item&, const MenuPath& at) { items.push_back (at); });
+        check (items.size() > 20, "the pattern menu has tools");
+        for (const auto& at : items)
+        {
+            reset();
+            while (proc->canUndo()) proc->undo();
+            act (0) = *pattern;
+            std::function<void()> f; juce::String name;
+            walkMenu (ed->patternMenuForTest(), {}, [&] (const juce::PopupMenu::Item& i, const MenuPath& x) { if (x == at) { f = i.action; name = i.text; } });
+            if (! f || name.startsWith ("Tap ") || name.startsWith ("Play new")) continue;
+            const auto before = stepsSignature (act (0).steps);
+            f(); ++picked;
+            const auto tag = name + " in mode " + juce::String ((int) mode);
+            if (stepsSignature (act (0).steps) != before || act (0).length != 16)
+            {
+                proc->undo();
+                check (stepsSignature (act (0).steps) == before && act (0).length == 16, "one undo step: " + tag);
+            }
+            for (const auto& s : act (0).steps) for (const auto& n : s.notes)
+                if (n.pitch < 0 || n.pitch > 127) check (false, "notes on the keyboard: " + tag);
+            for (int i = 0; i < 16; ++i) if (mode == Mode::Mono && act (0).steps[(size_t) i].notes.size() > 1) check (false, "one note a step: " + tag);
+        }
+        reset();
+    }
+
+    // --- Tapping a rhythm with the mouse ---
+    {
+        while (proc->canUndo()) proc->undo();
+        proc->setActMode (0, Mode::Mono); ed->setSnapshotMode (Mode::Mono); ed->refreshForTest();
+        for (auto& s : act (0).steps) s = GridStep{};
+        auto press = [&] (int mods)
+        {
+            const auto at = grid.cellCentre (3, 3);
+            const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys (mods), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                      &grid, &grid, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false);
+            grid.mouseDown (e); grid.mouseUp (e);
+        };
+        ed->tapForTest (false);
+        for (int i = 0; i < 4; ++i) { press (juce::ModifierKeys::leftButtonModifier); juce::Thread::sleep (130); }
+        check (notesIn (0) == 0, "tapping on the grid places no notes yet");
+        press (juce::ModifierKeys::rightButtonModifier);
+        check (notesIn (0) == 4, "right-click writes the four taps: " + juce::String (notesIn (0)));
+        proc->undo(); check (notesIn (0) == 0, "one undo step");
+        ed->tapForTest (false);
+        press (juce::ModifierKeys::rightButtonModifier);
+        check (! proc->getSequencer().isRecordArmed(), "right-click without a tap just stops");
+        press (juce::ModifierKeys::leftButtonModifier);
+        check (notesIn (0) == 1, "and the grid is itself again");
+        proc->undo();
+    }
+
+    // --- Acid and Chords take the Act to their mode ---
+    {
+        proc->setActMode (0, Mode::Poly); ed->setSnapshotMode (Mode::Poly); ed->refreshForTest();
+        ed->showDocksForSnapshot (true, false, false);
+        auto& role = ed->genPanelForTest().roleBoxForTest();
+        role.setSelectedId (kRoleAcid + 1, juce::sendNotificationSync);
+        check (act (0).mode == Mode::Mono && act (0).gen.melRole == kRoleAcid && notesIn (0) > 0, "Acid switches to Mono and makes a line");
+        role.setSelectedId (kRoleChords + 1, juce::sendNotificationSync);
+        check (act (0).mode == Mode::Poly && act (0).gen.melRole == kRoleChords && notesIn (0) > 0, "Chords switches to Poly and makes some");
+        ed->showDocksForSnapshot (true, false, false);
+    }
+
+    // --- The grid is painted again only for changes it knows of ---
+    {
+        const auto rest = grid.lookForTest();
+        check (grid.lookForTest() == rest, "nothing changed, nothing to paint");
+        const std::pair<const char*, std::function<void (Act&)>> edits[] = {
+            { "a note", [] (Act& a) { addNote (a, 9, 60, 0.5f); } },
+            { "velocity", [] (Act& a) { addNote (a, 9, 60, 0.5f); a.steps[9].notes[0].velocity = 0.9f; } },
+            { "mute", [] (Act& a) { a.steps[5].muted = ! a.steps[5].muted; } },
+            { "condition", [] (Act& a) { a.steps[5].trig.type = TrigConditionType::Fill; } },
+            { "ratchet", [] (Act& a) { a.steps[5].ratchetCount = 4; } },
+            { "lock", [] (Act& a) { a.steps[5].pLocks = { { plock_id::ticks, 3.0f } }; } },
+            { "length", [] (Act& a) { a.length = 23; } },
+            { "scale", [] (Act& a) { a.scale = Scale::Phrygian; } },
+            { "key", [] (Act& a) { a.key = (a.key + 1) % 12; } },
+            { "CC", [] (Act& a) { a.ccLanes[0].cc = 74; a.ccLanes[0].values[2] = 88; } },
+            { "loops", [] (Act& a) { a.loops.rhythmLen = 5; } },
+            { "chance lock", [] (Act& a) { a.chanceLoop = 4; } },
+            { "drum lane", [] (Act& a) { a.drum.lanes.push_back ({}); a.drum.lanes.back().muted = true; } } };
+        const auto keep = std::make_unique<Act> (act (0));
+        for (const auto& e : edits)
+        {
+            e.second (act (0));
+            check (grid.lookForTest() != rest, juce::String ("a change it must show: ") + e.first);
+            act (0) = *keep;
+        }
+        check (grid.lookForTest() == rest, "and back");
+    }
+
+    // --- Controllers on the screen ---
+    {
+        namespace li = linnstrument;
+        auto& hub = proc->getControllers();
+        check (ControllerHub::isPadsFollow(), "pads follow by default");
+        hub.setVirtualActive (true);
+        check (ControllerHub::isPadsHearNotes(), "placed notes sound by default");
+        ControllerHub::setPadsFollow (false); hub.renderForSnapshot();
+        check (! hub.getSurface().isFollowing(), "the switch reaches the pads");
+        const int f = launchpad::idForButton (hub.getSurfaceModel(), launchpad::Button::Follow);
+        hub.virtualPad (f, true, 1.0f); hub.virtualPad (f, false, 0.0f); hub.renderForSnapshot();
+        check (hub.getSurface().isFollowing() && ControllerHub::isPadsFollow(), "and the pads' own button sets the switch");
+        hub.setVirtualActive (false);
+
+        for (auto& s : act (0).steps) s = GridStep{};
+        act (0).length = 32;
+        hub.setVirtualLinnActive (true);
+        auto ev = [&] (li::InEvent::Type t, int col, int row, int from = -1)
+        { li::InEvent e; e.type = t; e.col = col; e.row = row; e.fromCol = from; e.velocity = 100; hub.virtualLinn (e); hub.renderLinnForSnapshot(); };
+        using T = li::InEvent::Type;
+        ev (T::Press, 3, 2);
+        check (act (0).steps[2].notes.size() == 1, "a touch on the LinnStrument places a note");
+        ev (T::Slide, 6, 2, 3); ev (T::Release, 6, 2);
+        check (act (0).steps[2].notes.size() == 1 && act (0).steps[2].notes[0].lengthSteps == 4, "a slide makes it longer");
+        check (hub.getLinnFrame()[(size_t) li::cellIndex (3, 2)] != 0 && hub.getLinnFrame()[(size_t) li::cellIndex (12, 4)] != hub.getLinnFrame()[(size_t) li::cellIndex (3, 2)], "and it lights");
+        check (hub.getLaunchpadWindow().valid, "the grid shows where it is");
+        proc->undo(); if (notesIn (0) != 0) proc->undo();
+        check (notesIn (0) == 0, "undoable");
+        ev (T::Press, 0, li::kPresetRow); ev (T::Release, 0, li::kPresetRow);
+        check (hub.getLinnSurface().keysLive(), "KEYS");
+        auto heard = [&]
+        {
+            juce::AudioBuffer<float> buf (2, 256); juce::MidiBuffer mb; juce::Array<int> out;
+            proc->processBlock (buf, mb);
+            for (const auto m : mb) if (m.getMessage().isNoteOn()) out.add (m.getMessage().getNoteNumber()); else if (m.getMessage().isNoteOff()) out.add (-m.getMessage().getNoteNumber());
+            return out;
+        };
+        proc->prepareToPlay (44100.0, 256); heard();
+        ev (T::Press, 4, 3); const auto on = heard();
+        check (on.size() == 1 && on[0] > 0, "a key sounds");
+        ev (T::Slide, 6, 3, 4); const auto slid = heard();
+        check (slid.contains (-on[0]) && slid.contains (on[0] + 2), "sliding two cells is two semitones");
+        hub.setVirtualLinnActive (false);
+        check (heard().contains (-(on[0] + 2)), "closing it leaves nothing sounding");
+        check (! hub.getLaunchpadWindow().valid, "or marked");
+    }
+
+    std::printf (bad == 0 ? "tools: all ok (%d tools)\n" : "tools: %d failed\n", bad == 0 ? picked : bad);
+    return bad == 0 ? 0 : 1;
+}
+
 int runClicks()
 {
     int bad = 0;
@@ -847,6 +1058,8 @@ int runClicks()
     return bad == 0 ? 0 : 1;
 }
 
+int runCpu (int copies);   // Cpu.cpp
+
 int main (int argc, char* argv[])
 {
     if (argc < 3)
@@ -860,12 +1073,15 @@ int main (int argc, char* argv[])
     const float scale    = argc > 4 ? juce::String (argv[4]).getFloatValue() : 2.0f;
 
     juce::ScopedJuceInitialiser_GUI juceInit;
+    ControllerHub::keepSettingsInMemory();
     ui::setTheme (themeIdx);
     ui::setShowNoteGaps (std::getenv ("GT_NOTE_GAPS") != nullptr, false);
     if (const char* n = std::getenv ("GT_STEP_LINES")) ui::setStepLines (juce::String (n).getIntValue(), false);
 
     if (scene == "clicks") return runClicks();
     if (scene == "arrange") return runArrange();
+    if (scene == "tools") return runTools();
+    if (scene == "cpu") return runCpu (argc > 4 ? juce::String (argv[4]).getIntValue() : 8);
 
     // Scene "state": no picture. Saves the settings that only the processor
     // knows how to save, loads them into a second instance and compares.
@@ -898,6 +1114,8 @@ int main (int argc, char* argv[])
         fp.scenes[1] = { -0.25f, 0.5f, 0.75f, 1.5f, 0.25f, 0.5f, -2, 1, 5 };
         fp.launch = Project::Launch::PatternEnd; fp.launchCarryOn = true; fp.instrument = "TR-8S";
         set ("scene", 40.0f);
+        from->setMidiOutDelayMs (37);
+        fa.gen.melLong = 0.25f; fa.gen.melSync = 0.75f; fa.gen.melAccent = 0.125f; fa.gen.melRepeat = 0.375f; fa.gen.melShape = kShapeArch; fa.gen.melNotes = 5; fa.gen.bassMove = 0.875f;
         fa.reverseLive = true; fa.drum.lanes[0].muteQueued = true;
         fa.passBase = 9; fa.holdLen = 3; fa.driftLive = 0.5f;            // of the moment: never saved
         juce::MemoryBlock mb;
@@ -923,8 +1141,11 @@ int main (int argc, char* argv[])
                           && tp.song.energyOn && tp.song.energySteps && tp.song.energy == fp.song.energy && tp.scenes == fp.scenes
                           && tp.launch == fp.launch && tp.launchCarryOn && tp.instrument == fp.instrument
                           && ! ta.reverseLive && ! ta.drum.lanes[0].muteQueued;
+        const bool melody = to->getMidiOutDelayMs() == 37 && tg.melLong == 0.25f && tg.melSync == 0.75f && tg.melAccent == 0.125f && tg.melRepeat == 0.375f
+                         && tg.melShape == kShapeArch && tg.melNotes == 5 && tg.bassMove == 0.875f;
+        if (! melody) std::printf ("FAIL: the melody sliders or the MIDI delay are not saved\n");
         if (! arrange) std::printf ("FAIL: arranging and performing is not saved\n");
-        const bool saved = arrange && motion && gen && harmony && to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
+        const bool saved = melody && arrange && motion && gen && harmony && to->getProject().noteInput == Project::NoteInput::ChooseAct && to->getProject().acts[2].ccLanes[1].glide && ! to->getProject().acts[2].ccLanes[0].glide
                         && [&] { const auto& x = fa.steps[5]; const auto& y = to->getProject().acts[2].steps[5];
                                  bool same = x.pLocks.size() == y.pLocks.size() && x.trig.type == y.trig.type && x.trig.ratioN == y.trig.ratioN && x.trig.ratioM == y.trig.ratioM;
                                  for (size_t i = 0; same && i < x.pLocks.size(); ++i)
@@ -1001,6 +1222,11 @@ int main (int argc, char* argv[])
             gte->showDocksForSnapshot (true, false, false);
             if (scene != "muse" && std::getenv ("GT_CLOSED") == nullptr) gte->genPanelForTest().openExtra();
             if (scene == "pins") gte->timerCallback();
+        }
+        if (scene.startsWith ("padslinn"))
+        {
+            ControllerHub::setLinnSize (std::getenv ("GT_LINN200") ? linnstrument::Size::Linn200 : linnstrument::Size::Linn128);
+            ControllerHub::setVirtualLinn (true);
         }
         if (scene.startsWith ("pads")) gte->showDocksForSnapshot (false, false, true);
         if (scene.endsWith ("values"))
@@ -1084,6 +1310,11 @@ int main (int argc, char* argv[])
                 auto& hub = proc->getControllers();
                 const int shift = launchpad::idForButton (launchpad::Model::X, launchpad::Button::Shift), keys = launchpad::idForButton (launchpad::Model::X, launchpad::Button::ViewKeys);
                 hub.virtualPad (shift, true, 1.0f); hub.virtualPad (keys, true, 1.0f); hub.virtualPad (keys, false, 0.0f); hub.virtualPad (shift, false, 0.0f);
+            }
+            if (scene == "padslinnmenu")
+            {
+                linnstrument::InEvent e; e.type = linnstrument::InEvent::Type::Press; e.col = 0; e.row = linnstrument::kVolumeRow;
+                proc->getControllers().virtualLinn (e);
             }
             if (scene == "padsperform")
             {

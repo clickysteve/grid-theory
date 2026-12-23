@@ -58,8 +58,8 @@ void GridTheoryEditor::startTap (Tap::What what)
     while (seq.popRecordEvents (old, 128) > 0) {}
     seq.setRecordArmed (true);
     actGrid.flash (what == Tap::What::Rhythm
-                       ? "Tap the rhythm" + target + " on T or any MIDI key" + (seq.isPlaying() ? "" : ": the first tap is step 1") + ". Esc stops."
-                       : "Play " + juce::String (tap.wanted) + " new pitches, one after the other. Return ends early, Esc stops.",
+                       ? "Tap the rhythm" + target + ": click here in time, or play any MIDI key" + (seq.isPlaying() ? "" : ". The first tap is step 1") + ". Right-click stops."
+                       : "Play " + juce::String (tap.wanted) + " new pitches, one after the other. Right-click stops.",
                    true);
     grabKeyboardFocus();
 }
@@ -96,7 +96,7 @@ void GridTheoryEditor::tapOnce (double pos, bool playing, float velocity, int pi
     tap.taps.push_back ({ playing ? juce::jlimit (0, len - 1, rhythmStepAt (a, near)) : near % len, velocity, 0 });
     tap.open.push_back ({ pitch, pos, (int) tap.taps.size() - 1 });
     actGrid.flash (juce::String ((int) tap.taps.size()) + (tap.taps.size() == 1 ? " tap" : " taps")
-                       + ". Return when you are done, Esc to forget it.", true);
+                       + ". Right-click when you are done.", true);
 }
 
 // Called from the timer: notes that came in, and the end of the loop.
@@ -124,7 +124,7 @@ void GridTheoryEditor::drainTaps()
             if (together) tap.groups.back().push_back (pitch);
             else if ((int) tap.groups.size() < tap.wanted) { tap.groups.push_back ({ pitch }); tap.lastInput = now; }
             actGrid.flash (juce::String ((int) tap.groups.size()) + " of " + juce::String (tap.wanted)
-                               + ". Return keeps the rest as it is, Esc forgets it.", true);
+                               + ". Right-click to stop there and keep the rest.", true);
             continue;
         }
         const bool live = e.playing && e.act == tap.act;
@@ -163,6 +163,22 @@ void GridTheoryEditor::finishTap()
     else return;
     actGrid.scrollToShowNotes();
     refreshInspector();
+}
+
+// The mouse does it all too, since the host can keep the keys for itself.
+bool GridTheoryEditor::tapMouse (const juce::MouseEvent& e)
+{
+    if (tap.what == Tap::What::Off) return false;
+    if (e.mods.isPopupMenu())
+    {
+        if (tap.taps.empty() && tap.groups.empty()) cancelTap(); else finishTap();
+        return true;
+    }
+    if (tap.what != Tap::What::Rhythm) return false;
+    auto& seq = processor.getSequencer();
+    const bool live = seq.isPlaying() && seq.getActiveActIndex() == tap.act;
+    tapOnce (tapPosition (seq.getActStepPos(), live), live, 0.8f, -1);
+    return true;
 }
 
 // T, Return and Escape while tapping. False = not ours.

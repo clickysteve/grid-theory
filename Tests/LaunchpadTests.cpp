@@ -8,6 +8,8 @@
 #include "../Source/StepExplain.h"
 #include "Controllers/LaunchpadProtocol.h"
 #include "Controllers/LaunchpadSurface.h"
+#include "Controllers/PadText.h"
+#include "Controllers/HeldPads.h"
 #include "Progression.h"
 #include "Controllers/LinnStrumentLights.h"
 #include "ScaleUtil.h"
@@ -73,6 +75,10 @@ namespace
                     if (! found) { Note n; n.pitch = c.pitch; n.lengthSteps = c.value; st.notes.push_back (n); }
                     break;
                 }
+                case Command::Type::SetActLength: a.length = c.value; break;
+                case Command::Type::SetStepTrig:  st.trig = c.trig; break;
+                case Command::Type::SetStepParam: applyNoteParam (st, (NoteParam) c.value, c.pitch, c.f, c.flag); break;
+                case Command::Type::ClearStep:    st.notes.clear(); break;
                 default: break;
             }
         }
@@ -96,6 +102,46 @@ namespace
 
 int main()
 {
+    // --- Following the playhead is a switch ---
+    {
+        Rig r;
+        r.proj.acts[0].mode = Mode::Poly;
+        r.proj.acts[0].length = 32;
+        r.ctx.focusAct = 0; r.ctx.playing = true; r.ctx.playingAct = 0;
+        auto from = [&] (int step) { r.ctx.playStep = step; r.s.sync (r.proj, r.ctx); return r.s.window (r.proj, r.ctx).stepBegin; };
+        CHECK (r.s.isFollowing() && from (20) == 16 && from (26) == 24, "the pads follow the playhead");
+        r.s.setFollowing (false);
+        CHECK (from (3) == 24 && from (12) == 24, "switched off, they stay on their page");
+        r.s.setFollowing (true);
+        CHECK (from (3) == 0, "and catch up again");
+    }
+
+    // --- HEAR, and the fill under Shift ---
+    {
+        Rig r;
+        const int shift = idForButton (Model::X, Button::Shift);
+        r.tap (29);
+        CHECK (r.has (Command::Type::ToggleHear) && ! r.has (Command::Type::SetFill), "seventh button: hear placed notes");
+        r.press (shift); r.press (29);
+        CHECK (r.first (Command::Type::SetFill) != nullptr && r.first (Command::Type::SetFill)->flag
+                && ! r.has (Command::Type::ToggleHear), "with Shift: fill");
+        r.release (shift); r.release (29);
+        CHECK (r.first (Command::Type::SetFill) != nullptr && ! r.first (Command::Type::SetFill)->flag,
+               "letting go ends the fill, even after Shift");
+        r.tap (29);
+        CHECK (r.has (Command::Type::ToggleHear) && ! r.has (Command::Type::SetFill), "and it is the switch again");
+    }
+
+    // --- PLAY, and the mute under Shift ---
+    {
+        Rig r;
+        r.tap (19);
+        CHECK (r.has (Command::Type::TogglePlay) && ! r.has (Command::Type::ToggleMute), "bottom right: play / stop");
+        r.press (idForButton (Model::X, Button::Shift));
+        r.tap (19);
+        CHECK (r.has (Command::Type::ToggleMute) && ! r.has (Command::Type::TogglePlay), "with Shift: mute");
+    }
+
     // --- Protocol bytes (quoted from the programmer's reference manuals) ---
     {
         const auto pro = programmerModeSysex (Model::ProMk3, true);
@@ -130,8 +176,11 @@ int main()
         CHECK (modelForPortName ("LPX MIDI") == Model::X && modelForPortName ("LPMiniMK3 MIDI") == Model::MiniMk3,
                "port name: X and Mini");
 
-        CHECK (buttonForId (Model::X, 89).button == Button::Rec && buttonForId (Model::X, 19).button == Button::Mute,
-               "right column: REC on top, MUTE at the bottom");
+        CHECK (buttonForId (Model::X, 89).button == Button::Rec && buttonForId (Model::X, 19).button == Button::Play,
+               "right column: REC on top, PLAY at the bottom");
+        CHECK (buttonForId (Model::ProMk3, 20).button == Button::Play, "Pro MK3: the Play button");
+        CHECK ((mmcTransport (true)  == std::vector<uint8_t> { 0xF0, 0x7F, 0x7F, 0x06, 0x02, 0xF7 })
+                && (mmcTransport (false) == std::vector<uint8_t> { 0xF0, 0x7F, 0x7F, 0x06, 0x01, 0xF7 }), "MMC play / stop bytes");
         CHECK (buttonForId (Model::X, 91).button == Button::Up && buttonForId (Model::ProMk3, 80).button == Button::Up,
                "Up arrow per model");
         CHECK (buttonForId (Model::ProMk3, 103).button == Button::ActSelect && buttonForId (Model::ProMk3, 103).arg == 2,
@@ -146,7 +195,7 @@ int main()
         for (auto m : { Model::X, Model::MiniMk3, Model::ProMk3 })
             for (auto b2 : { Button::Up, Button::Down, Button::Left, Button::Right, Button::ViewActs, Button::ViewStep,
                              Button::ViewKeys, Button::Shift, Button::Rec, Button::Undo, Button::Clear,
-                             Button::Duplicate, Button::Length, Button::Follow, Button::Fill, Button::Mute })
+                             Button::Duplicate, Button::Length, Button::Follow, Button::Hear, Button::Play })
             {
                 const int id = idForButton (m, b2);
                 CHECK (id >= 0 && buttonForId (m, id).button == b2, "button map round trip " << modelName (m) << " " << (int) b2);
@@ -304,6 +353,107 @@ int main()
         CHECK (m.proj.acts[0].steps[0].notes.size() == 1, "Mono: a second pad in the column replaces the note");
     }
 
+    // --- LENGTH + arrows: pages of eight ---
+    {
+        Rig r;
+        auto& a = r.proj.acts[0];
+        a.length = 16;
+        const int len = idForButton (Model::X, Button::Length), left = 93, right = 94;
+        r.press (len);
+        r.tap (right); CHECK (a.length == 24 && r.s.getPage() == 2, "LENGTH + Right adds a page and shows it");
+        for (int i = 0; i < 9; ++i) r.tap (right);
+        CHECK (a.length == 64 && r.s.getPage() == 7, "up to 64");
+        r.tap (left);  CHECK (a.length == 56 && r.s.getPage() == 6, "LENGTH + Left takes one off");
+        r.tap (padId (0, 2)); CHECK (a.length == 51, "a pad still sets the exact end");
+        r.tap (right); CHECK (a.length == 56, "Right fills the page first");
+        r.tap (left); r.tap (left); CHECK (a.length == 40, "Left goes by pages");
+        a.length = 12; r.tap (left); CHECK (a.length == 8 && r.s.getPage() == 0, "from 12 to 8");
+        r.tap (left);  CHECK (a.length == 8, "no shorter than a page");
+        a.length = 5; r.tap (left); CHECK (a.length == 5, "Left never makes it longer");
+        a.length = 16; r.ctx.playing = true; r.ctx.playStep = 1; r.tap (right); r.s.sync (r.proj, r.ctx);
+        CHECK (r.s.getPage() == 2, "the playhead does not pull the page away while LENGTH is down");
+        r.release (len); r.s.sync (r.proj, r.ctx);
+        CHECK (r.s.getPage() == 0, "and does again after");
+    }
+
+    // --- STEP: hold a note for its conditions ---
+    {
+        for (int row : { 1, 6 })
+        {
+            Rig r;
+            auto& a = r.proj.acts[0];
+            a.mode = Mode::Poly;
+            auto& st = a.steps[2];
+            const int top = row < 4 ? 7 : 2;
+            auto wait = [&] (double ms) { r.ctx.nowMs += ms; r.s.sync (r.proj, r.ctx); };
+            r.press (padId (row, 2)); wait (100);
+            r.tap (padId (top, 4));
+            CHECK (a.steps[4].notes.size() == 1 && st.trig.type == TrigConditionType::None, "a quick second pad is still a note");
+            r.release (padId (row, 2));
+            CHECK (st.notes.size() == 1, "the new note stays");
+
+            const int pitch = st.notes[0].pitch;
+            r.press (padId (row, 2)); wait (400);
+            Frame f {}; r.s.render (r.proj, r.ctx, f);
+            CHECK (f[(size_t) padId (top, 0)] == (Rgb { 100, 100, 100 }) && f[(size_t) padId (top - 1, 5)] == Rgb {}, "held: ALWAYS is lit, gaps are dark");
+            r.tap (padId (top, 4));     CHECK (std::abs (st.notes[0].probability - 0.5f) < 0.001f, "50% chance");
+            r.tap (padId (top - 1, 1)); CHECK (st.trig.type == TrigConditionType::Recurrence && st.trig.ratioN == 2 && st.trig.ratioM == 2, "pass 2 of 2");
+            r.tap (padId (top - 2, 0)); CHECK (st.trig.type == TrigConditionType::Ratio && st.trig.ratioM == 4, "pass 1 of 4");
+            f = {}; r.s.render (r.proj, r.ctx, f);
+            CHECK (f[(size_t) padId (top - 2, 0)] == (Rgb { 80, 0, 127 }) && f[(size_t) padId (top, 4)] == (Rgb { 0, 60, 127 }), "the choices are lit");
+            r.tap (padId (top - 2, 0)); CHECK (st.trig.type == TrigConditionType::None, "the same again: off");
+            r.tap (padId (top - 1, 6)); CHECK (st.trig.type == TrigConditionType::Fill, "FILL");
+            r.tap (padId (top - 2, 5)); CHECK (st.trig.ratioN == 128 && st.trig.ratioM == 8, "last of 8");
+            r.tap (padId (row, 5));     CHECK (st.notes[0].lengthSteps == 4 && st.notes.size() == 1, "its own row still sets the length");
+            r.tap (padId (top, 0));     CHECK (st.trig.type == TrigConditionType::None && st.notes[0].probability == 1.0f, "ALWAYS clears both");
+            r.release (padId (row, 2));
+            CHECK (st.notes.size() == 1 && st.notes[0].pitch == pitch, "letting go keeps the note");
+            f = {}; r.s.render (r.proj, r.ctx, f);
+            CHECK (! (f[(size_t) padId (top, 0)] == (Rgb { 100, 100, 100 })), "and the choices go");
+            r.tap (padId (row, 2)); CHECK (st.notes.empty(), "a tap still removes it");
+        }
+
+        // A note longer than the pads: hold it, turn the page, tap its end.
+        for (bool assist : { false, true })
+            for (double wait : { 50.0, 500.0 })
+            {
+                Rig r;
+                auto& a = r.proj.acts[0];
+                a.mode = Mode::Poly; a.length = 32;
+                r.proj.chordAssistOn = assist;
+                Note n; n.pitch = r.s.stepRowPitch (a, 0, 1); r.s.sync (r.proj, r.ctx);
+                n.pitch = r.s.stepRowPitch (a, 0, 1); a.steps[0].notes.push_back (n);
+                if (assist) { n.pitch += 4; a.steps[0].notes.push_back (n); }
+                r.press (padId (1, 0)); r.ctx.nowMs += wait; r.s.sync (r.proj, r.ctx);
+                r.tap (94);
+                r.ctx.nowMs += 500; r.s.sync (r.proj, r.ctx);
+                Frame f {}; r.s.render (r.proj, r.ctx, f);
+                CHECK (r.s.getPage() == 1 && ! (f[(size_t) padId (7, 0)] == (Rgb { 100, 100, 100 })), "hold + Right: the next page, not the conditions");
+                r.tap (padId (1, 7));
+                CHECK (a.steps[0].notes[0].lengthSteps == 16 && a.steps[15].notes.empty(), "one note, 16 steps long");
+                if (assist) CHECK (a.steps[0].notes[1].lengthSteps == 16, "the whole chord");
+                r.tap (94); r.tap (94); r.tap (padId (1, 7));
+                CHECK (a.steps[0].notes[0].lengthSteps == 32, "or 32");
+                r.release (padId (1, 0));
+                CHECK (! a.steps[0].notes.empty(), "letting go keeps it");
+            }
+
+        // Chord assist: the hold is the whole chord's.
+        Rig r;
+        r.proj.acts[0].mode = Mode::Poly;
+        r.proj.chordAssistOn = true;
+        auto& st = r.proj.acts[0].steps[0];
+        const int p = r.s.stepRowPitch (r.proj.acts[0], 0, 1);
+        r.s.sync (r.proj, r.ctx);
+        for (int add : { 0, 4, 7 }) { Note n; n.pitch = r.s.stepRowPitch (r.proj.acts[0], 0, 1) + add; st.notes.push_back (n); }
+        juce::ignoreUnused (p);
+        r.press (padId (1, 0)); r.ctx.nowMs += 400; r.s.sync (r.proj, r.ctx);
+        r.tap (padId (7, 6));
+        CHECK (st.notes.size() == 3 && st.notes[0].probability == 0.25f && st.notes[2].probability == 0.25f, "chord assist: chance for the whole chord");
+        r.release (padId (1, 0)); CHECK (st.notes.size() == 3, "chord kept");
+        r.tap (padId (1, 0));     CHECK (st.notes.empty(), "a tap on it clears the step");
+    }
+
     // --- KEYS view -----------------------------------------------------------
     {
         Rig r;
@@ -325,6 +475,93 @@ int main()
         Frame f {};
         r.s.render (r.proj, r.ctx, f);
         CHECK (f[(size_t) padId (0, 0)] == (Rgb { 0, 127, 0 }), "KEYS: a held pad lights green");
+    }
+
+    // --- KEYS: octave colours, twins, layouts -------------------------------
+    {
+        Rig r;
+        r.s.setView (View::Keys);
+        auto pitch = [&] (int row, int col) { return r.s.keysPitch (r.proj, 0, row, col); };
+        Frame f {};
+        auto look = [&] { f.fill ({}); r.s.render (r.proj, r.ctx, f); };
+        auto at = [&] (int row, int col) { return f[(size_t) padId (row, col)]; };
+        for (int key : { 0, 4, 11 })
+        {
+            r.proj.acts[0].key = key;
+            look();
+            bool matches = true;
+            for (int i = 0; i < 64; ++i) for (int j = 0; j < 64; ++j)
+            {
+                const int p = pitch (i / 8, i % 8), q = pitch (j / 8, j % 8);
+                if (p >= 0 && q >= 0 && p % 12 == key && q % 12 == key) matches &= (p == q) == (at (i / 8, i % 8) == at (j / 8, j % 8));
+            }
+            CHECK (matches, "KEYS: two key notes look the same only when they are the same note");
+        }
+        r.proj.acts[0].key = 0;
+        CHECK (pitch (0, 3) == 53 && pitch (1, 0) == 53, "KEYS: F3 is on two pads");
+        r.press (padId (0, 3)); look();
+        CHECK (at (0, 3) == (Rgb { 0, 127, 0 }) && at (1, 0) == (Rgb { 0, 60, 0 }) && at (1, 1).g != 60, "KEYS: a held pad's twin lights, its neighbour does not");
+        r.release (padId (0, 3)); look();
+        CHECK (at (1, 0).g != 60, "KEYS: and goes back when it comes up");
+
+        // The layouts, in C major from C3.
+        auto use = [&] (KeysLayout l) { r.s.setKeysLayout (l); };
+        use (KeysLayout::Octaves);
+        bool rows = true;
+        for (int row = 0; row < 8; ++row) for (int c = 0; c < 8; ++c)
+            if (const int p = pitch (row, c); p >= 0) rows &= p == 24 + 12 * row + (c == 7 ? 12 : std::array<int, 7> { 0, 2, 4, 5, 7, 9, 11 }[(size_t) c]);
+        CHECK (rows && pitch (0, 0) == 24, "Octaves: a row is an octave of the scale");
+        r.proj.acts[0].scale = Scale::Chromatic;
+        CHECK (pitch (0, 0) == 36 && pitch (1, 0) == pitch (0, 7) + 1, "Octaves: a 12 note scale runs on without repeats");
+        r.proj.acts[0].scale = Scale::Major;
+        use (KeysLayout::Fourths);
+        CHECK (pitch (0, 0) == 48 && pitch (0, 1) == 49 && pitch (1, 0) == 53, "Fourths: semitones, a fourth up");
+        use (KeysLayout::Wicki);
+        CHECK (pitch (0, 1) == 50 && pitch (1, 0) == 53 && pitch (1, 1) == 55, "Wicki: tone, fourth, fifth");
+        use (KeysLayout::Thirds);
+        CHECK (pitch (0, 1) == 52 && pitch (1, 0) == 51 && pitch (1, 1) == 55, "Thirds: a major triad is three pads that touch");
+        use (KeysLayout::Piano);
+        CHECK (pitch (0, 0) == 48 && pitch (0, 6) == 59 && pitch (0, 7) == 60 && pitch (1, 0) == -1 && pitch (1, 1) == 49
+                && pitch (1, 6) == 58 && pitch (2, 0) == 60, "Piano: white keys, black keys above, an octave every two rows");
+        r.tap (93 + 1);   // Right
+        CHECK (pitch (0, 0) == 60, "Piano: moves by octaves");
+        r.tap (93);
+        r.proj.acts[0].key = 9;
+        CHECK (pitch (0, 0) % 12 == 0, "Piano: starts on C in any key");
+        r.proj.acts[0].key = 0;
+        for (int l = 0; l < kNumKeysLayouts; ++l)
+        {
+            use ((KeysLayout) l); look();
+            int lit = 0;
+            for (int i = 0; i < 64; ++i) lit += pitch (i / 8, i % 8) >= 0 && juce::jmax (at (i / 8, i % 8).r, at (i / 8, i % 8).g, at (i / 8, i % 8).b) >= 12 ? 1 : 0;
+            CHECK (lit >= 24, "every layout shows its scale");
+        }
+
+        r.s.setView (View::Scale);
+        (void) r.s.takeAnnouncement();
+        r.tap (padId (1, 2));
+        CHECK (r.s.getKeysLayout() == KeysLayout::Octaves && r.s.takeAnnouncement() == "OCTAVES", "SCALE picks the layout and names it");
+        CHECK (r.cmds.empty(), "and leaves the project alone");
+        r.proj.acts[0].mode = Mode::Poly;
+        r.tap (padId (1, 7));
+        CHECK (r.has (Command::Type::ToggleChordTrack), "the last pad of that row is the song's chords");
+    }
+
+    // --- Notes of held pads ---
+    {
+        HeldPads h;
+        std::string log;
+        auto emit = [&] (int, int n, bool on) { log += (on ? "+" : "-") + std::to_string (n) + " "; };
+        auto said = [&] { std::string s; s.swap (log); return s; };
+        const auto c3 = packNotes ({ 48 });
+        h.start (11, 1, c3, emit); CHECK (said() == "+48 ", "a pad starts its note");
+        h.start (24, 1, c3, emit); CHECK (said() == "-48 +48 ", "its twin plays it again");
+        h.end (11, emit);          CHECK (said().empty(), "the first coming up does not cut it");
+        h.end (24, emit);          CHECK (said() == "-48 ", "the last one ends it");
+        h.end (24, emit);          CHECK (said().empty(), "once");
+        h.start (11, 1, c3, emit); h.start (24, 2, c3, emit); (void) said();
+        h.end (11, emit);          CHECK (said() == "-48 ", "channels are apart");
+        h.endAll (emit);           CHECK (said() == "-48 ", "nothing is left hanging");
     }
 
     // --- ACTS view -----------------------------------------------------------
@@ -989,7 +1226,7 @@ int main()
         r.proj.blocks[0].cells[9].actIndex = 11;
         r.tap (padId (6, 1));
         c = r.first (Command::Type::SetBlockCell);
-        CHECK (c != nullptr && c->arg == kBlockCellEmpty, "tapping the same Act again empties the cell");
+        CHECK (c != nullptr && c->arg == kBlockCellEmpty && c->flag, "tapping the same Act again takes it out, as on the screen");
         CHECK (r.first (Command::Type::SetBlockLength) == nullptr, "a tap inside the Block does not resize it");
         r.tap (padId (3, 0));   // BLANK brush
         r.tap (padId (7, 2));
@@ -1006,27 +1243,8 @@ int main()
         CHECK (c != nullptr && c->value == (int) StartKind::Chords, "START: Beat / Bass / Chords / Melody");
     }
 
-    // --- Text scrolling + brightness: the manuals' own byte examples ---
+    // --- Brightness: the manuals' own bytes ---
     {
-        // Mini [MK3] reference p.20: "Hello World", looping, 7 pads/s, palette 25h.
-        const std::vector<uint8_t> hello { 0xF0, 0x00, 0x20, 0x29, 0x02, 0x0D, 0x07, 0x01, 0x07, 0x00, 0x25,
-                                           0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20, 0x57, 0x6F, 0x72, 0x6C, 0x64, 0xF7 };
-        CHECK (textScrollSysex (Model::MiniMk3, "Hello World", true, 7, paletteColourSpec (0x25)) == hello,
-               "Mini MK3 text scroll matches the reference example");
-        auto helloX = hello; helloX[5] = 0x0C;   // X reference p.23: same example, product 0Ch
-        CHECK (textScrollSysex (Model::X, "Hello World", true, 7, paletteColourSpec (0x25)) == helloX,
-               "X text scroll matches its reference example");
-        CHECK (stopTextScrollSysex (Model::MiniMk3) == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x07, 0xF7 }),
-               "empty 07h stops a scroll");
-        const auto rgb = textScrollSysex (Model::MiniMk3, "A", false, -2, rgbColourSpec ({ 127, 0, 64 }));
-        CHECK (rgb == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x07, 0x00, 0x7E, 0x01, 127, 0, 64, 'A', 0xF7 }),
-               "negative speed = value + 80h (scrolls left to right); RGB colourspec 01 r g b");
-        CHECK (textScrollSysex (Model::MiniMk3, "a\xc3\xa9" "b", false, 10, paletteColourSpec (3)).size() == 14,
-               "non-ASCII bytes are dropped (SysEx data stays below 80h)");
-        CHECK (textScrollSysex (Model::ProMk3, "X", false, 7, paletteColourSpec (3)).empty()
-                && stopTextScrollSysex (Model::Mk2).empty(),
-               "no text scroll where the reference has none (Pro MK3, older models)");
-
         // Brightness p.22: header 08 <brightness> F7; readback header 08 F7.
         CHECK (brightnessSysex (Model::MiniMk3, 127) == (std::vector<uint8_t> { 0xF0, 0, 0x20, 0x29, 2, 0x0D, 0x08, 127, 0xF7 }),
                "Mini MK3 brightness");
@@ -1073,19 +1291,42 @@ int main()
                "no picker on a velocity-sensitive Launchpad");
     }
 
-    // --- Announcements for text scrolling ---
+    // --- Names for the pads ---
     {
         Rig r;
         r.ctx.focusAct = 1;
         r.s.sync (r.proj, r.ctx);
         (void) r.s.takeAnnouncement();
         r.tap (96);   // STEP again: NOTE
-        CHECK (r.s.takeAnnouncement() == "NOTE B", "view change names the view and the Act");
+        CHECK (r.s.takeAnnouncement() == "NOTE", "view change names the view");
         CHECK (r.s.takeAnnouncement().empty(), "taking it clears it");
         r.tap (padId (0, 1));
         CHECK (r.s.takeAnnouncement() == "GATE", "NOTE parameter change");
         r.tap (95);   // ACTS
-        CHECK (r.s.takeAnnouncement() == "ACTS", "Act-wide views carry no letter");
+        CHECK (r.s.takeAnnouncement() == "ACTS", "back to ACTS");
+    }
+
+    // --- Words on the pads ---
+    {
+        Frame f;
+        auto at = [&] (const std::string& t, double ms) { f.fill ({ 9, 9, 9 }); return drawText (f, t, ms, { 127, 127, 127 }); };
+        auto lit = [&] (int r, int c) { return f[(size_t) padId (r, c)].r == 127; };
+        CHECK (at ("STEP", 0.0) && lit (6, 1) && lit (6, 2) && ! lit (6, 0), "the word is there at once, from its first letter");
+        bool edges = false;
+        for (int c = 0; c < 8; ++c) edges |= lit (7, c) || lit (1, c) || lit (0, c);
+        CHECK (! edges && f[(size_t) padId (0, 0)].r == 0, "five pads high, the rest dark");
+        CHECK (f[(size_t) rightColumnId (3)].r == 9 && f[95].r == 9, "the buttons keep their lights");
+        CHECK (at ("STEP", textLengthMs ("STEP") - 1.0) && lit (6, 5) && lit (2, 5) && ! lit (2, 7), "it ends on its last letter");
+        CHECK (! at ("STEP", textLengthMs ("STEP")) && f[(size_t) padId (0, 0)].r == 9, "then the pads are back");
+        bool drawable = true, brief = true;
+        auto word = [&] (const std::string& t) { for (char ch : t) drawable &= glyphFor (ch) != nullptr; brief &= textLengthMs (t) < 1250.0; };
+        for (auto v : { View::Step, View::Keys, View::Acts, View::Note, View::Mod, View::Gen, View::Scale, View::Arrange, View::Chords, View::Perform }) word (viewName (v));
+        for (int i = 0; i < kNumNoteParams; ++i) word (noteParamName ((NoteParam) i));
+        for (int i = 0; i < kNumKeysLayouts; ++i) word (keysLayoutName ((KeysLayout) i));
+        for (const char* t : { "DRAW", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "CC 1", "CC 2", "CC 3", "CC 4" }) word (t);
+        CHECK (drawable, "every name has its letters");
+        CHECK (brief, "and is over in 1.25 s");
+        for (const char* t : { "STEP", "NOTE", "ARRANGE", "PERFORM", "CHORDS" }) std::cout << t << " " << textLengthMs (t) << " ms\n";
     }
 
     // --- Step values, shared by the NOTE view and the value strip ---

@@ -3319,6 +3319,74 @@ int main (int argc, char** argv)
                     for (size_t k = 0; k < i; ++k) CHECK ((*names)[i].first != (*names)[k].first, prof.name.toStdString() + " names one number twice");
     }
 
+    // --- 80. Playback that starts part of the way in ----------------------------
+    // The first buffer already shows the Act, cell and step that would be
+    // there had it played from the top (it used to flash step 1 of the first
+    // Act), and sounds the same from then on.
+    {
+        juce::Random r (80);
+        for (int round = 0; round < 60; ++round)
+        {
+            const bool seqOn = round % 3 != 0;
+            const int  cells = 1 + r.nextInt (6);
+            std::vector<int> lens, stamps;
+            for (int i = 0; i < 4; ++i)  { const int l = 5 + r.nextInt (20); lens.push_back (l); }
+            for (int c = 0; c < cells; ++c)
+            { const int s = r.nextInt (6); stamps.push_back (c == 0 ? r.nextInt (4) : s > 3 ? kBlockCellEmpty : s); }
+            auto set = [&] (Harness& h)
+            {
+                h.project.songModeEnabled = false;
+                h.seq.setSongModeEnabled (false);
+                h.project.blockSequencerEnabled = seqOn;
+                for (int i = 0; i < 4; ++i)
+                {
+                    auto& a = h.project.acts[(size_t) i];
+                    a.mode = Mode::Mono; a.length = lens[(size_t) i]; a.seqRateDivision = 16;
+                    for (int s = 0; s < a.length; ++s) { Note n; n.pitch = 36 + 20 * i + s % 19; n.gate = 0.5f; a.steps[(size_t) s].notes = { n }; }
+                }
+                auto& b = h.project.blocks[0];
+                b.length = cells; b.seqRateDivision = 1;
+                for (int c = 0; c < cells; ++c) b.cells[(size_t) c].actIndex = stamps[(size_t) c];
+                h.start();
+            };
+            const int skip = 1 + r.nextInt (1200);
+            const double one = 512.0 / (44100.0 * 60.0 / 120.0);
+            Harness whole, late;
+            set (whole); set (late);
+            whole.runToPpq ((skip - 0.5) * one);
+            late.ph.ppq = whole.ph.ppq;
+            for (int k = 0; k < 40; ++k)
+            {
+                const double to = whole.ph.ppq + 0.5 * one;
+                const auto x = whole.noteOnsByPitchTo (to), y = late.noteOnsByPitchTo (to);
+                const bool same = whole.seq.getActiveActIndex() == late.seq.getActiveActIndex()
+                               && whole.seq.getCurrentActStep() == late.seq.getCurrentActStep()
+                               && (! seqOn || whole.seq.getCurrentBlockCell() == late.seq.getCurrentBlockCell());
+                CHECK (same && x == y, "started at buffer " << skip << " (round " << round << ", " << k << " later): Act "
+                       << late.seq.getActiveActIndex() << " step " << late.seq.getCurrentActStep() << " cell " << late.seq.getCurrentBlockCell() << ", should be "
+                       << whole.seq.getActiveActIndex() << " / " << whole.seq.getCurrentActStep() << " / " << whole.seq.getCurrentBlockCell()
+                       << (x == y ? "" : ", and other notes"));
+                if (! same || x != y) break;
+            }
+        }
+
+        // A host cycle that begins in the middle of a Block.
+        Harness h;
+        h.project.songModeEnabled = false;
+        h.seq.setSongModeEnabled (false);
+        h.project.blockSequencerEnabled = true;
+        auto& b = h.project.blocks[0];
+        b.length = 4; b.seqRateDivision = 1;
+        for (int c = 0; c < 4; ++c) { b.cells[(size_t) c].actIndex = c; h.project.acts[(size_t) c].length = 16; }
+        h.start();
+        h.ph.loopStart = 9.0; h.ph.loopEnd = 15.0; h.ph.ppq = 14.0;
+        h.runToPpq (15.0);
+        h.ph.ppq -= 6.0;
+        h.runToPpq (h.ph.ppq + 0.01);
+        CHECK (h.seq.getActiveActIndex() == 2 && h.seq.getCurrentBlockCell() == 2 && h.seq.getCurrentActStep() == 4,
+               "cycle back into bar 3: Act " << h.seq.getActiveActIndex() << " cell " << h.seq.getCurrentBlockCell() << " step " << h.seq.getCurrentActStep());
+    }
+
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

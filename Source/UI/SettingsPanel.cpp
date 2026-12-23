@@ -56,6 +56,32 @@ namespace
         std::function<void()> onClick;
     };
 
+    // A row with a slider in place of the value, for things set by ear.
+    struct SliderRow : public juce::Component, public juce::SettableTooltipClient
+    {
+        SliderRow (juce::String l, double lo, double hi, const juce::String& suffix) : label (std::move (l))
+        {
+            slider.setSliderStyle (juce::Slider::LinearBar);
+            slider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 0, 0);
+            slider.setRange (lo, hi, 1.0);
+            slider.setTextValueSuffix (suffix);
+            slider.setDoubleClickReturnValue (true, lo);
+            slider.onValueChange = [this] { if (onChange) onChange ((int) slider.getValue()); };
+            addAndMakeVisible (slider);
+        }
+        void resized() override { slider.setBounds (getLocalBounds().removeFromRight (juce::jmin (260, getWidth() / 2)).reduced (10, juce::jmax (0, (getHeight() - 26) / 2))); }
+        void paint (juce::Graphics& g) override
+        {
+            const auto r = getLocalBounds().withRight (slider.getX()).reduced (10, 0);
+            g.setColour (textPrimary);
+            g.setFont (ui::fontToFit (ui::Role::Ui, 15.0f, false, label, r.getWidth()));
+            g.drawText (label, r, juce::Justification::centredLeft);
+        }
+        juce::String label;
+        juce::Slider slider;
+        std::function<void (int)> onChange;
+    };
+
     // -----------------------------------------------------------------------
     // PresetsTab
     // -----------------------------------------------------------------------
@@ -177,6 +203,7 @@ namespace
                          juce::String::fromUTF8 ("\xe2\x80\x94"))
         {
             addAndMakeVisible (outRow);
+            addAndMakeVisible (lateRow);
             addAndMakeVisible (instrRow);
             addAndMakeVisible (notesRow);
             addAndMakeVisible (inChRow);
@@ -192,6 +219,8 @@ namespace
             auto r = getLocalBounds().reduced (12);
             r.removeFromTop (8);
             outRow  .setBounds (r.removeFromTop (36));
+            r.removeFromTop (4);
+            lateRow .setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
             instrRow.setBounds (r.removeFromTop (36));
             r.removeFromTop (4);
@@ -276,6 +305,11 @@ namespace
             autoRow.onClick = [this] { processor.resetLiveMods(); refresh(); };
 
             outRow  .onClick = makeOutAction;
+            lateRow.onChange = [this] (int ms) { processor.setMidiOutDelayMs (ms); };
+            for (juce::SettableTooltipClient* t : { (juce::SettableTooltipClient*) &lateRow, (juce::SettableTooltipClient*) &lateRow.slider })
+                t->setTooltip ("Grid Theory sends to this device itself, so Logic's plug-in delay compensation "
+                               "cannot hold those notes back with the rest of the song. If the device plays early, "
+                               "turn this up until it sits right. Double-click for none.");
             inChRow .onClick = makeChAction;
             learnRow.onClick = makeLearnAction;
         }
@@ -288,6 +322,8 @@ namespace
             for (const auto& d : juce::MidiOutput::getAvailableDevices())
                 if (d.identifier == curId) { outVal = d.name; break; }
             outRow.setValue (outVal);
+            lateRow.slider.setValue (processor.getMidiOutDelayMs(), juce::dontSendNotification);
+            lateRow.slider.setEnabled (curId.isNotEmpty());
             const auto instr = processor.getProject().instrument;
             instrRow.setValue (instr.isEmpty() ? juce::String ("None") : instr);
 
@@ -312,6 +348,7 @@ namespace
         GridTheoryProcessor& processor;
         GridTheoryEditor& editor;
         ClickRow outRow, instrRow, notesRow, inChRow, learnRow, autoRow;
+        SliderRow lateRow { "Send later, to line up with Logic", 0.0, (double) GridTheoryProcessor::kMaxMidiOutDelayMs, " ms" };
     };
 
     // -----------------------------------------------------------------------
@@ -744,9 +781,17 @@ namespace
             explainRow .onClick = [this] { ui::setExplainNotes (! ui::explainNotes()); refresh(); };
             linesRow   .onClick = [this]
             {
-                ui::setStepLines (ui::stepLines() % 4 + 1);   // off, 2, 3, 4
-                editor.repaint();
-                refresh();
+                juce::PopupMenu menu;
+                juce::Component::SafePointer<DisplayTab> safe (this);
+                for (int n = 1; n <= 4; ++n)
+                    menu.addItem (n == 1 ? juce::String ("Off") : juce::String (n) + " parts", true, juce::jmax (1, ui::stepLines()) == n, [safe, n]
+                    {
+                        if (safe == nullptr) return;
+                        ui::setStepLines (n);
+                        safe->editor.repaint();
+                        safe->refresh();
+                    });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&linesRow));
             };
             gapsRow    .onClick = [this]
             {
@@ -756,15 +801,19 @@ namespace
             };
             scaleRow   .onClick = [this]
             {
-                // Cycle 100 -> 115 -> 130 -> 150 -> 100. The editor scales
-                // its whole content (fonts included) and grows the window.
-                float s = editor.getUiScale();
-                float next = s < 1.07f ? 1.15f
-                           : s < 1.22f ? 1.30f
-                           : s < 1.40f ? 1.50f
-                                       : 1.00f;
-                editor.setUiScale (next);
-                refresh();
+                // The editor scales its whole content (fonts included) and
+                // grows the window.
+                juce::PopupMenu menu;
+                juce::Component::SafePointer<DisplayTab> safe (this);
+                const int now = juce::roundToInt (editor.getUiScale() * 100.0f);
+                for (int pc : { 100, 115, 130, 150 })
+                    menu.addItem (juce::String (pc) + "%", true, now == pc, [safe, pc]
+                    {
+                        if (safe == nullptr) return;
+                        safe->editor.setUiScale ((float) pc / 100.0f);
+                        if (safe != nullptr) safe->refresh();
+                    });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&scaleRow));
             };
             refresh();
         }
@@ -814,13 +863,13 @@ namespace
     private:
         GridTheoryEditor& editor;
         ClickRow auditionRow { "Audition on click",          "On"  };
-        ClickRow pageRow     { "Block page follows playhead","Off" };
-        ClickRow actRow      { "Grid follows active Act",    "Off" };
+        ClickRow pageRow     { "Block strip: turn to the page that is playing", "Off" };
+        ClickRow actRow      { "Grid: show the Act that is playing", "Off" };
         ClickRow clickRow    { "Click on a note",            "Removes it" };
         ClickRow explainRow  { "Explain a note when the mouse rests on it", "On" };
         ClickRow linesRow    { "Lines inside steps (note ends snap)", "Off" };
         ClickRow gapsRow     { "Mark the silence after short notes", "Off" };
-        ClickRow scaleRow    { "UI scale (click to cycle)",  "100%" };
+        ClickRow scaleRow    { "UI scale",                   "100%" };
         ClickRow themeRow    { "Theme",                      "Stage" };
         PaletteRow paletteRow { editor };
     };
@@ -836,7 +885,7 @@ namespace
     public:
         explicit ControllersTab (GridTheoryProcessor& p) : processor (p)
         {
-            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &scrollRow, &brightRow, &padColRow, &linnRow, &linnSizeRow, &linnChordRow })
+            for (auto* r : { &lpRow, &lpDeviceRow, &ownerRow, &velRow, &keysRow, &scrollRow, &brightRow, &padColRow, &followRow, &linnRow, &linnSizeRow, &linnChordRow })
                 addAndMakeVisible (r);
             for (auto* l : { &lpStatus, &linnStatus })
             {
@@ -858,10 +907,17 @@ namespace
             help.setText (
                 "LAUNCHPAD (Pro MK3, X, Mini MK3, Pro 2015, MK2, S, Mini, original)\n\n"
                 "STEP: 8 steps x 8 rows of the current Act. Tap = add (pad velocity), tap a note = "
-                "remove, hold a note + tap further right on its row = length. Arrows page / scroll; "
-                "Shift + arrows jump an octave or to the first / last page.\n\n"
-                "KEYS: play the Act's scale (rows a fourth apart, root lit; chord-track tones glow "
-                "green). REC records it, Arp mode arpeggiates it. Drum Acts get a 4x4 pad block.\n\n"
+                "remove, hold a note + tap further right on its row = length (turn the page with Right first for a longer one). Keep holding a note and "
+                "three rows offer: always and 90 to 10% chance; pass 1-2 of 2, pass 1-3 of 3, FILL, "
+                "not FILL; pass 1-4 of 4, first and last of 8, first pass, not first pass. Chance is "
+                "that note's, a condition is the whole step's. Arrows page / scroll; Shift + arrows "
+                "jump an octave or to the first / last page. Hold LENGTH: a pad ends the Act there, "
+                "Left / Right remove or add 8 steps.\n\n"
+                "KEYS: play notes. Each octave has its own colour, bright on the key note, so pads of "
+                "one colour are in one octave. Hold a pad and every other pad with that note lights "
+                "dark green. SCALE's second row from the bottom picks one of six layouts (also here: "
+                "KEYS layout). Chord-track tones glow green. REC records it, Arp mode arpeggiates it. "
+                "Drum Acts get a 4x4 pad block.\n\n"
                 "ACTS: top 2 rows pick Acts (hold one + tap another = copy), next 2 rows Blocks, then"
                 " Mono/Poly/Drum/Arp, lengths 8/16/32/64, and SEQ / SONG.\n\n"
                 "COLOURS: \"Match theme\" lights the pads like the grid: Stage = white notes, a green"
@@ -870,8 +926,11 @@ namespace
                 "with a condition or under 100% chance breathe; the step-record cursor and the "
                 "Inspector's note light up too.\n\n"
                 "Right column, top to bottom: REC, UNDO (Shift: redo), CLEAR (hold + pad: clear step;"
-                " Shift: clear Act), DUPLICATE (Shift: halve), LENGTH (hold + pad), FOLLOW, FILL "
-                "(hold), MUTE.\n\n"
+                " Shift: clear Act), DUPLICATE (Shift: halve), LENGTH (hold + pad), FOLLOW, HEAR "
+                "(notes sound when you place them; Shift: FILL while held), PLAY (Shift: mute).\n\n"
+                "PLAY starts and stops Logic once you let it: in the project, File > Project Settings > "
+                "Synchronization > MIDI, tick Listen to MMC Input. Its MIDI port is called Grid Theory "
+                "Transport; leave that one ticked in Settings > MIDI > Inputs.\n\n"
                 "Top row on X / Mini MK3 / MK2 / S / Mini / original: the 4 arrows, then ACTS, STEP, "
                 "KEYS, Shift (X: Session, Note, Custom, Capture MIDI; MK2 / S: session, user 1, user "
                 "2, mixer).\n\n"
@@ -885,9 +944,9 @@ namespace
                 "pads show 8 levels as a staircase; tap a column to pick one (16 32 48 64 80 100 112 "
                 "127), or set it here. NOTE > VEL edits notes afterwards. S / Mini / original show "
                 "red, amber and green only.\n\n"
-                "X and Mini MK3 scroll the view's name (and the Act letter) across the pads when it "
-                "changes; any press stops it. They also take the brightness set here while Grid "
-                "Theory has them, and get their own setting back when it lets go.\n\n"
+                "When the view changes, its name shows on the pads for about a second. Any press ends "
+                "it, and Show view names on the pads turns it off.\n\n"
+                "X and Mini MK3 take the brightness set here while Grid Theory has them, and get their own setting back when it lets go.\n\n"
                 "Grid Theory drives the Launchpad's MIDI port directly. If your DAW also listens to "
                 "that port, stop it doing so (in Logic: Settings > MIDI > Inputs) or pad presses "
                 "reach the track as notes too. The dashed box on the grid shows what the pads are "
@@ -951,6 +1010,18 @@ namespace
                                   [this, v] { ControllerHub::setEntryVelocity (v); refresh(); });
                 menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&velRow));
             };
+            keysRow.onClick = [this]
+            {
+                juce::PopupMenu menu;
+                using namespace gridtheory::launchpad;
+                static const char* what[kNumKeysLayouts] = { "only the scale, notes repeat from row to row", "only the scale, each row the next octave",
+                                                             "every semitone, a fourth up each row", "whole tones across, fifths on the diagonal",
+                                                             "triads are three pads that touch", "white keys with the black keys above" };
+                for (int i = 0; i < kNumKeysLayouts; ++i)
+                    menu.addItem (juce::String (keysLayoutLabel ((KeysLayout) i)) + ": " + what[i], true, i == (int) ControllerHub::getKeysLayout(),
+                                  [this, i] { ControllerHub::setKeysLayout ((KeysLayout) i); refresh(); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&keysRow));
+            };
             scrollRow.onClick = [this]
             {
                 ControllerHub::setScrollNames (! ControllerHub::isScrollNamesOn());
@@ -959,6 +1030,11 @@ namespace
             padColRow.onClick = [this]
             {
                 ControllerHub::setPadsMatchTheme (! ControllerHub::isPadsMatchTheme());
+                refresh();
+            };
+            followRow.onClick = [this]
+            {
+                ControllerHub::setPadsFollow (! ControllerHub::isPadsFollow());
                 refresh();
             };
             brightRow.onClick = [this]
@@ -1008,15 +1084,17 @@ namespace
             help.setBounds (r);
 
             auto row = [&left] (juce::Component& c, int h) { c.setBounds (left.removeFromTop (h)); left.removeFromTop (3); };
-            // Ten rows + two status notes: rows tighten in the smallest window.
-            const int h = juce::jlimit (20, 28, (left.getHeight() - 2 * 45 - 10) / 10 - 3);
+            // Twelve rows + two status notes: rows tighten in the smallest window.
+            const int h = juce::jlimit (17, 28, (left.getHeight() - 2 * 45 - 10) / 12 - 3);
             row (lpRow, h);
             row (lpDeviceRow, h);
             row (ownerRow, h);
             row (velRow, h);
+            row (keysRow, h);
             row (scrollRow, h);
             row (brightRow, h);
             row (padColRow, h);
+            row (followRow, h);
             row (lpStatus, 42);
             left.removeFromTop (10);
             row (linnRow, h);
@@ -1043,10 +1121,12 @@ namespace
             lpDeviceRow.setValue (dev);
             ownerRow.setValue (hub.isOwner() ? "This one" : "Use here");
             velRow.setValue (juce::String (ControllerHub::getEntryVelocity()));
+            keysRow.setValue (gridtheory::launchpad::keysLayoutLabel (ControllerHub::getKeysLayout()));
             scrollRow.setValue (ControllerHub::isScrollNamesOn() ? "On" : "Off");
             const int bl = ControllerHub::getBrightnessLevel();
             brightRow.setValue (bl == 0 ? juce::String ("Device") : juce::String (bl) + " / 8");
             padColRow.setValue (ControllerHub::isPadsMatchTheme() ? "Match theme" : "Mode colours");
+            followRow.setValue (ControllerHub::isPadsFollow() ? "On" : "Off");
             lpStatus.setText (hub.getLaunchpadStatus(), juce::dontSendNotification);
             using LM = ControllerHub::LinnMode;
             const auto lm = ControllerHub::getLinnMode();
@@ -1061,9 +1141,11 @@ namespace
         ClickRow lpDeviceRow  { "Launchpad device",              "Auto" };
         ClickRow ownerRow     { "Hardware follows this window",  "This one" };
         ClickRow velRow       { "Entry velocity (no-velocity pads)", "100" };
-        ClickRow scrollRow    { "Scroll view names (X, Mini MK3)", "On" };
+        ClickRow keysRow      { "KEYS layout (Launchpad)", "In key" };
+        ClickRow scrollRow    { "Show view names on the pads", "On" };
         ClickRow brightRow    { "Brightness (X, Mini MK3)",      "Device" };
         ClickRow padColRow    { "Controller colours",            "Match theme" };
+        ClickRow followRow    { "Pads: turn to the steps that are playing", "On" };
         ClickRow linnRow      { "LinnStrument",                  "Off" };
         ClickRow linnSizeRow  { "LinnStrument size",             "128" };
         ClickRow linnChordRow { "Accent the chord track's chord", "On" };

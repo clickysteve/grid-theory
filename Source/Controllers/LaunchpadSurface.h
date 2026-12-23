@@ -83,8 +83,8 @@
 //            pattern, carry on from the same step, and at the right end
 //            record what is played into the Song. Row 0, first pad: while it
 //            is held, mutes collect; they land together on the bar after.
-// The right column is REC, UNDO, CLEAR, DUPLICATE, LENGTH, FOLLOW, FILL,
-// MUTE on every model (see LaunchpadProtocol.h for the button map).
+// The right column is REC, UNDO, CLEAR, DUPLICATE, LENGTH, FOLLOW, HEAR
+// (Shift, held: FILL), PLAY (Shift: MUTE) on every model (see LaunchpadProtocol.h for the button map).
 //
 // Pads without dynamics (Mini MK3, MK2, the older models, the mouse) enter
 // notes at the entry velocity. Holding Shift in STEP or KEYS turns the grid
@@ -134,6 +134,20 @@ enum class LfoField { Shape, Rate, Synced, Depth, Target, Cc, Reset, Smooth, Poi
 // SCALE view chord-assist fields.
 enum class AssistField { On, Voicing, Inversion };
 
+// KEYS: which note is where. Saved as a number, append only.
+//   InKey    only the scale; each row starts a fourth up, so notes repeat
+//   Octaves  only the scale; each row is the next octave
+//   Fourths  every semitone; a row up is a fourth (a bass, a LinnStrument)
+//   Wicki    whole tones across, a fourth up, a fifth up and right
+//   Thirds   major thirds across, minor thirds up: triads are three pads
+//            that touch
+//   Piano    white keys with the black keys on the row above
+// Fourths, Wicki and Thirds are isomorphic: a shape is the same everywhere.
+enum class KeysLayout { InKey, Octaves, Fourths, Wicki, Thirds, Piano };
+constexpr int kNumKeysLayouts = 6;
+const char* keysLayoutName (KeysLayout);    // on the pads
+const char* keysLayoutLabel (KeysLayout);   // in menus
+
 // START pads: what a new idea starts as.
 enum class StartKind { Beat, Bass, Chords, Melody };
 
@@ -154,6 +168,18 @@ constexpr std::array<Scale, 13> kScalePads {
 // COND levels (rows 1..7 of the NOTE view's COND page).
 TrigCondition condForLevel (int level);   // level 1..7
 int           levelForCond (const TrigCondition&);   // 1..7, 0 = something else
+
+// STEP: what a held note offers, three rows of eight, top first. The chance is
+// the note's own, a condition is the whole step's.
+struct HoldChoice
+{
+    enum class Kind { None, Always, Chance, Cond };
+    Kind          kind = Kind::None;
+    float         chance = 1.0f;
+    TrigCondition trig;
+};
+HoldChoice holdChoice (int menuRow, int col);
+constexpr double kHoldMenuMs = 350.0;   // held this long, nothing else pressed
 
 // Level (1..7) <-> value for the NOTE view and CC drawing.
 float noteLevelValue (NoteParam, int level);
@@ -185,11 +211,14 @@ struct Command
         Redo,
         ToggleRec,
         ToggleMute,
+        ToggleHear,     // whether a note sounds when it is placed
+        TogglePlay,     // the host's transport
         SetFill,        // flag
         Audition,       // pitch, velocity (on the Act's channel)
 
         StampChord,     // act, step, value = absolute scale row of the root, velocity
         SetStepParam,   // act, step, pitch (-1 = every note), value = (int) NoteParam, f = value, flag = toggle
+        SetStepTrig,    // act, step, trig
         SetCc,          // act, value = lane, step, arg = 0..127 or -1 to clear
         ClearCcLane,    // act, value = lane
         SetLfo,         // act, value = slot, arg = (int) LfoField, step = point / int value, f = float value
@@ -204,7 +233,8 @@ struct Command
         ToggleChordTrack, // act
         SetOctave,      // act, value = octaveTranspose
         SetActRate,     // act, value = seqRateDivision
-        SetBlockCell,   // value = block, step = cell, arg = Act index / kBlockCellEmpty / kBlockCellBlank
+        SetBlockCell,   // value = block, step = cell, arg = Act index / kBlockCellEmpty / kBlockCellBlank;
+                        // flag = take the Act out, which can shorten the Block (removeBlockCell)
         SetBlockLength, // value = block, arg = cells
         SetEntryVelocity // value = 1..127: what pads without dynamics enter notes at
         , ToggleLaneMute // act, value = drum lane, flag = wait for the others
@@ -221,6 +251,7 @@ struct Command
     int   arg = 0;
     float f = 0.0f;
     juce::uint64 notes = kNoNotes;      // packNotes
+    TrigCondition trig {};
 };
 
 // The colours the pads (and the LinnStrument) draw with. The default is
@@ -300,6 +331,7 @@ struct Context
     int  playingBlock = -1;
     int  playBlockCell = -1; // focused Block's current cell while it is the one playing, else -1
     bool recArmed = false, muted = false, fill = false;
+    bool hearNotes = true;               // placed notes sound
     bool canUndo  = false, canRedo = false;
     bool seqOn    = false, songOn = false;
     bool chordValid = false;             // chord-track chord at the playhead, for KEYS
@@ -309,6 +341,7 @@ struct Context
     bool lfoLive = false;
     std::array<float, 4> lfoPhase {}, lfoValue {};
     float pulse = 0.0f;                  // 0..1, drives pulsing LEDs
+    double nowMs = 0.0;                  // a clock, for how long a pad has been held
     // Pads without dynamics (Mini MK3, MK2, the older models, the mouse):
     // the velocity their notes go in at, and whether Shift + a grid pad in
     // STEP / KEYS picks it (false while a velocity-sensitive Launchpad is
@@ -339,7 +372,7 @@ public:
     View  getView() const    { return view; }
     void  setView (View v);
     // A short name for what just changed (view, NOTE parameter, MOD target),
-    // for models that can scroll text. Taking it clears it; empty = nothing.
+    // to show on the pads (PadText.h). Taking it clears it; empty = nothing.
     std::string takeAnnouncement() { std::string s; s.swap (announcement); return s; }
     // Shift + grid pad in STEP / KEYS is picking the entry velocity.
     bool velocityPickerShown (const Context& c) const
@@ -347,6 +380,9 @@ public:
         return shiftHeld && c.velocityPicker && (view == View::Step || view == View::Keys || view == View::Chords);
     }
     bool  isFollowing() const { return follow; }
+    void  setFollowing (bool on) { follow = on; }
+    KeysLayout getKeysLayout() const { return keysLayout; }
+    void  setKeysLayout (KeysLayout l) { keysLayout = l; }
     bool  isShiftHeld() const { return shiftHeld; }
 
     // Per tick, before handle/render: recentres on Act changes, applies
@@ -396,7 +432,7 @@ public:
     juce::uint32 heldFx() const;
     bool holdsMutes() const { return view == View::Perform && pressed[(size_t) padId (0, 0)]; }
     // The device or panel has gone: nothing is held any more.
-    void letGo() { pressed.fill (false); holds.clear(); shiftHeld = clearHeld = lengthHeld = false; }
+    void letGo() { pressed.fill (false); holds.clear(); shiftHeld = clearHeld = lengthHeld = fillHeld = false; }
     bool isPressed (int id) const { return id >= 0 && id < kNumIds && pressed[(size_t) id]; }
 
 private:
@@ -412,12 +448,17 @@ private:
         bool pendingRemove = false;
         int  removeStep = -1;    // origin of the note a release would remove
         bool used = false;       // consumed by a tie / copy / ramp: the release does nothing
+        bool clears = false;     // STEP with chord assist: a release empties the step
+        double since = 0.0;      // STEP: when it went down
+        bool menu = false;       // STEP: held long enough, the pads offer conditions
+        int  origin() const { return pendingRemove ? removeStep : step; }
     };
 
     Model model;
     View  view = View::Step;
     bool  follow = true;
-    bool  shiftHeld = false, clearHeld = false, lengthHeld = false;
+    KeysLayout keysLayout = KeysLayout::InKey;
+    bool  shiftHeld = false, clearHeld = false, lengthHeld = false, fillHeld = false;
     int   page = 0;              // 8-step page of the focused Act
     int   lastAct = -1;
     std::array<int, 16> rowBase;   // per Act: absolute scale row (pitched) / first lane (Drum)
@@ -443,9 +484,11 @@ private:
     int   brush     = kBrushFocus;
     std::string announcement;
 
-    void  announce (const char* what, bool withAct);
 
     Hold* findHold (int id);
+    const Hold* menuHold() const;                      // the held note that offers conditions
+    static int menuTopRow (int heldRow) { return heldRow < 4 ? 7 : 2; }   // clear of its own row
+    void  renderHoldMenu (const Project&, const Context&, Frame&) const;
     void  dropHold (int id);
     void  recentre (const Project&, int act);
     void  clampRowBase (const Project&, int act);

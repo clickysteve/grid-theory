@@ -43,6 +43,7 @@ public:
     bool getPageFollowsPlayhead() const  { return pageFollowsPlayhead; }
 
     std::function<void()> onBlockChanged;
+    void removeCell (int cell);                    // and what that does to the length
     juce::PopupMenu buildCellMenu (int cell);      // of the Block on show
 
 private:
@@ -60,6 +61,7 @@ private:
     gridtheory::Project&   project;
     StateLockType& stateLock;
     int currentBlockIndex = 0;
+    void showPageInRange();
     int  currentPage          = 0;    // 0..3
     int  playheadCell         = -1;
     int  activeActIndex       = 0;

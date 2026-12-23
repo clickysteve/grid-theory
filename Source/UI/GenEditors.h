@@ -306,7 +306,7 @@ public:
         g.drawEllipse (juce::Rectangle<float> (18.0f, 18.0f).withCentre (p), 3.0f);
 
         g.setColour (T.textMuted);
-        g.drawText ("Drag between the styles, or let Dice pick a spot.",
+        g.drawText ("Drag between the styles, or let Generate pick a spot.",
                     getLocalBounds().reduced (12, 6).removeFromTop (20), juce::Justification::centredLeft, false);
     }
 

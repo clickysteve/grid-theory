@@ -66,6 +66,10 @@ public:
     std::unique_ptr<gridtheory::ScaleEditor>  scaleEditorForTest() { return makeScaleEditor(); }
     std::unique_ptr<gridtheory::ChordsEditor> chordsEditorForTest (int slot) { return makeChordsEditor (slot); }
     void openScaleForTest() { openScaleEditor(); }
+    juce::PopupMenu actMenuForTest()   { return buildActMenu(); }
+    juce::PopupMenu scaleMenuForTest() { return buildScaleMenu(); }
+    juce::PopupMenu keyMenuForTest()   { return buildKeyMenu(); }
+    juce::PopupMenu patternMenuForTest() { return buildPatternMenu(); }
     void setFollowForTest (int mode) { editAct ([mode] (gridtheory::Act& a) { a.chordFollow = mode; }); }
     void keepForTest() { keepDeveloped(); }
     void tapForTest (bool pitches) { startTap (pitches ? Tap::What::Pitches : Tap::What::Rhythm); }
@@ -76,6 +80,7 @@ public:
     void renderPadsForSnapshot()
     {
         processor.getControllers().renderForSnapshot();
+        if (ControllerHub::isVirtualLinn()) processor.getControllers().renderLinnForSnapshot();
         padsPanel.refreshForSnapshot();
     }
     bool isModPageVisible() const      { return lfoPanel.isVisible(); }
@@ -375,6 +380,7 @@ private:
     void drainTaps();
     void tapOnce (double pos, bool playing, float velocity, int pitch);
     double tapPosition (double eventPos, bool playing) const;
+    bool tapMouse (const juce::MouseEvent& e);
     bool tapKey (const juce::KeyPress& k);
     void continueAct (int actIdx, int times);
     void publishScreenStateToPads();
@@ -434,7 +440,19 @@ private:
     juce::TextButton valuesBtn  { "Values" };
     juce::TextButton actMenuBtn { "Act..." };
     void showValueStrip (bool show);
-    void showActMenu();
+    void showActMenu() { buildActMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&actMenuBtn)); }
+    juce::PopupMenu buildActMenu();
+    juce::PopupMenu buildScaleMenu();
+    juce::PopupMenu buildKeyMenu();
+    void setKeyAndScale (int key, gridtheory::Scale, bool everyAct);
+    void addEveryActItems (juce::PopupMenu&);
+    // Whole Acts (PluginEditorActs.cpp).
+    void actsReplaced();
+    void duplicateAct (int from, int to);
+    void cutAct (int act);
+    void emptyActs (int act, const juce::String& say);
+    void addActItems (juce::PopupMenu&, int act);
+    void addUndoItems (juce::PopupMenu&);
     void clearActNotes();
     void saveCheckpoint();
     void returnToCheckpoint();
@@ -483,10 +501,10 @@ private:
 
     // Rail TOOLS group. Make: Generator and Voices. Move: LFOs and CC lanes.
     // Play: the on-screen pads. Lit while one of its panels is open.
-    gridtheory::PopupButton makeBtn { "Make" };
+    gridtheory::PopupButton makeBtn { "Generator" };
+    juce::TextButton patternBtn { "Pattern" };
     juce::TextButton moveBtn { "Move" };
     juce::TextButton playBtn { "Play" };
-    void showMakeMenu();
     void showMoveMenu();
     void showPlayMenu();
     void refreshRailTools();
@@ -553,7 +571,8 @@ private:
     // (or anything else that replaces the whole Project).
     void refreshAfterProjectSwap();
     // GEN — pattern generators + transforms (PatternHelpers). Rail button.
-    void showPatternToolsMenu();
+    void showPatternToolsMenu (juce::Component* from = nullptr);
+    juce::PopupMenu buildPatternMenu();
     void showScaleMenu();
     void showKeyMenu();
     void showRateMenu();
