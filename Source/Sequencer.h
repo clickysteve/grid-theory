@@ -22,6 +22,7 @@
 #include "MidiTake.h"
 #include "BlockWalk.h"
 #include "Perform.h"
+#include "Forecast.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace gridtheory
@@ -201,8 +202,22 @@ public:
     // MIDI exporter stamps it into dragged .mid files.
     double getLastKnownBpm() const { return lastBpm.load (std::memory_order_relaxed); }
 
+    // ---- Looking ahead (Forecast.h, offline only) ---------------------------
+    // Carries on from where `live` is: counters, chance rolls, LFOs, held
+    // effects. The caller holds the state lock and has copied the Act.
+    struct Whereabouts { double ppq = 0.0, bpm = 120.0, actSteps = 0.0, sampleRate = 44100.0;
+                         BarGrid bars; bool looping = false; double loopFrom = 0.0, loopTo = 0.0; };
+    Whereabouts adopt (const Sequencer& live);
+    void setHeldChord (const std::vector<int>& keys) { heldChord.clear(); for (int k : keys) heldChord.noteOn (k); }
+    void setWatch (gridtheory::ForecastWatch* w) { watch = w; }
+    int64_t getSampleClock() const { return currentSamplePosition; }
+
 private:
     Project& project;
+    gridtheory::ForecastWatch* watch = nullptr;       // set while a Forecast runs, never live
+    void watchSkipped (const GridStep& step, const Act& act, int stepIdx, juce::uint32 laneMask, int sampleOffset);
+    bool   cycleOn = false;              // the host's cycle, for the UI's look ahead
+    double cycleFrom = 0.0, cycleTo = 0.0;
 
     // processBlock from the clock onwards: everything the sequencer itself
     // plays, kept apart from input passed through so it can be logged.

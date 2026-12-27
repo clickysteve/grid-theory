@@ -15,6 +15,17 @@
 namespace gridtheory
 {
 
+// The keys without a step, moved along with the pattern.
+template <typename Move>
+void moveArpKeys (Act& act, Move&& move)
+{
+    if (act.mode != Mode::Arp) return;
+    const auto was = act.arp;
+    act.arp.extraKeys = { { 0, 0 } };
+    for (int p = 0; p < 128; ++p)
+        if (was.hasExtraKey (p)) act.arp.setExtraKey (juce::jlimit (0, 127, move (p)), true);
+}
+
 struct ArpPools
 {
     // Unique pitches sorted ascending — Up/Down/UpDown/Random/RandomWalk/
@@ -45,6 +56,9 @@ inline ArpPools buildArpPools (const Act& act, const std::vector<int>& heldPitch
             pools.placedPool.push_back (p);
         }
     }
+    // Keys without a step of their own come after the placed ones.
+    for (int p = 0; p < 128; ++p)
+        if (act.arp.hasExtraKey (p)) { pools.sortedPool.push_back (p); pools.placedPool.push_back (p); }
     for (int hp : heldPitches) pools.sortedPool.push_back (hp);
     if (pools.sortedPool.empty()) return pools;
 

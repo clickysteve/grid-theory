@@ -6,6 +6,7 @@
 #include "../SeqHelpers.h"
 #include "../Palette.h"
 #include "../Generators.h"
+#include "../PatternEdit.h"
 
 namespace gridtheory::launchpad
 {
@@ -289,6 +290,22 @@ const char* noteParamName (NoteParam p)
 {
     static const char* n[kNumNoteParams] = { "VEL", "GATE", "CHANCE", "NUDGE", "RATCHET", "COND", "SLIDE", "MUTE" };
     return n[juce::jlimit (0, kNumNoteParams - 1, (int) p)];
+}
+
+int arpKeyPitch (const Act& a, int row, int col, int columns)
+{
+    const int octave = juce::jmax (1, scaleDegreesPerOctave (a.scale));
+    const int perRow = octave <= columns ? columns / octave * octave : columns;
+    if (col < 0 || col >= perRow) return -1;
+    const int p = rawSemitoneForRow (a.scale, a.key, octave * 2 + row * perRow + col, 0);
+    return p >= 0 && p <= 127 ? p : -1;
+}
+
+int shownRepeats (const Act& a, const GridStep& st, int pitch)
+{
+    if (pitch < 0) return mostRepeats (a.mode, st);
+    for (const auto& n : st.notes) if (n.pitch == pitch) return noteRepeats (a.mode, st, n);
+    return 0;
 }
 
 void Surface::setView (View v)
@@ -578,6 +595,7 @@ void Surface::sync (const Project& proj, const Context& ctx)
 {
     const int act = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
     const auto& a = proj.acts[(size_t) act];
+    arpShown = a.mode == Mode::Arp;
 
     if (act != lastAct)
     {
@@ -980,8 +998,8 @@ void Surface::handleNote (const Project& proj, const Context& ctx, int id, bool 
     if (row == 0)
     {
         const auto p = (NoteParam) col;
-        if (p == NoteParam::Slide && a.mode != Mode::Mono) return;
-        if (p != noteParam) announcement = noteParamName (p);
+        if (! noteParamAvailable (a, p)) return;
+        if (p != noteParam) announcement = arpKeysPage (a, p) ? "KEYS" : noteParamName (p);
         noteParam = p;
         holds.clear();
         return;
@@ -993,8 +1011,13 @@ void Surface::handleNote (const Project& proj, const Context& ctx, int id, bool 
         out.push_back ({ Command::Type::SetActLength, actIdx, 0, 0, juce::jlimit (1, 64, step + 1) });
         return;
     }
+    if (arpKeysPage (a, noteParam))
+    {
+        if (const int p = arpKeyPitch (a, row - 1, col, 8); p >= 0) out.push_back ({ Command::Type::ToggleArpKey, actIdx, 0, p });
+        return;
+    }
     if (step >= actLength (a)) return;
-    if (noteParam == NoteParam::Slide && a.mode != Mode::Mono) return;
+    if (! noteParamAvailable (a, noteParam)) return;
 
     const int filter = notePitchFilter (a);
     auto stepHasTarget = [&] (int s)
@@ -1374,6 +1397,12 @@ void Surface::handleActs (const Project& proj, const Context& ctx, int id, bool 
     {
         if (col == 0) out.push_back ({ Command::Type::ToggleSeq });
         if (col == 1) out.push_back ({ Command::Type::ToggleSong });
+        if (col == 2 || col == 3)   // the screen: the view before, the next one
+        {
+            const int v = (ctx.seqView + (col == 3 ? 1 : kNumSeqViews - 1)) % kNumSeqViews;
+            out.push_back ({ Command::Type::SetSeqView, 0, 0, 0, v });
+            announcement = juce::String (seqViewName (v)).toUpperCase().toStdString();
+        }
         if (col >= 4) out.push_back ({ Command::Type::StartFrom, ctx.focusAct, 0, 0, col - 4 });
         return;
     }
@@ -1792,7 +1821,18 @@ void Surface::renderNote (const Project& proj, const Context& ctx, Frame& f) con
     if (noteParam == NoteParam::Velocity)
         pc = a.mode == Mode::Drum ? laneRgb (ctx, a, noteLane) : modeRgb (ctx, a.mode);
 
-    for (int c = 0; c < 8; ++c)
+    const bool keys = arpKeysPage (a, noteParam) && ! lengthHeld;
+    if (keys)
+        for (int r = 0; r < 7; ++r)
+            for (int c = 0; c < 8; ++c)
+            {
+                const int p = arpKeyPitch (a, r, c, 8);
+                if (p < 0) continue;
+                const bool root = ((p - a.key) % 12 + 12) % 12 == 0;
+                f[(size_t) padId (r + 1, c)] = isArpKey (a, p) ? modeRgb (ctx, a.mode) : root ? kRootBeat : kEmpty;
+            }
+
+    for (int c = 0; c < 8 && ! keys; ++c)
     {
         const int step = page * 8 + c;
         if (lengthHeld)
@@ -1817,7 +1857,11 @@ void Surface::renderNote (const Project& proj, const Context& ctx, Frame& f) con
                                                     : noteParam == NoteParam::Gate ? n->gate : n->probability), pc);
                 break;
             case NoteParam::Nudge:   bar (f, c, noteValueLevel (noteParam, st.timingNudge), pc, true); break;
-            case NoteParam::Ratchet: bar (f, c, noteValueLevel (noteParam, (float) st.ratchetCount), pc); break;
+            case NoteParam::Ratchet: 
+                // Drums repeat on their own: this is the lane's count.
+                if (filter >= 0 && n == nullptr) { for (int r = 1; r <= 7; ++r) f[(size_t) padId (r, c)] = step % 4 == 0 ? kEmpty : kFaint; break; }
+                bar (f, c, noteValueLevel (noteParam, (float) shownRepeats (a, st, filter)), pc);
+                break;
             case NoteParam::Cond:
             {
                 const int lvl = levelForCond (st.trig);
@@ -1843,7 +1887,7 @@ void Surface::renderNote (const Project& proj, const Context& ctx, Frame& f) con
     }
     for (int c = 0; c < kNumNoteParams; ++c)
     {
-        const bool avail = (NoteParam) c != NoteParam::Slide || a.mode == Mode::Mono;
+        const bool avail = noteParamAvailable (a, (NoteParam) c);
         f[(size_t) padId (0, c)] = ! avail ? kOff : c == (int) noteParam ? kParamCols[c] : dim (kParamCols[c], 0.12f);
     }
 }
@@ -2176,6 +2220,8 @@ void Surface::renderActs (const Project& proj, const Context& ctx, Frame& f) con
         f[(size_t) padId (3, c + 4)] = len == kLengthPads[c] ? kColLength : dim (kColLength, 0.15f);
     }
     f[(size_t) padId (2, 0)] = ctx.seqOn  ? Rgb { 0, 110, 30 } : Rgb { 0, 12, 3 };
+    f[(size_t) padId (2, 2)] = pressed[(size_t) padId (2, 2)] ? kWhite : Rgb { 0, 30, 34 };
+    f[(size_t) padId (2, 3)] = pressed[(size_t) padId (2, 3)] ? kWhite : ctx.seqView == 0 ? Rgb { 0, 30, 34 } : Rgb { 0, 90, 100 };
     f[(size_t) padId (2, 1)] = ctx.songOn ? Rgb { 110, 0, 90 } : Rgb { 12, 0, 10 };
     {
         // START: pulsing while the focused Act is empty (the obvious move).

@@ -186,7 +186,8 @@ inline const GridStep& developStep (const Act& act, const GridStep& src, int ste
     }
     if (hits == 2)
     {
-        if (scratch.ratchetCount <= 1)
+        const bool plain = mostRepeats (act.mode, scratch) <= 1;
+        if (plain)
         {
             // A plain step becomes two repeats of it: a repeat's gate is a
             // share of the repeat, a note's a share of its columns.
@@ -195,7 +196,13 @@ inline const GridStep& developStep (const Act& act, const GridStep& src, int ste
             for (auto& n : scratch.notes)
                 n.gate = juce::jmin (1.0f, n.gate * (float) juce::jmax (1, n.lengthSteps) / (float) scratch.ratchetSpan);
         }
+        else
+            for (auto& n : scratch.notes)       // a plain drum beside one that repeats
+                if (noteRepeats (act.mode, scratch, n) <= 1)
+                    n.gate = juce::jmin (1.0f, n.gate * (float) juce::jmax (1, n.lengthSteps) / (float) juce::jmax (1, (int) scratch.ratchetSpan));
         scratch.ratchetCount = juce::jlimit (1, 8, scratch.ratchetCount * 2);
+        for (auto& n : scratch.notes)
+            if (n.repeats > 0) n.repeats = (juce::int8) juce::jlimit (1, 8, n.repeats * 2);
     }
     return scratch;
 }

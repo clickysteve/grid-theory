@@ -11,10 +11,11 @@
 // Interaction:
 //   Click empty cell  - add a note (Mono replaces the step's note)
 //   Click a note      - remove it (Settings > Display can make it select)
-//   Drag a note       - velocity; from its end, length
 //   Shift-click       - select it
-//   Drag up/down      - velocity of the note under the mouse
+//   Drag up/down      - the note's pitch, level, repeats, shape or chance,
+//                       whichever the Drag menu says (PatternEdit.h)
 //   Drag a note's end - its length
+//   Click a name      - Arp: that key in or out of the arpeggio
 //   Cmd-drag          - select steps; Delete clears whatever is selected
 //   Option-drag       - rub notes out (or hold E, where the host passes keys on)
 //   Right-click       - menus
@@ -88,6 +89,14 @@ public:
     // Sees every press on the grid first; true = it was not for the grid.
     std::function<bool (const juce::MouseEvent&)> onPress;
     void setVoiceMarks (const VoiceMarks& m);
+    void setSoundingPitch (int pitch);              // Arp: the key to light, -1 = none
+    // What the other views share with the grid (SequenceViews.h).
+    int  rowsShown() const                { return rowCount(); }
+    int  lowestPitch() const              { return rawPitchAtRow (0); }
+    int  playStepOf (int lane) const      // the step a drum is on, -1 = not playing
+    { return lane >= 0 && lane < 16 && lanePlayheadStep[(size_t) lane] >= 0 ? lanePlayheadStep[(size_t) lane] : playheadStep; }
+    const VoiceMarks& getVoiceMarks() const { return voiceMarks; }
+    void openLaneMenu (int lane, juce::Point<int> screenPos) { showDrumLaneMenu (lane, screenPos); }
 
     // The Cmd-drag column selection: false when there is none.
     bool getSelectedSteps (int& from, int& to) const
@@ -164,9 +173,9 @@ public:
     void flash (const juce::String& text, bool stay = false);   // stay = until the next one
     juce::String getMessage() const { return dropHint.isNotEmpty() ? dropHint : message; }
 
-    juce::uint64 lookForTest() const { return lookSignature(); }
+    juce::uint64 look() const { return lookSignature(); }     // changes with anything the Act shows
     int columnWidthForTest() const { return columnWidth(); }
-    std::function<void (std::function<void (gridtheory::GridStep&)>)> stepEditorForTest (int s) { return stepEditor (s); }
+    std::function<void (std::function<void (gridtheory::GridStep&)>)> stepEditorFor (int s) { return stepEditor (s); }
     juce::Point<float> stripTabCentre (int tab) const { return stripTabBounds (tab).getCentre().toFloat(); }
 
     // Step-record cursor: the column the next recorded note lands on while
@@ -360,23 +369,25 @@ private:
     void  paintMessage (juce::Graphics&);
     bool  clickRemoves = false;        // released without moving = delete the note
     bool  dragNeedsSnapshot = false;
-    bool  dragVelocityOnly  = false;
     int   placedStep = -1, placedPitch = -1;   // what the last click added (double-click guard)
     // Explain-on-hover: the note under the mouse and since when.
     int   tipCol = -1, tipRow = -1;
     juce::uint32 tipSinceMs = 0;
-    float dragStartVelocity = 0.0f;
-    float dragStartGate     = 0.0f;
+    gridtheory::GridStep dragWas;           // the step when the drag began
+    int   dragPitch = 60;                   // and the note grabbed on it
+    int   soundingPitch = -1;
+    juce::String said;                      // what the drag has set, in the step numbers' row
+    juce::uint32 saidMs = 0;
     int   dragStartLengthSteps = 1;
     // Drag modes:
     //   Undetermined — just placed a note, waiting to see which way the drag
-    //                  goes. Resolves to Resize on horizontal, VelGate on vertical.
-    //   Grabbed      — clicked an existing note; becomes VelGate (velocity only)
-    //                  once the mouse has clearly moved up or down.
+    //                  goes. Resolves to Resize on horizontal, Value on vertical.
+    //   Grabbed      — clicked an existing note; becomes Value once the mouse
+    //                  has clearly moved up or down.
     //   Resize       — grabbed right edge, drag horizontally extends the note.
-    //   VelGate      — velocity (vertical) + gate (horizontal) adjustment.
-    enum class DragMode { Undetermined, Resize, VelGate, Grabbed };
-    DragMode dragMode = DragMode::VelGate;
+    //   Value        — up and down changes what the Drag menu says (PatternEdit.h).
+    enum class DragMode { Undetermined, Resize, Value, Grabbed };
+    DragMode dragMode = DragMode::Value;
     juce::Point<int> dragStartPos;
 
     static constexpr int kActStepsPerPage = 32;
@@ -404,6 +415,7 @@ private:
     // Strip under the grid showing each step's trig condition ("1:4", "50%",
     // "PRE", ...). Click a column to set it. Sits above the page tabs.
     juce::Rectangle<int> conditionStripArea() const;
+    juce::Rectangle<int> numbersArea() const;
     void changeLaneNote (int laneIdx, int note);
     void showLaneLengthMenu (juce::PopupMenu& parent, int laneIdx);
     void showLaneRateMenu   (juce::PopupMenu& parent, int laneIdx);

@@ -241,6 +241,8 @@ struct Command
         , SetSceneFader  // f = 0..1
         , SetLaunch      // value = Project::Launch, flag = carry on
         , RecordSong
+        , ToggleArpKey  // act, pitch: a key of the arpeggio, in or out
+        , SetSeqView    // value = (int) SeqView: what the screen shows the sequence as
         , PutChord      // value = which of the song's chords (one past the last adds), notes
     };
 
@@ -334,6 +336,7 @@ struct Context
     bool hearNotes = true;               // placed notes sound
     bool canUndo  = false, canRedo = false;
     bool seqOn    = false, songOn = false;
+    int  seqView  = 0;                   // the view of the sequence on the screen
     bool chordValid = false;             // chord-track chord at the playhead, for KEYS
     std::array<bool, 12> chordPcs {};
     int  chordIndex = -1;                // which of the song's chords that is
@@ -357,6 +360,15 @@ struct Context
     int  focusStep  = -1, focusPitch = -1;   // the Inspector's note in the focused Act
     PadPalette palette;
 };
+
+// NOTE on an Arp Act: SLIDE means nothing there, so that page is KEYS, the
+// keys the arp walks through. In key, whole octaves to a row where they fit,
+// from C1 up. row counts from the bottom of the seven, -1 = nothing there.
+inline bool arpKeysPage (const Act& a, NoteParam p) { return a.mode == Mode::Arp && p == NoteParam::Slide; }
+inline bool noteParamAvailable (const Act& a, NoteParam p) { return p != NoteParam::Slide || a.mode == Mode::Mono || a.mode == Mode::Arp; }
+int arpKeyPitch (const Act& a, int row, int col, int columns);
+// The repeats a step shows: the drum's own when `pitch` names one.
+int shownRepeats (const Act& a, const GridStep& st, int pitch);
 
 // The step a row's lane is on in the focused Act: the Act's playStep, or for
 // a polymeter / rate lane (Drum) its own step. -1 = not playing.
@@ -420,6 +432,8 @@ public:
 
     int getPage() const { return page; }
     NoteParam getNoteParam() const { return noteParam; }
+    // What NOTE is showing: SLIDE is KEYS on an Arp Act.
+    const char* noteTitle() const { return arpShown && noteParam == NoteParam::Slide ? "KEYS" : noteParamName (noteParam); }
     int  getModTarget() const { return modTarget; }
     bool isLfoDrawing() const { return lfoDraw; }
     int  getNoteLane() const { return noteLane; }
@@ -467,6 +481,7 @@ private:
     std::array<bool, kNumIds> pressed {};   // lit while held (KEYS pads, buttons)
 
     NoteParam noteParam = NoteParam::Velocity;
+    bool arpShown = false;
     int   noteLane  = 0;         // Drum: lane the NOTE view's per-note params edit
     int   modTarget = 4;         // 0..3 LFO slots, 4..7 CC lanes
     bool  lfoDraw   = false;     // LFO target: drawing page (else settings)

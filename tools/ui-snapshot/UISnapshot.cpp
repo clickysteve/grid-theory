@@ -25,7 +25,7 @@ using namespace gridtheory;
 
 namespace
 {
-    void addNote (Act& a, int step, int pitch, float vel, int len = 1, float prob = 1.0f)
+    void putNote (Act& a, int step, int pitch, float vel, int len = 1, float prob = 1.0f)
     {
         Note n; n.pitch = pitch; n.velocity = vel; n.lengthSteps = len; n.probability = prob;
         a.steps[(size_t) step].notes.push_back (n);
@@ -43,12 +43,12 @@ namespace
         const int chords[4][3] = { { 57, 60, 64 }, { 53, 57, 60 }, { 48, 52, 55 }, { 55, 59, 62 } };
         for (int c = 0; c < 4; ++c)
             for (int t = 0; t < 3; ++t)
-                addNote (a, c * 8, chords[c][t], 0.55f + 0.1f * (float) t, 4);
+                putNote (a, c * 8, chords[c][t], 0.55f + 0.1f * (float) t, 4);
         const int mel[] = { 69, -1, 72, 71, 69, -1, 67, 64, 65, -1, 64, 62, 60, 62, 64, -1,
                             67, -1, 69, 71, 72, -1, 74, 72, 71, -1, 69, 67, 64, 65, 67, -1 };
         for (int s = 0; s < 32; ++s)
             if (mel[s] > 0)
-                addNote (a, s, mel[s], 0.45f + 0.5f * (float) ((s * 7) % 5) / 4.0f,
+                putNote (a, s, mel[s], 0.45f + 0.5f * (float) ((s * 7) % 5) / 4.0f,
                          1, (s % 11 == 5) ? 0.5f : 1.0f);
         a.steps[6].trig.type = TrigConditionType::Ratio; a.steps[6].trig.ratioN = 1; a.steps[6].trig.ratioM = 2;
         a.steps[13].trig.type = TrigConditionType::Fill;
@@ -65,14 +65,14 @@ namespace
         auto noteFor = [&] (int lane) { return L[(size_t) lane].midiNote; };
         for (int s = 0; s < 16; ++s)
         {
-            if (s % 4 == 0 || s == 10)          addNote (a, s, noteFor (0), s == 10 ? 0.6f : 1.0f);
-            if (s % 8 == 4)                     addNote (a, s, noteFor (1), 0.95f);
-            if (s == 15)                        addNote (a, s, noteFor (1), 0.4f, 1, 0.5f);
-            if (L.size() > 2)                   addNote (a, s, noteFor (2), (s % 2) ? 0.45f : 0.8f);
-            if (L.size() > 3 && s % 8 == 6)     addNote (a, s, noteFor (3), 0.7f);
-            if (L.size() > 4 && (s == 3 || s == 11 || s == 14)) addNote (a, s, noteFor (4), 0.65f);
-            if (L.size() > 6 && s == 7)         addNote (a, s, noteFor (6), 0.8f);
-            if (L.size() > 7 && (s == 4 || s == 12)) addNote (a, s, noteFor (7), 0.5f);
+            if (s % 4 == 0 || s == 10)          putNote (a, s, noteFor (0), s == 10 ? 0.6f : 1.0f);
+            if (s % 8 == 4)                     putNote (a, s, noteFor (1), 0.95f);
+            if (s == 15)                        putNote (a, s, noteFor (1), 0.4f, 1, 0.5f);
+            if (L.size() > 2)                   putNote (a, s, noteFor (2), (s % 2) ? 0.45f : 0.8f);
+            if (L.size() > 3 && s % 8 == 6)     putNote (a, s, noteFor (3), 0.7f);
+            if (L.size() > 4 && (s == 3 || s == 11 || s == 14)) putNote (a, s, noteFor (4), 0.65f);
+            if (L.size() > 6 && s == 7)         putNote (a, s, noteFor (6), 0.8f);
+            if (L.size() > 7 && (s == 4 || s == 12)) putNote (a, s, noteFor (7), 0.5f);
         }
         if (L.size() > 4) L[4].length = 12;  // polymetric tom lane
         a.steps[10].trig.type = TrigConditionType::Ratio; a.steps[10].trig.ratioN = 2; a.steps[10].trig.ratioM = 4;
@@ -106,7 +106,7 @@ namespace
         for (int i = 1; i < 6; ++i)
         {
             p.acts[(size_t) i].name = juce::String::charToString ((juce::juce_wchar) ('A' + i));
-            addNote (p.acts[(size_t) i], 0, 60, 0.8f);
+            putNote (p.acts[(size_t) i], 0, 60, 0.8f);
         }
         auto& b = p.blocks[0];
         const int seq[] = { 0, -1, 1, -1, 0, -1, 2, 3, 0, -1, 1, -1, 4, -1, 5, -2 };
@@ -351,7 +351,7 @@ int runTools()
     check (notesIn (0) == 0, "emptied"); undo();
 
     // --- One scale for every Act ---
-    addNote (act (3), 0, 61, 0.8f);
+    putNote (act (3), 0, 61, 0.8f);
     proc->setActMode (4, Mode::Drum);
     check (! act (4).drum.lanes.empty(), "a Drum Act has drums");
     pick (ed->scaleMenuForTest(), "Use ");
@@ -370,7 +370,7 @@ int runTools()
         pattern->mode = mode; pattern->length = 16;
         for (auto& s : pattern->steps) s = GridStep{};
         if (mode == Mode::Drum) { pattern->drum = kit; fillDrum (*pattern); }
-        else for (int i : { 0, 3, 6, 8, 11, 14 }) addNote (*pattern, i, 57 + (i % 3 == 0 ? i / 3 * 2 % 8 : 3), 0.8f);
+        else for (int i : { 0, 3, 6, 8, 11, 14 }) putNote (*pattern, i, 57 + (i % 3 == 0 ? i / 3 * 2 % 8 : 3), 0.8f);
         pattern->length = 16;
         std::vector<MenuPath> items;
         auto reset = [&]
@@ -445,11 +445,11 @@ int runTools()
 
     // --- The grid is painted again only for changes it knows of ---
     {
-        const auto rest = grid.lookForTest();
-        check (grid.lookForTest() == rest, "nothing changed, nothing to paint");
+        const auto rest = grid.look();
+        check (grid.look() == rest, "nothing changed, nothing to paint");
         const std::pair<const char*, std::function<void (Act&)>> edits[] = {
-            { "a note", [] (Act& a) { addNote (a, 9, 60, 0.5f); } },
-            { "velocity", [] (Act& a) { addNote (a, 9, 60, 0.5f); a.steps[9].notes[0].velocity = 0.9f; } },
+            { "a note", [] (Act& a) { putNote (a, 9, 60, 0.5f); } },
+            { "velocity", [] (Act& a) { putNote (a, 9, 60, 0.5f); a.steps[9].notes[0].velocity = 0.9f; } },
             { "mute", [] (Act& a) { a.steps[5].muted = ! a.steps[5].muted; } },
             { "condition", [] (Act& a) { a.steps[5].trig.type = TrigConditionType::Fill; } },
             { "ratchet", [] (Act& a) { a.steps[5].ratchetCount = 4; } },
@@ -465,10 +465,10 @@ int runTools()
         for (const auto& e : edits)
         {
             e.second (act (0));
-            check (grid.lookForTest() != rest, juce::String ("a change it must show: ") + e.first);
+            check (grid.look() != rest, juce::String ("a change it must show: ") + e.first);
             act (0) = *keep;
         }
-        check (grid.lookForTest() == rest, "and back");
+        check (grid.look() == rest, "and back");
     }
 
     // --- Controllers on the screen ---
@@ -522,6 +522,196 @@ int runTools()
     return bad == 0 ? 0 : 1;
 }
 
+// Orbit, Dive and Ahead with the mouse, in every mode, next to the grid.
+int runViews()
+{
+    int bad = 0, done = 0;
+    auto proc = std::make_unique<GridTheoryProcessor>();
+    auto& p = proc->getProject();
+    std::unique_ptr<GridTheoryEditor> ed (dynamic_cast<GridTheoryEditor*> (proc->createEditor()));
+    ed->setSize (1020, 700);
+    auto& grid = ed->gridForSnapshot();
+    auto& v = ed->viewsForTest();
+    juce::String where;
+    auto check = [&] (bool ok, const char* what) { ++done; if (! ok) { ++bad; std::printf ("FAIL: %s: %s\n", where.toRawUTF8(), what); } };
+    auto event = [&] (juce::Point<float> at, juce::Point<float> down, juce::ModifierKeys mods, bool dragged)
+    { return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &v, &v, juce::Time::getCurrentTime(), down, juce::Time::getCurrentTime(), 1, dragged); };
+    const juce::ModifierKeys left (juce::ModifierKeys::leftButtonModifier), shift (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier);
+    auto drag = [&] (juce::Point<float> a, float dx, float dy, juce::ModifierKeys m)
+    {
+        v.mouseDown (event (a, a, m, false));
+        if (dx != 0.0f || dy != 0.0f) for (int i = 1; i <= 8; ++i) v.mouseDrag (event (a.translated (dx * (float) i / 8.0f, dy * (float) i / 8.0f), a, m, true));
+        v.mouseUp (event (a.translated (dx, dy), a, m, dx != 0.0f || dy != 0.0f));
+        v.settle();
+    };
+    auto click = [&] (juce::Point<float> a) { drag (a, 0, 0, left); };
+    auto undo  = [&] { ed->keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0), nullptr); v.settle(); };
+    auto shoot = [&] { (void) ed->createComponentSnapshot (ed->getLocalBounds(), true, 0.5f); };
+    auto total = [&] { int n = 0; for (const auto& s : p.acts[0].steps) n += (int) s.notes.size(); return n; };
+
+    for (const auto mode : { Mode::Drum, Mode::Mono, Mode::Poly, Mode::Arp })
+    {
+        proc->setActMode (0, mode);
+        ed->setSnapshotMode (mode);
+        for (auto& s : p.acts[0].steps) s = {};
+        p.acts[0].length = 16; p.acts[0].loops = {}; p.acts[0].arp = {}; p.chordAssistOn = false;
+        const bool drum = mode == Mode::Drum, arp = mode == Mode::Arp;
+        for (const auto view : { SeqView::Orbit, SeqView::Dive, SeqView::Ahead })
+        {
+            where = juce::String (seqViewName ((int) view)) + ", mode " + juce::String ((int) mode);
+            for (auto& s : p.acts[0].steps) s = {};
+            ed->setSeqView (view); ed->timerCallback(); v.settle();
+            p.dragDrum = p.dragPitched = (int) DragValue::Level;
+            check (v.isVisible() && ! grid.isVisible(), "takes the grid's place");
+            const int pitch = drum ? p.acts[0].drum.lanes[1].midiNote : rawSemitoneForRow (p.acts[0].scale, p.acts[0].key, scaleDegreesPerOctave (p.acts[0].scale) * 4 + 3, 0);
+            const int lanes = (int) p.acts[0].drum.lanes.size();
+            auto at = [&] (int step) { return view == SeqView::Orbit ? v.placeOnRing (drum ? lanes - 2 : arp ? 1 : 2, step) : v.pointFor (step, drum ? 1 : pitch); };
+            for (auto& s : p.acts[0].steps) s = {};
+            v.settle();
+            click (at (4));
+            check (total() == 1 && p.acts[0].steps[4].notes.size() == 1, "a click puts a note in");
+            if (p.acts[0].steps[4].notes.empty()) continue;
+            if (view != SeqView::Orbit || drum) check (p.acts[0].steps[4].notes[0].pitch == pitch, "where it was clicked");
+            check (grid.getFocus().step == 4 && grid.getFocus().noteIdx == 0, "and selects it");
+            const float vel = p.acts[0].steps[4].notes[0].velocity;
+            drag (at (4), 0, 40, left);
+            check (total() == 1 && p.acts[0].steps[4].notes[0].velocity < vel - 0.05f, "dragging down makes it quieter");
+            undo();
+            check (total() == 1 && p.acts[0].steps[4].notes[0].velocity == vel, "one undo step");
+            p.dragDrum = p.dragPitched = (int) DragValue::Repeats;
+            drag (at (4), 0, -38, left);
+            check (noteRepeats (mode, p.acts[0].steps[4], p.acts[0].steps[4].notes[0]) == 3, "repeats");
+            shoot(); undo();
+            p.dragDrum = p.dragPitched = (int) DragValue::Chance;
+            drag (at (4), 0, 70, left);
+            check (std::abs (p.acts[0].steps[4].notes[0].probability - 0.5f) < 0.06f, "chance");
+            shoot(); undo();
+            if (! drum && ! arp)
+            {
+                p.dragPitched = (int) DragValue::Pitch;
+                const int was = p.acts[0].steps[4].notes[0].pitch;
+                if (view == SeqView::Orbit) { check (true, ""); drag (v.placeOnRing (1, 0), 0, -40, left); }
+                else drag (at (4), 0, -45, left);
+                check (total() == 1 && p.acts[0].steps[4].notes[0].pitch > was, "pitch");
+                undo();
+                check (p.acts[0].steps[4].notes[0].pitch == was, "and back");
+            }
+            p.dragDrum = p.dragPitched = (int) DragValue::Level;
+            drag (at (4), 0, 0, shift);
+            check (total() == 1, "Shift-click only selects");
+            click (at (4));
+            check (total() == 0, "a click takes it out again");
+            undo();
+            check (total() == 1, "and undo brings it back");
+            click (at (9));
+            check (total() == 2, "a second one");
+            shoot();
+        }
+    }
+
+    // --- Orbit: loop lengths, the arp's keys ---
+    where = "Orbit";
+    ed->setSeqView (SeqView::Orbit);
+    auto findHit = [&] (int fromX, int toX, const std::function<bool()>& changed)
+    {
+        for (int y = 4; y < v.getHeight(); y += 8)
+            for (int x = fromX; x < toX; x += 8)
+            {
+                click ({ (float) x, (float) y });
+                if (changed()) return true;
+            }
+        return false;
+    };
+    {
+        for (auto& s : p.acts[0].steps) s = {};
+        const int before = (int) p.acts[0].arp.pattern; juce::ignoreUnused (before);
+        click (v.placeOnRing (1, 0)); v.settle();
+        const int key = p.acts[0].steps[0].notes.empty() ? 60 : p.acts[0].steps[0].notes[0].pitch;
+        check (isArpKey (p.acts[0], key), "a trigger's note is a key");
+        click (v.placeOnRing (0, 2)); click (v.placeOnRing (0, 4));
+        check (arpKeys (p.acts[0]).size() >= 3, "clicking keys puts them in the arp");
+        const auto n = arpKeys (p.acts[0]).size();
+        click (v.placeOnRing (0, 4));
+        check (arpKeys (p.acts[0]).size() == n - 1, "and takes them out");
+        click (v.placeOnRing (0, 2)); 
+        shoot();
+    }
+    proc->setActMode (0, Mode::Drum); ed->setSnapshotMode (Mode::Drum); ed->timerCallback(); v.settle();
+    {
+        auto lengths = [&] { int n = 0; for (const auto& l : p.acts[0].drum.lanes) n += laneLength (p.acts[0], l); return n; };
+        const int was = lengths();
+        check (findHit (120, 150, [&] { return lengths() != was; }) || findHit (150, 220, [&] { return lengths() != was; }), "the - and + change a drum's length");
+        undo();
+        check (lengths() == was, "undone");
+    }
+
+    // --- Dive: in and out ---
+    where = "Dive";
+    ed->setSeqView (SeqView::Dive); v.settle();
+    check (v.getDepth() == 2, "opens on the Act");
+    check (ed->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey), nullptr) && v.getDepth() == 1, "Escape goes out");
+    v.settle(); shoot();
+    click (v.getLocalBounds().toFloat().getCentre());
+    check (v.getDepth() == 2, "a click goes in");
+    v.goOut(); v.goOut(); v.settle(); shoot();
+    check (v.getDepth() == 0 && ! v.goOut(), "the top is the top");
+    click (v.getLocalBounds().toFloat().getCentre());
+    check (v.getDepth() == 1, "and in again");
+    v.setDepth (3); v.settle(); shoot();
+
+    // --- What the project keeps, and undo leaves alone ---
+    where = "views";
+    ed->setSeqView (SeqView::Ahead);
+    ed->setDragValue (DragValue::Shape);
+    juce::MemoryBlock mb; proc->getStateInformation (mb);
+    auto other = std::make_unique<GridTheoryProcessor>();
+    other->setStateInformation (mb.getData(), (int) mb.getSize());
+    check (other->getProject().seqView == (int) SeqView::Ahead && other->getProject().dragDrum == (int) DragValue::Shape, "the view is saved");
+    undo();
+    check (v.getView() == SeqView::Ahead && ed->buildDragMenu().getNumItems() > 3, "undo leaves the view alone");
+    ed->setModPageVisible (true); check (! v.isVisible() && ! grid.isVisible(), "the LFO page covers it");
+    ed->setModPageVisible (false); check (v.isVisible() && ! grid.isVisible(), "and gives it back");
+    ed->setSeqView (SeqView::Grid); check (grid.isVisible() && ! v.isVisible(), "back to the grid");
+
+    // --- From the pads ---
+    where = "pads";
+    {
+        auto& hub = proc->getControllers();
+        auto& surface = const_cast<launchpad::Surface&> (hub.getSurface());
+        hub.setVirtualActive (true);
+        auto tap = [&] (int row, int col)
+        {
+            hub.virtualPad (launchpad::padId (row, col), true, 0.8f); hub.virtualPad (launchpad::padId (row, col), false, 0.0f);
+            ed->renderPadsForSnapshot(); ed->timerCallback();
+        };
+        surface.setView (launchpad::View::Acts); ed->renderPadsForSnapshot();
+        tap (2, 3);
+        check (p.seqView == (int) SeqView::Orbit && v.isVisible() && v.getView() == SeqView::Orbit, "ACTS picks the view");
+        tap (2, 2);
+        check (p.seqView == 0 && grid.isVisible(), "and goes back");
+        proc->setActMode (0, Mode::Arp); ed->setSnapshotMode (Mode::Arp); ed->timerCallback();
+        for (auto& s : p.acts[0].steps) s = {};
+        p.acts[0].arp.extraKeys = {};
+        Note n; n.pitch = 60; p.acts[0].steps[0].notes = { n };
+        surface.setView (launchpad::View::Note); ed->renderPadsForSnapshot();
+        tap (0, (int) launchpad::NoteParam::Slide);
+        tap (4, 2); tap (4, 4);
+        check (arpKeys (p.acts[0]).size() == 3, "NOTE > KEYS puts keys in the arp");
+        tap (4, 2);
+        check (arpKeys (p.acts[0]).size() == 2, "and takes them out");
+        undo();
+        check (arpKeys (p.acts[0]).size() == 3, "one undo each");
+        hub.setVirtualActive (false);
+        proc->setActMode (0, Mode::Drum); ed->setSnapshotMode (Mode::Drum);
+    }
+
+    // --- No window too small ---
+    ed->setSize (820, 560);
+    for (int i = 0; i < kNumSeqViews; ++i) for (int d = 0; d < 4; ++d) { ed->setSeqView ((SeqView) i); v.setDepth (d); v.settle(); shoot(); }
+    std::printf (bad == 0 ? "views: all ok (%d checks)\n" : "views: %d failed\n", bad == 0 ? done : bad);
+    return bad == 0 ? 0 : 1;
+}
+
 int runClicks()
 {
     int bad = 0;
@@ -532,6 +722,7 @@ int runClicks()
     proc->setActMode (0, Mode::Poly);
     p.acts[0].length = 16;
     p.chordAssistOn = false;
+    p.dragPitched = (int) DragValue::Level;
     ui::setClickSelects (true, false);
     std::unique_ptr<GridTheoryEditor> ed (dynamic_cast<GridTheoryEditor*> (proc->createEditor()));
     ed->setSize (1020, 700);
@@ -580,6 +771,21 @@ int runClicks()
         check (notes (2)[0].velocity < v - 0.05f && notes (2)[0].gate == g, "dragging a note down lowers its velocity only");
         undo();
         check (notes (2)[0].velocity == v, "a velocity drag is one undo step");
+        // What a drag changes is a choice.
+        const int was = notes (2)[0].pitch;
+        p.dragPitched = (int) DragValue::Pitch;
+        drag (c, c.translated (0, -45), left);
+        check (notes (2).size() == 1 && notes (2)[0].pitch > was && notes (2)[0].velocity == v, "or its pitch");
+        undo();
+        p.dragPitched = (int) DragValue::Repeats;
+        drag (c, c.translated (0, -38), left);
+        check (noteRepeats (Mode::Poly, p.acts[0].steps[2], notes (2)[0]) == 3, "or its repeats");
+        undo();
+        p.dragPitched = (int) DragValue::Chance;
+        drag (c, c.translated (0, 70), left);
+        check (std::abs (notes (2)[0].probability - 0.5f) < 0.06f, "or its chance");
+        undo();
+        p.dragPitched = (int) DragValue::Level;
     }
     click (2, 4);
     click (2, 4, 2);
@@ -687,7 +893,7 @@ int runClicks()
             walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x)
             { if (x == at) { name = item.text; wasTicked = item.isTicked; const auto act2 = item.action; act2(); } });
             walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x) { if (x == at) isTicked = item.isTicked; });
-            const bool clears = name.startsWith ("Clear") || name == "Off" || name == "None" || name == "Nothing" || name == "(off)";
+            const bool clears = name.startsWith ("Clear") || name == "Off" || name == "None" || name == "Nothing" || name == "(off)" || name.startsWith ("Every drum on this step:");
             ++picked;
             if (! clears && ! wasTicked && ! isTicked)
                 check (false, ("menu item takes effect: mode " + juce::String ((int) mode) + " " + name).toRawUTF8());
@@ -920,7 +1126,7 @@ int runClicks()
         check (length (15) == 8, "eight steps at most, on the last column too");
         undo();
 
-        auto edit = grid.stepEditorForTest (4);
+        auto edit = grid.stepEditorFor (4);
         edit ([] (GridStep& s) { s.pLocks.push_back ({ plock_id::orn, 1.0f }); });
         check (p.acts[0].steps[4].pLocks.size() == 1, "a menu edit");
         undo();
@@ -1079,6 +1285,7 @@ int main (int argc, char* argv[])
     if (const char* n = std::getenv ("GT_STEP_LINES")) ui::setStepLines (juce::String (n).getIntValue(), false);
 
     if (scene == "clicks") return runClicks();
+    if (scene == "views") return runViews();
     if (scene == "arrange") return runArrange();
     if (scene == "tools") return runTools();
     if (scene == "cpu") return runCpu (argc > 4 ? juce::String (argv[4]).getIntValue() : 8);
@@ -1107,6 +1314,8 @@ int main (int argc, char* argv[])
         fa.gen.shapes[3] = { 7, 5, 4 }; fa.gen.counters[11] = { 16, 4, 11 }; fa.gen.mapX = 0.25f; fa.gen.mapFill[4] = 0.75f; fa.gen.mapVary = 0.5f;
         fa.scale = scaleForMask (0b000010010011); fa.chordFollow = kFollowPedal;
         from->getProject().blocks[0].cells[1].pLocks = { { plock_id::key, 7.0f }, { plock_id::scale, (float) (int) fa.scale } };
+        fa.arp.setExtraKey (3, true); fa.arp.setExtraKey (127, true);
+        Note rolls; rolls.pitch = 38; rolls.repeats = 5; fa.steps[9].notes = { Note(), rolls };
         Note pinned; pinned.pinned = true; fa.steps[7].notes = { pinned, Note() };
         auto& fp = from->getProject();
         fp.blocks[1].cells[2].follow = { 3, 5, kFollowAny, 4 };
@@ -1126,6 +1335,10 @@ int main (int argc, char* argv[])
         const bool motion = ta.motion == fa.motion && ta.transportMode == fa.transportMode && ta.drum.lanes.size() == fa.drum.lanes.size() && ta.drum.lanes[1].turn == 2
                          && ta.passBase == 0 && ta.holdLen == 0 && ta.driftLive == 0.0f && to->getProject().acts[1].motion == ActMotion();
         if (! motion) std::printf ("FAIL: how the Act develops is not saved\n");
+        if (ta.arp.extraKeys != fa.arp.extraKeys || to->getProject().acts[1].arp.extraKeys != ArpSettings().extraKeys)
+            std::printf ("FAIL: the arp's keys are not saved\n");
+        if (ta.steps[9].notes.size() != 2 || ta.steps[9].notes[0].repeats != 0 || ta.steps[9].notes[1].repeats != 5)
+            std::printf ("FAIL: a drum's own repeats are not saved\n");
         const auto cell = resolvePLocks (to->getProject().blocks[0].cells[1].pLocks);
         const bool harmony = ta.scale == fa.scale && ta.chordFollow == kFollowPedal && cell.newKey == 7 && (Scale) cell.newScale == fa.scale;
         if (! harmony) std::printf ("FAIL: a scale of your own, following or a key change is not saved\n");
@@ -1298,6 +1511,48 @@ int main (int argc, char* argv[])
     }
     const bool small = std::getenv ("GT_SMALL") != nullptr;   // the smallest window
     ed->setSize (small ? 820 : 1020, small ? 560 : 700);
+    // GT_VIEW=<0..3>: Grid, Orbit, Dive, Ahead. GT_DEPTH=<0..3>: how far into
+    // Dive. GT_PLAY=<steps>: the transport has run this far.
+    if (auto* gte = dynamic_cast<GridTheoryEditor*> (ed.get()))
+    {
+        auto number = [] (const char* name, double other) { const char* t = std::getenv (name); return t != nullptr ? juce::String (t).getDoubleValue() : other; };
+        if (std::getenv ("GT_RICH") != nullptr)
+        {
+            // Repeats, chance, conditions and a short loop, to see them drawn.
+            auto& a = proc->getProject().acts[0];
+            int k = 0;
+            for (auto& st : a.steps)
+                if (! st.notes.empty())
+                {
+                    if (++k % 5 == 2) { setRepeats (st, st.notes[0].pitch, 3); st.ratchetFade = 60; }
+                    if (k % 7 == 3) st.notes[0].probability = 0.5f;
+                    if (k % 6 == 4) st.notes[0].velocity = 0.35f;
+                }
+            if (a.mode == Mode::Drum) { a.drum.lanes[2].length = 12; a.drum.lanes[1].rateNum = 3; a.drum.lanes[1].rateDen = 4; }
+            else if (a.mode != Mode::Arp) { a.loops.pitchLen = 5; a.loops.velLen = 3; a.loops.rhythmLen = 0; }
+        }
+        auto& views = gte->viewsForTest();
+        gte->setSeqView ((SeqView) (int) number ("GT_VIEW", 0));
+        views.setDepth ((int) number ("GT_DEPTH", 2));
+        if (const double steps = number ("GT_PLAY", 0.0); steps > 0.0)
+        {
+            struct Head : juce::AudioPlayHead
+            {
+                double ppq = 0;
+                juce::Optional<PositionInfo> getPosition() const override
+                { PositionInfo i; i.setIsPlaying (true); i.setPpqPosition (ppq); i.setBpm (120.0); i.setTimeSignature (TimeSignature { 4, 4 }); return i; }
+            } head;
+            juce::AudioBuffer<float> audio (2, 128);
+            juce::MidiBuffer midi;
+            proc->setPlayHead (&head);
+            proc->prepareToPlay (44100.0, 128);
+            const double to = steps * 4.0 / proc->getProject().acts[0].seqRateDivision;
+            for (int n = 0; head.ppq < to; ++n) { midi.clear(); proc->processBlock (audio, midi); head.ppq += 128.0 / 22050.0; if (n % 6 == 0) gte->timerCallback(); }
+            proc->setPlayHead (nullptr);
+            gte->timerCallback();
+        }
+        if (views.getView() != SeqView::Grid) views.settle();
+    }
     if (scene.startsWith ("pads"))
         if (auto* gte = dynamic_cast<GridTheoryEditor*> (ed.get()))
         {

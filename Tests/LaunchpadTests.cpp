@@ -1410,6 +1410,54 @@ int main()
         }
     }
 
+    // --- The screen's view, an arp's keys, and each drum's own repeats ---
+    {
+        auto r = std::make_unique<Rig>();
+        auto& a = r->proj.acts[0];
+        auto says = [&] (Command::Type t) -> const Command* { for (const auto& c : r->cmds) if (c.type == t) return &c; return nullptr; };
+        r->s.setView (View::Acts);
+        r->ctx.seqView = 3;
+        r->tap (padId (2, 3));
+        const auto* next = says (Command::Type::SetSeqView);
+        CHECK (next != nullptr && next->value == 0, "ACTS: the next view, round to the grid");
+        CHECK (r->s.takeAnnouncement() == "GRID", "and the pads say which");
+        r->ctx.seqView = 0; r->tap (padId (2, 2));
+        CHECK (says (Command::Type::SetSeqView) != nullptr && says (Command::Type::SetSeqView)->value == 3, "or the one before");
+
+        a.mode = Mode::Arp;
+        r->s.setView (View::Note);
+        r->tap (padId (0, (int) NoteParam::Slide));
+        CHECK (r->s.getNoteParam() == NoteParam::Slide && r->s.takeAnnouncement() == "KEYS", "NOTE on an Arp Act has KEYS");
+        r->tap (padId (3, 4));
+        const auto* key = says (Command::Type::ToggleArpKey);
+        CHECK (key != nullptr && key->pitch == arpKeyPitch (a, 2, 4, 8), "a pad is a key");
+        const int pitch = arpKeyPitch (a, 2, 4, 8);
+        CHECK (pitch % 12 == 7 && arpKeyPitch (a, 2, 7, 8) == -1 && arpKeyPitch (a, 3, 0, 8) == arpKeyPitch (a, 2, 0, 8) + 12, "an octave to a row");
+        Frame f; f.fill ({}); r->s.render (r->proj, r->ctx, f);
+        const auto off = f[(size_t) padId (3, 4)];
+        a.arp.setExtraKey (pitch, true);
+        f.fill ({}); r->s.render (r->proj, r->ctx, f);
+        const auto on = f[(size_t) padId (3, 4)];
+        CHECK (on.r + on.g + on.b > 60 && off.r + off.g + off.b < 40, "lit when it is in the arp");
+        for (const auto scale : { Scale::Chromatic, scaleForMask (0b000010010001) })
+        {
+            a.scale = scale;
+            for (int row = 0; row < 7; ++row) for (int col = 0; col < 16; ++col)
+                CHECK (arpKeyPitch (a, row, col, 16) >= -1 && arpKeyPitch (a, row, col, 16) < 128, "keys in range");
+        }
+
+        addDrumLanes (a);
+        a.mode = Mode::Drum; a.scale = Scale::Major;
+        r->tap (padId (0, (int) NoteParam::Ratchet));
+        Note kick, snare; kick.pitch = 36; snare.pitch = 38;
+        a.steps[2].notes = { kick, snare };
+        setRepeats (a.steps[2], 38, 4);
+        CHECK (shownRepeats (a, a.steps[2], 36) == 1 && shownRepeats (a, a.steps[2], 38) == 4 && shownRepeats (a, a.steps[2], 42) == 0, "each drum shows its own repeats");
+        r->tap (padId (3, 2));
+        const auto* rep = says (Command::Type::SetStepParam);
+        CHECK (rep != nullptr && rep->pitch >= 0, "and sets only its own");
+    }
+
     if (failures == 0) { std::cout << "all launchpad tests passed\n"; return 0; }
     std::cout << failures << " failure(s)\n";
     return 1;

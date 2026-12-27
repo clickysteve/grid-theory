@@ -172,6 +172,7 @@ namespace
                 ne->setAttribute ("gate",        n.gate);
                 ne->setAttribute ("slide",       n.slide);
                 if (n.pinned) ne->setAttribute ("pin", 1);
+                if (n.repeats > 0) ne->setAttribute ("rep", (int) n.repeats);
                 ne->setAttribute ("lengthSteps", n.lengthSteps);
                 ne->setAttribute ("probability", n.probability);
                 // Chord-mode per-note overrides — written only when set so
@@ -215,6 +216,7 @@ namespace
                 n.gate        = (float) noteXml->getDoubleAttribute ("gate", 0.5);
                 n.slide       = noteXml->getBoolAttribute ("slide", false);
                 n.pinned      = noteXml->getBoolAttribute ("pin", false);
+                n.repeats     = (juce::int8) juce::jlimit (0, 8, noteXml->getIntAttribute ("rep", 0));
                 n.lengthSteps = noteXml->getIntAttribute ("lengthSteps", 1);
                 n.probability = (float) noteXml->getDoubleAttribute ("probability", 1.0);
                 n.chordVoicingOverride = noteXml->getIntAttribute ("chordVoicing", -1);
@@ -308,6 +310,11 @@ namespace
         xml->setAttribute ("arpPattern",      (int) act.arp.pattern);
         xml->setAttribute ("arpOctaveRange",  act.arp.octaveRange);
         xml->setAttribute ("arpRateDivision", act.arp.rateDivision);
+        {
+            juce::StringArray keys;
+            for (int p = 0; p < 128; ++p) if (act.arp.hasExtraKey (p)) keys.add (juce::String (p));
+            if (! keys.isEmpty()) xml->setAttribute ("arpKeys", keys.joinIntoString (","));
+        }
         xml->setAttribute ("chordVoicing",    (int) act.chord.voicing);
         xml->setAttribute ("chordInversion",  (int) act.chord.inversion);
         xml->setAttribute ("chordSpread",     (int) act.chord.spread);
@@ -552,6 +559,9 @@ namespace
                                     xml.getIntAttribute ("arpPattern", (int) act.arp.pattern));
         act.arp.octaveRange   = juce::jlimit (1, 4,  xml.getIntAttribute ("arpOctaveRange", act.arp.octaveRange));
         act.arp.rateDivision  = juce::jlimit (1, 64, xml.getIntAttribute ("arpRateDivision", act.arp.rateDivision));
+        act.arp.extraKeys = { { 0, 0 } };
+        for (const auto& k : juce::StringArray::fromTokens (xml.getStringAttribute ("arpKeys"), ",", ""))
+            if (k.isNotEmpty()) act.arp.setExtraKey (k.getIntValue(), true);
         act.chord.voicing     = (ChordVoicing)   juce::jlimit (0, (int) ChordVoicing::Sus4,
                                     xml.getIntAttribute ("chordVoicing",   (int) act.chord.voicing));
         act.chord.inversion   = (ChordInversion) juce::jlimit (0, (int) ChordInversion::Third,
@@ -834,6 +844,9 @@ namespace
         xml->setAttribute ("loopRestartsTrigs",     p.loopRestartsTrigs);
         xml->setAttribute ("chordTrackAct",         p.chordTrackAct);
         xml->setAttribute ("blockRegionVisible",    p.blockRegionVisible);
+        xml->setAttribute ("seqView",               p.seqView);
+        xml->setAttribute ("dragPitched",           p.dragPitched);
+        xml->setAttribute ("dragDrum",              p.dragDrum);
         xml->setAttribute ("clockSource",   (int) p.clockSource);
         xml->setAttribute ("internalBPM",   p.internalBPM);
         xml->setAttribute ("arpInputChannel",       p.arpInputChannel);
@@ -932,6 +945,9 @@ namespace
         p.loopRestartsTrigs     = xml.getBoolAttribute ("loopRestartsTrigs", true);
         p.chordTrackAct         = juce::jlimit (-1, 15, xml.getIntAttribute ("chordTrackAct", -1));
         p.blockRegionVisible    = xml.getBoolAttribute ("blockRegionVisible",    true);
+        p.seqView               = juce::jlimit (0, 3, xml.getIntAttribute ("seqView", 0));
+        p.dragPitched           = juce::jlimit (0, 4, xml.getIntAttribute ("dragPitched", 0));
+        p.dragDrum              = juce::jlimit (1, 4, xml.getIntAttribute ("dragDrum", 1));
         p.clockSource     = (Project::ClockSource) xml.getIntAttribute ("clockSource", 0);
         p.internalBPM     = (float) xml.getDoubleAttribute ("internalBPM", 120.0);
         p.arpInputChannel        = xml.getIntAttribute ("arpInputChannel", 0);
@@ -1644,6 +1660,7 @@ void GridTheoryProcessor::swapInKeepingView (gridtheory::Project& incoming)
         // note edit would reopen it. songModeEnabled deliberately stays
         // undoable, because that one really does change playback.
         const bool  blockVis   = project.blockRegionVisible;
+        const int   seqView = project.seqView, dragPitched = project.dragPitched, dragDrum = project.dragDrum;
         // A setting, like the view prefs: undoing a note must not change what
         // the keyboard does.
         const auto  noteInput  = project.noteInput;
@@ -1666,6 +1683,7 @@ void GridTheoryProcessor::swapInKeepingView (gridtheory::Project& incoming)
         project.chordAssistVoicing   = caVoicing;
         project.chordAssistInversion = caInv;
         project.blockRegionVisible   = blockVis;
+        project.seqView = seqView; project.dragPitched = dragPitched; project.dragDrum = dragDrum;
         project.noteInput            = noteInput;
         project.launch               = launch;
         project.launchCarryOn        = carryOn;

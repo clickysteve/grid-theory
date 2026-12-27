@@ -1,6 +1,7 @@
 // PatternHelpers.cpp
 
 #include "PatternHelpers.h"
+#include "ArpHelpers.h"
 #include "ScaleUtil.h"
 #include "SeqHelpers.h"
 #include <juce_core/juce_core.h>
@@ -333,6 +334,7 @@ void invertGrid (Act& act)
     for (int i = 0; i < len; ++i)
         for (auto& n : act.steps[i].notes)
             n.pitch = juce::jlimit (0, 127, 2 * centre - n.pitch);
+    moveArpKeys (act, [centre] (int p) { return 2 * centre - p; });
 }
 
 void transposeGrid (Act& act, int semitones)
@@ -341,6 +343,7 @@ void transposeGrid (Act& act, int semitones)
     for (int i = 0; i < len; ++i)
         for (auto& n : act.steps[i].notes)
             n.pitch = juce::jlimit (0, 127, n.pitch + semitones);
+    moveArpKeys (act, [semitones] (int p) { return p + semitones; });
 }
 
 void rotateGrid (Act& act, int delta)

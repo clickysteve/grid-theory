@@ -53,7 +53,9 @@ namespace split_detail
             steps[(size_t) (2 * i + 1)] = {};
 
             s.timingNudge *= 2.0f;
-            s.ratchetSpan  = (juce::int8) juce::jlimit (1, 8, s.ratchetCount > 1 ? 2 * s.ratchetSpan : 1);
+            bool repeats = s.ratchetCount > 1;
+            for (const auto& n : s.notes) repeats = repeats || noteRepeats (mode, s, n) > 1;
+            s.ratchetSpan  = (juce::int8) juce::jlimit (1, 8, repeats ? 2 * s.ratchetSpan : 1);
             // A long or skipped step stays so: both halves carry it.
             for (const auto& pl : s.pLocks)
                 if (pl.paramID == plock_id::ticks || pl.paramID == plock_id::skip)
@@ -74,7 +76,7 @@ namespace split_detail
                 {
                     // Drums are triggers: one pad stays one pad, so the step
                     // after it is free for another hit.
-                    if (! keep && s.ratchetCount <= 1) n.gate = juce::jlimit (0.05f, 1.0f, 2.0f * n.gate);
+                    if (! keep && noteRepeats (mode, s, n) <= 1) n.gate = juce::jlimit (0.05f, 1.0f, 2.0f * n.gate);
                     continue;
                 }
                 n.lengthSteps = 2 * len;

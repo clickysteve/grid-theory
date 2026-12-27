@@ -332,11 +332,11 @@ namespace
 
         PLockResolved pl = mergeLocks (resolvePLocks (evalStep->pLocks), outerLocks);
 
-        const int ratchet    = juce::jlimit (1, 8, pl.overrideRatchet ? pl.ratchet
-                                                                      : evalStep->ratchetCount);
+        auto ratchetFor = [&] (int count) { return juce::jlimit (1, 8, pl.overrideRatchet ? pl.ratchet : count); };
         const int arpRateMul = (act.mode == Mode::Arp) ? arpRateMultiplier (act) : 1;
         const int stepTicks  = here.ticks;
-        const int totalFires = ratchet * arpRateMul * (act.mode == Mode::Arp ? stepTicks : 1);
+        const int firesPerRepeat = arpRateMul * (act.mode == Mode::Arp ? stepTicks : 1);
+        const int mostFires = ratchetFor (mostRepeats (act.mode, *evalStep)) * firesPerRepeat;
         const int ratchetSpan = ratchetSpanOf (act, *evalStep, stepIdx, pl.overrideRatchet);
 
         const int leadChannel = juce::jlimit (1, 16, act.midiChannel);
@@ -439,9 +439,8 @@ namespace
         juce::uint32 played = 0;
         bool elseSent = false, shapeSent = false;
 
-        for (int r = 0; r < totalFires; ++r)
+        for (int r = 0; r < mostFires; ++r)
         {
-            const RatchetHit hit = ratchetShapeAt (*evalStep, r, totalFires, ratchetSpan);
             bool firedThisRatchet = false;
 
             for (const auto& written : evalStep->notes)
@@ -449,6 +448,9 @@ namespace
                 Note n = written;
                 if (arpSingleTrigger && firedThisRatchet) break;
                 if (! noteInLaneMask (act, n, laneMask)) continue;
+                const int totalFires = ratchetFor (noteRepeats (act.mode, *evalStep, written)) * firesPerRepeat;
+                if (r >= totalFires) continue;
+                const RatchetHit hit = ratchetShapeAt (*evalStep, r, totalFires, ratchetSpan);
                 if (! densityKeeps (act, stepIdx, n.velocity, mods.density)) continue;
 
                 const auto* lane = act.mode == Mode::Drum ? findDrumLane (written.pitch) : nullptr;

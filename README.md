@@ -83,6 +83,27 @@ Mode is set per plugin instance and determines what the grid represents:
   Voicing (triad/7th/9th/11th/13th/sus2/sus4), inversion, and spread are set
   per Act, with per-step p-lock overrides.
 
+## Four views of one sequence
+
+The tabs above the grid (**Grid, Orbit, Dive, Ahead**) show the same notes in
+four ways, in every mode. A change in one is there in the others, a click adds
+or removes a note in all of them, and the view is saved with the project.
+
+- **Grid**: steps across, pitches or drums up.
+- **Orbit**: the Act as rings. A Drum Act has one ring per drum, each as long
+  as its own loop, so polymeter is something you can see. Mono and Poly have
+  rings for level, pitch and rhythm, each with its own loop length. An Arp is
+  its keys in a circle with the walk drawn through them.
+- **Dive**: the Song, a Block, an Act and one step on one sheet. Scroll or
+  click to go in, Escape or scroll to come out.
+- **Ahead**: what is about to play, running past a fixed line. Solid notes
+  will play, hollow ones will be skipped by their chance or condition.
+
+**Drag** (next to the tabs) picks what dragging a note up or down changes:
+Pitch (Mono and Poly), Level, Repeats, Shape or Chance. In a Drum Act repeats
+belong to one drum: the snare can roll while the kick on the same step hits
+once. Right-click a step for "Every drum on this step".
+
 ## Working the grid
 
 Interaction patterns are consistent across Act, Block, and Song panels:
@@ -95,7 +116,8 @@ Interaction patterns are consistent across Act, Block, and Song panels:
   right-click inside the selection for copy / cut / paste / nudge / reverse
   / clear. While steps are selected, the generator and the random tools
   change only those steps.
-- **Click-and-drag on a placed note**: vertical drag adjusts velocity,
+- **Click-and-drag on a placed note**: vertical drag changes what **Drag**
+  is set to (pitch or level to start with),
   horizontal drag adjusts gate length. Grabbing the right edge of a note and
   dragging extends its length across multiple steps. A note shorter than its
   step is drawn shorter and the silence after it is left empty; Settings >
@@ -151,7 +173,8 @@ and Block switches, and a gap in the track holds the last chord.
 
 ### Ratchets and their shape
 
-Right-click a step for **Ratchet**: 2 to 8 repeats inside the step. Under
+Right-click a step for **Ratchet**: 2 to 8 repeats inside the step. In a Drum
+Act each drum has its own. Under
 **Shape** the repeats can speed up or slow down, fade out or build up, and
 climb or fall through the scale (Bouncing ball and Riser combine them). The
 Inspector has a slider for each. Repeats land where they should at any
@@ -427,7 +450,8 @@ row, and the Pro MK3 and 2015 Pro have direct buttons (table below).
   or MUTE; the seven rows above are its value, drawn as a bar per step.
   Hold one column and tap another to ramp between them (VEL, GATE, CHANCE,
   NUDGE). CLEAR + a column resets it. In Drum mode the per-note values
-  edit the lane you tapped last in STEP (Up / Down change it).
+  and RATCHET edit the lane you tapped last in STEP (Up / Down change it).
+  On an Arp Act, SLIDE is KEYS: tap notes in or out of the arpeggio.
 - **MOD**: the bottom row picks LFO 1-4 or CC lane 1-4.
   - A CC lane: tap a height per step (seven levels; tap the top of a bar to
     clear it; hold + tap ramps at full resolution). Shift + CLEAR clears
@@ -465,7 +489,8 @@ row, and the Pro MK3 and 2015 Pro have direct buttons (table below).
   chord track, and the Act's octave.
 - **ACTS**: top two rows pick Acts (hold one and tap another to copy it
   there), next two rows pick Blocks, then Mono / Poly / Drum / Arp and Act
-  lengths, SEQ / SONG and the four START pads (Beat, Bass, Chords,
+  lengths, SEQ / SONG, two pads that step the screen through Grid / Orbit /
+  Dive / Ahead, and the four START pads (Beat, Bass, Chords,
   Melody: they pulse while the Act is empty; each picks the mode and writes
   a first pattern), a launcher row for GEN / NOTE / MOD / SCALE / ARRANGE
   with canon voices 2-4 on its right (Mono / Poly), and the Act's step
@@ -565,7 +590,9 @@ The grid surface has three views:
   note to remove it. Press and slide right to draw the note's length.
 - **NOTE** shows the steps as faders, with rows 1-7 as 7 levels. The top
   row picks the parameter: VEL, GATE, CHANCE, NUDGE, RATCHET, COND, SLIDE or
-  MUTE. Hold one column and press another to ramp between them.
+  MUTE. Hold one column and press another to ramp between them. RATCHET is
+  the chosen drum's own. On an Arp Act, SLIDE is KEYS: press notes in or out
+  of the arpeggio.
 - **KEYS** is a chromatic keyboard with rows a fourth apart. Scale tones
   are blue, the root green, and chord-track tones yellow. REC records it and
   Arp arpeggiates it. In Drum, each row plays one lane.
@@ -602,7 +629,8 @@ MENU rows, top to bottom:
    chord follow, chord track, and octave.
 6. The NOTE parameters and chord assist.
 7. Key and scale.
-8. The views and FOLLOW.
+8. The views, then what the screen shows (Grid, Orbit, Dive, Ahead), and
+   FOLLOW.
 
 The LinnStrument's 10 LED colours have no brightness levels, so a note's
 start and its tail use two different colours.
