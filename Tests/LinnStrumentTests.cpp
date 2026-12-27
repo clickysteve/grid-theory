@@ -633,6 +633,43 @@ int main()
                "a Poly note snaps to the Yellow LED");
     }
 
+    // --- The screen's view, an arp's keys, and each drum's own repeats ---
+    {
+        auto r = std::make_unique<Rig>();
+        auto& a = r->proj.acts[0];
+        auto cell = [&] (int col, int row)
+        {
+            InEvent e; e.type = InEvent::Type::Press; e.col = col; e.row = row; e.velocity = 100;
+            std::vector<Command> out;
+            r->s.handle (r->proj, r->ctx, e, out);
+            e.type = InEvent::Type::Release; r->s.handle (r->proj, r->ctx, e, out);
+            return out;
+        };
+        cell (0, kVolumeRow);
+        CHECK (r->s.isMenuShown(), "MENU");
+        r->ctx.seqView = 1;
+        CHECK (r->frame()[(size_t) cellIndex (7, 0)] == White, "MENU shows the view on the screen");
+        const auto v = cell (8, 0);
+        CHECK (first (v, Command::Type::SetSeqView) != nullptr && first (v, Command::Type::SetSeqView)->value == 2, "and picks another");
+        a.mode = Mode::Arp;
+        cell (1 + (int) NoteParam::Slide, 2);
+        CHECK (r->s.getView() == GridView::Note && r->s.getNoteParam() == NoteParam::Slide, "an Arp Act's KEYS page");
+        const int pitch = launchpad::arpKeyPitch (a, 1, 3, kSteps);
+        const auto k = cell (4, 1);
+        CHECK (first (k, Command::Type::ToggleArpKey) != nullptr && first (k, Command::Type::ToggleArpKey)->pitch == pitch, "a cell is a key");
+        const auto dark = r->frame()[(size_t) cellIndex (4, 1)];
+        a.arp.setExtraKey (pitch, true);
+        CHECK (dark == Off && r->frame()[(size_t) cellIndex (4, 1)] != Off, "lit when it is in the arp");
+
+        addDrumLanes (a);
+        a.mode = Mode::Drum;
+        cell (1 + (int) NoteParam::Ratchet, kRows - 1);
+        Note kick, snare; kick.pitch = 36; snare.pitch = 38;
+        a.steps[2].notes = { kick, snare };
+        setRepeats (a.steps[2], 38, 8);
+        CHECK (r->frame()[(size_t) cellIndex (3, 3)] == Off, "the kick shows its own repeats, not the snare's");
+    }
+
     if (failures == 0) std::cout << "all LinnStrument tests passed\n";
     return failures == 0 ? 0 : 1;
 }

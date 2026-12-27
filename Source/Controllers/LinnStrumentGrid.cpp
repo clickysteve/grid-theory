@@ -4,6 +4,7 @@
 #include "../ScaleUtil.h"
 #include "../SeqHelpers.h"
 #include "../Palette.h"
+#include "../PatternEdit.h"
 
 namespace gridtheory::linnstrument
 {
@@ -347,6 +348,7 @@ void GridSurface::sync (const Project& proj, const Context& ctx)
 {
     const int act = juce::jlimit (0, (int) proj.acts.size() - 1, ctx.focusAct);
     const auto& a = proj.acts[(size_t) act];
+    arpShown = a.mode == Mode::Arp;
     if (act != lastAct)
     {
         holds.clear();
@@ -362,7 +364,7 @@ void GridSurface::sync (const Project& proj, const Context& ctx)
         page = ctx.playStep / kSteps;
     page = juce::jlimit (0, pageCount (a) - 1, page);
     noteLane = juce::jlimit (0, juce::jmax (0, (int) a.drum.lanes.size() - 1), noteLane);
-    if (noteParam == NoteParam::Slide && a.mode != Mode::Mono) noteParam = NoteParam::Velocity;
+    if (! launchpad::noteParamAvailable (a, noteParam)) noteParam = NoteParam::Velocity;
 }
 
 GridSurface::Hold* GridSurface::findHold (int cell)
@@ -626,7 +628,7 @@ void GridSurface::pressNote (const Project& proj, const Context& ctx, int c, int
         if (c < launchpad::kNumNoteParams)
         {
             const auto p = (NoteParam) c;
-            if (p == NoteParam::Slide && a.mode != Mode::Mono) return;
+            if (! launchpad::noteParamAvailable (a, p)) return;
             noteParam = p;
             holds.clear();
         }
@@ -637,8 +639,13 @@ void GridSurface::pressNote (const Project& proj, const Context& ctx, int c, int
 
     const int level = row + 1;   // rows 0..6 = levels 1..7
     const int step = page * kSteps + c;
+    if (launchpad::arpKeysPage (a, noteParam))
+    {
+        if (const int p = launchpad::arpKeyPitch (a, row, c, kSteps); p >= 0) out.push_back ({ Command::Type::ToggleArpKey, actIdx, 0, p });
+        return;
+    }
     if (step >= actLength (a)) return;
-    if (noteParam == NoteParam::Slide && a.mode != Mode::Mono) return;
+    if (! launchpad::noteParamAvailable (a, noteParam)) return;
 
     const int filter = (a.mode == Mode::Drum && ! a.drum.lanes.empty())
                            ? a.drum.lanes[(size_t) juce::jlimit (0, (int) a.drum.lanes.size() - 1, noteLane)].midiNote : -1;
@@ -807,7 +814,7 @@ void GridSurface::pressMenu (const Project& proj, const Context& ctx, int c, int
             if (c < launchpad::kNumNoteParams)
             {
                 const auto p = (NoteParam) c;
-                if (p == NoteParam::Slide && a.mode != Mode::Mono) return;
+                if (! launchpad::noteParamAvailable (a, p)) return;
                 noteParam = p;
                 closeTo (GridView::Note);
             }
@@ -850,6 +857,7 @@ void GridSurface::pressMenu (const Project& proj, const Context& ctx, int c, int
             if (c == 0) closeTo (GridView::Step);
             else if (c == 1) closeTo (GridView::Note);
             else if (c == 2) closeTo (GridView::Keys);
+            else if (c >= 5 && c < 5 + kNumSeqViews) out.push_back ({ Command::Type::SetSeqView, 0, 0, 0, c - 5 });   // the screen
             else if (c == kSteps - 1) follow = ! follow;
             return;
 
@@ -960,7 +968,14 @@ void GridSurface::renderNote (const Project& proj, const Context& ctx, LedFrame&
         }
     };
 
-    for (int c = 0; c < kSteps; ++c)
+    const bool keys = launchpad::arpKeysPage (a, noteParam);
+    if (keys)
+        for (int r = 0; r < kRows - 1; ++r)
+            for (int c = 0; c < kSteps; ++c)
+                if (const int p = launchpad::arpKeyPitch (a, r, c, kSteps); p >= 0)
+                    set (f, c + 1, r, isArpKey (a, p) ? modeColour (ctx, a.mode) : ((p - a.key) % 12 + 12) % 12 == 0 ? kGuide : (uint8_t) Off);
+
+    for (int c = 0; c < kSteps && ! keys; ++c)
     {
         const int step = page * kSteps + c;
         if (step >= len) break;
@@ -978,7 +993,7 @@ void GridSurface::renderNote (const Project& proj, const Context& ctx, LedFrame&
                                                                   : noteParam == NoteParam::Gate ? n->gate : n->probability), false);
                 break;
             case NoteParam::Nudge:   if (! st.notes.empty()) bar (col, launchpad::noteValueLevel (noteParam, st.timingNudge), true); break;
-            case NoteParam::Ratchet: if (! st.notes.empty()) bar (col, launchpad::noteValueLevel (noteParam, (float) st.ratchetCount), false); break;
+            case NoteParam::Ratchet: if (n != nullptr) bar (col, launchpad::noteValueLevel (noteParam, (float) launchpad::shownRepeats (a, st, filter)), false); break;
             case NoteParam::Cond:
             {
                 const int lvl = launchpad::levelForCond (st.trig);
@@ -1003,7 +1018,7 @@ void GridSurface::renderNote (const Project& proj, const Context& ctx, LedFrame&
 
     for (int c = 0; c < launchpad::kNumNoteParams; ++c)
     {
-        const bool avail = (NoteParam) c != NoteParam::Slide || a.mode == Mode::Mono;
+        const bool avail = launchpad::noteParamAvailable (a, (NoteParam) c);
         set (f, c + 1, kRows - 1, ! avail ? Off : c == (int) noteParam ? White : kParamCols[c]);
     }
     if (a.mode == Mode::Drum && ! a.drum.lanes.empty())
@@ -1128,7 +1143,7 @@ void GridSurface::renderMenu (const Project& proj, const Context& ctx, LedFrame&
 
     for (int c = 0; c < launchpad::kNumNoteParams; ++c)
     {
-        const bool avail = (NoteParam) c != NoteParam::Slide || a.mode == Mode::Mono;
+        const bool avail = launchpad::noteParamAvailable (a, (NoteParam) c);
         set (f, c + 1, 2, ! avail ? Off : (view == GridView::Note && c == (int) noteParam) ? White : kParamCols[c]);
     }
     set (f, 10, 2, proj.chordAssistOn ? Green : Blue);
@@ -1146,6 +1161,7 @@ void GridSurface::renderMenu (const Project& proj, const Context& ctx, LedFrame&
     set (f, 1, 0, view == GridView::Step ? White : Green);
     set (f, 2, 0, view == GridView::Note ? White : Lime);
     set (f, 3, 0, view == GridView::Keys ? White : Magenta);
+    for (int v = 0; v < kNumSeqViews; ++v) set (f, 6 + v, 0, ctx.seqView == v ? White : Cyan);
     set (f, kSteps, 0, follow ? Lime : Off);
 }
 

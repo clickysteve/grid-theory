@@ -418,6 +418,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     : AudioProcessorEditor (&p),
       processor            (p),
       actGrid              (p.getProject(), p.getStateLock()),
+      seqViews             (p.getProject(), p.getStateLock(), p.getSequencer(), actGrid),
       blockView            (p.getProject(), p.getStateLock()),
       actsPanel            (p.getProject()),
       songView             (p.getProject(), p.getStateLock()),
@@ -545,7 +546,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
             ScopedStateLock sl (processor.getStateLock());
             processor.getProject().songModeEnabled = songButton.getToggleState();
         }
-        songView.setVisible (songButton.getToggleState());
+        showStrips();
         resized();                  // make room for / hide the Song strip
         processor.markStateDirty();
     };
@@ -561,7 +562,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
             ScopedStateLock sl (processor.getStateLock());
             processor.getProject().blockRegionVisible = blockButton.getToggleState();
         }
-        blockView.setVisible (blockButton.getToggleState());
+        showStrips();
         resized();                  // reclaim or restore the Block strip's row
         processor.markStateDirty();
     };
@@ -593,8 +594,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     songView.setActiveBlock (processor.getCurrentBlockIndex());
     songView.onSongChanged  = [this] { processor.markStateDirty(); };
     songView.onBeginEdit    = [this] { processor.pushUndoSnapshot(); };
-    songView.setVisible (processor.getProject().songModeEnabled);
-    blockView.setVisible (processor.getProject().blockRegionVisible);
+    showStrips();
 
     // Settings page — full-editor modal page, hidden by default. Clicking the
     // (now renamed) Settings button shows it; the panel calls onClose to hide.
@@ -633,8 +633,8 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
 
     // Vertical zoom for the pitched grids — fewer visible rows = taller
     // cells. Also reachable with Cmd+scroll directly on the grid.
-    zoomInBtn .onClick = [this] { actGrid.zoomRows (+1); };
-    zoomOutBtn.onClick = [this] { actGrid.zoomRows (-1); };
+    zoomInBtn .onClick = [this] { actGrid.zoomRows (+1); seqViews.repaint(); };
+    zoomOutBtn.onClick = [this] { actGrid.zoomRows (-1); seqViews.repaint(); };
 
     // ---- Inline ARP bar ----------------------------------------------------
     {
@@ -845,6 +845,41 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         actsPanel.repaint();
         processor.markStateDirty();
     };
+
+    for (int i = 0; i < gridtheory::kNumSeqViews; ++i)
+    {
+        auto& b = viewTabs[(size_t) i];
+        static const char* tips[] = { "Grid: every step in columns",
+                                      "Orbit: the pattern as rings, each as long as its own loop",
+                                      "Dive: the Song, a Block, an Act and one step on one sheet. Scroll to zoom",
+                                      "Ahead: what is about to play. Solid will sound, hollow will be skipped" };
+        b.setButtonText (gridtheory::seqViewName (i));
+        b.setTooltip (tips[i]);
+        b.setLookAndFeel (&sharedLF());
+        b.onClick = [this, i] { setSeqView ((gridtheory::SeqView) i); };
+        addAndMakeVisible (b);
+    }
+    dragBtn.setLookAndFeel (&sharedLF());
+    dragBtn.setTooltip ("What dragging a note up or down changes, in all four views");
+    dragBtn.onClick = [this] { buildDragMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&dragBtn)); };
+    addAndMakeVisible (dragBtn);
+    addChildComponent (seqViews);
+    seqViews.onBeginEdit   = [this] { processor.pushUndoSnapshot(); };
+    seqViews.onChanged     = [this] { processor.markStateDirty(); refreshInspector(); };
+    seqViews.onPickAct     = [this] (int i) { setCurrentAct (i); };
+    seqViews.onPickBlock   = [this] (int i)
+    {
+        if (i == processor.getCurrentBlockIndex()) return;
+        processor.setCurrentBlockIndex (i);
+        blockView.setCurrentBlockIndex (i);
+        actsPanel.setCurrentBlockIndex (i);
+    };
+    seqViews.onPreviewNote = [this] (int ch, int pitch, float vel) { if (auditionOn) processor.auditionNote (ch, pitch, vel); };
+    seqViews.onPress       = [this] (const juce::MouseEvent& e) { return tapMouse (e); };
+    seqViews.onSongCellMenu  = [this] (int cell, juce::Point<int> at)
+    { songView.buildCellMenu (cell).showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea ({ at.x, at.y, 1, 1 })); };
+    seqViews.onBlockCellMenu = [this] (int cell, juce::Point<int> at)
+    { blockView.buildCellMenu (cell).showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea ({ at.x, at.y, 1, 1 })); };
 
     actGrid.onChordStrip = [this] (int n) { openChords (n); };
     actGrid.onGridChanged = [this] { processor.markStateDirty(); refreshInspector(); };
@@ -1149,7 +1184,7 @@ bool GridTheoryEditor::keyPressed (const juce::KeyPress& k, juce::Component*)
 
             // Hold to rub notes out; the timer sees the key come up.
             case 'E':
-                if (! isModPageVisible()) { eraseKeyHeld = true; actGrid.setEraserArmed (true); }
+                if (actGrid.isVisible()) { eraseKeyHeld = true; actGrid.setEraserArmed (true); }
                 return true;
 
             // Hold to go round a few steps.
@@ -1174,6 +1209,7 @@ bool GridTheoryEditor::keyPressed (const juce::KeyPress& k, juce::Component*)
             toggleInspector();
             return true;
         }
+        if (k.isKeyCode (juce::KeyPress::escapeKey) && seqViews.isVisible() && seqViews.goOut()) return true;
         if (k.isKeyCode (juce::KeyPress::escapeKey) && (actGrid.hasSelection() || actGrid.getFocus().step >= 0))
         {
             actGrid.clearSelection();
@@ -1243,7 +1279,7 @@ GridTheoryEditor::~GridTheoryEditor()
                      &scaleBtn, &keyBtn, &rateBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
                      &modeConfigBtn, &valuesBtn, &actMenuBtn, &followBtn, &recButton, &arpLatchBtn, &chordAssistBtn,
-                     &makeBtn, &patternBtn, &moveBtn, &playBtn,
+                     &makeBtn, &patternBtn, &moveBtn, &playBtn, &dragBtn, &viewTabs[0], &viewTabs[1], &viewTabs[2], &viewTabs[3],
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
@@ -1286,15 +1322,95 @@ void GridTheoryEditor::setModPageVisible (bool shouldShow)
         // repaints its region at 60fps and there's no point burning that on
         // pixels nobody can see.
         actGrid.setVisible (false);
+        seqViews.setVisible (false);
     }
     else
     {
         lfoPanel.setVisible (false);
-        actGrid.setVisible (true);
+        actGrid.setVisible (seqViews.getView() == gridtheory::SeqView::Grid);
+        seqViews.setVisible (seqViews.getView() != gridtheory::SeqView::Grid);
     }
 
+    refreshViewBar();
     refreshRailTools();
     resized();
+}
+
+// ----------------------------------------------------------------------------
+// The four views of the sequence
+// ----------------------------------------------------------------------------
+
+void GridTheoryEditor::setSeqView (gridtheory::SeqView v)
+{
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        processor.getProject().seqView = (int) v;
+    }
+    if (isModPageVisible()) setModPageVisible (false);
+    if (seqViews.getView() != v) showSeqView();
+    processor.markStateDirty();
+}
+
+void GridTheoryEditor::showSeqView()
+{
+    using gridtheory::SeqView;
+    const auto v = (SeqView) juce::jlimit (0, gridtheory::kNumSeqViews - 1, processor.getProject().seqView);
+    eraseKeyHeld = false;
+    actGrid.setEraserArmed (false);
+    seqViews.setView (v);
+    showStrips();
+    if (isModPageVisible()) seqViews.setVisible (false);
+    else                    actGrid.setVisible (v == SeqView::Grid);
+    refreshViewBar();
+    layoutContent();
+    content.repaint();
+}
+
+// Dive has the Song and the Blocks in it, so the strips give it their room.
+void GridTheoryEditor::showStrips()
+{
+    const auto& p = processor.getProject();
+    const bool dive = seqViews.getView() == gridtheory::SeqView::Dive;
+    songView .setVisible (p.songModeEnabled && ! dive);
+    blockView.setVisible (p.blockRegionVisible && ! dive);
+}
+
+void GridTheoryEditor::refreshViewBar()
+{
+    const auto& p = processor.getProject();
+    const auto mode = p.acts[(size_t) processor.getCurrentActIndex()].mode;
+    for (int i = 0; i < gridtheory::kNumSeqViews; ++i)
+        viewTabs[(size_t) i].setToggleState (! isModPageVisible() && i == (int) seqViews.getView(), juce::dontSendNotification);
+    dragBtn.setButtonText (juce::String ("Drag: ") + gridtheory::dragValueName (gridtheory::dragValueFor (p, mode)));
+}
+
+void GridTheoryEditor::setDragValue (gridtheory::DragValue v)
+{
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        auto& p = processor.getProject();
+        const auto mode = p.acts[(size_t) processor.getCurrentActIndex()].mode;
+        if (mode == gridtheory::Mode::Mono || mode == gridtheory::Mode::Poly) p.dragPitched = (int) v;
+        else                                                                 p.dragDrum = (int) v;
+    }
+    refreshViewBar();
+    processor.markStateDirty();
+}
+
+juce::PopupMenu GridTheoryEditor::buildDragMenu()
+{
+    using namespace gridtheory;
+    const auto& p = processor.getProject();
+    const auto mode = p.acts[(size_t) processor.getCurrentActIndex()].mode;
+    const auto now = dragValueFor (p, mode);
+    juce::PopupMenu m;
+    m.addSectionHeader ("Dragging a note up or down changes its");
+    static const char* what[] = { "Pitch", "Level (how loud)", "Repeats inside the step", "Shape of the repeats (building up, dying away)", "Chance of playing" };
+    for (int i = 0; i < kNumDragValues; ++i)
+        if (dragOffered (mode, (DragValue) i))
+            m.addItem (what[i], true, (DragValue) i == now,
+                       [safe = juce::Component::SafePointer<GridTheoryEditor> (this), i] { if (safe != nullptr) safe->setDragValue ((DragValue) i); });
+    return m;
 }
 
 void GridTheoryEditor::refreshScaleAndKeyButtons()
@@ -1835,6 +1951,7 @@ void GridTheoryEditor::showValueStrip (bool show)
 {
     // In a small window with Song and Block open there is no room for it: say
     // so, rather than light a button that shows nothing.
+    if (show && ! actGrid.isVisible()) setSeqView (gridtheory::SeqView::Grid);     // it belongs to the grid
     if (show && ! actGrid.valueStripFits())
     {
         valuesBtn.setToggleState (false, juce::dontSendNotification);
@@ -1920,6 +2037,7 @@ void GridTheoryEditor::clearActNotes()
             s.ratchetSpan  = 1;
             s.pLocks.clear();
         }
+        processor.getProject().acts[(size_t) processor.getCurrentActIndex()].arp.extraKeys = {};
     }
     actGrid.repaint();
     processor.markStateDirty();
@@ -2110,12 +2228,11 @@ void GridTheoryEditor::refreshAfterProjectSwap()
     // Strip visibility. Both strips claim a horizontal band out of the main
     // area, so a change here moves the Act grid and needs a fresh layout pass;
     // when nothing moved, skip it (this runs off the 60Hz poll).
-    const bool songWanted  = proj.songModeEnabled;
-    const bool blockWanted = proj.blockRegionVisible;
-    const bool visibilityChanged = (songView .isVisible() != songWanted)
-                                || (blockView.isVisible() != blockWanted);
-    songView .setVisible (songWanted);
-    blockView.setVisible (blockWanted);
+    const bool songWas = songView.isVisible(), blockWas = blockView.isVisible();
+    showStrips();
+    const bool visibilityChanged = songView.isVisible() != songWas || blockView.isVisible() != blockWas;
+    // The view is a view: a project brings its own only when it is opened.
+    if ((int) seqViews.getView() != proj.seqView) showSeqView();
 
     refreshModeButtons();
     refreshScaleAndKeyButtons();
@@ -2161,6 +2278,7 @@ void GridTheoryEditor::refreshModeButtons()
     refreshVoicesPanel();
     refreshInspector();
     refreshFollowButton();
+    refreshViewBar();
 }
 
 // ----------------------------------------------------------------------------
@@ -2217,6 +2335,7 @@ bool GridTheoryEditor::transformAct (int actIdx, const std::function<void (gridt
         work.length = src.length;
         work.drum   = src.drum;
         work.gen    = src.gen;
+        work.arp    = src.arp;
         work.steps  = src.steps;
     }
 
@@ -2231,6 +2350,7 @@ bool GridTheoryEditor::transformAct (int actIdx, const std::function<void (gridt
         // and it defers freeing the old note vectors until `work` dies after
         // the lock has been released.
         std::swap (acts[(size_t) actIdx].steps, work.steps);
+        acts[(size_t) actIdx].arp.extraKeys = work.arp.extraKeys;
         proc.getProject().hasInteracted = true;
     }
 
@@ -2783,7 +2903,7 @@ void GridTheoryEditor::refreshInspector()
         d.hasStep   = true;
         d.step      = f.step;
         d.noteCount = (int) st.notes.size();
-        d.ratchet   = st.ratchetCount;
+        d.ratchet   = f.noteIdx >= 0 && f.noteIdx < (int) st.notes.size() ? gridtheory::noteRepeats (act.mode, st, st.notes[(size_t) f.noteIdx]) : st.ratchetCount;
         d.ratchetCurve = st.ratchetCurve;
         d.ratchetFade  = st.ratchetFade;
         d.ratchetPitch = st.ratchetPitch;
@@ -2867,8 +2987,7 @@ void GridTheoryEditor::applyInspectorEdit (gridtheory::InspectorPanel::Field fie
             case F::Ratchet:
             {
                 static const int kR[] = { 1, 2, 3, 4, 6, 8 };
-                st.ratchetCount = kR[juce::jlimit (0, 5, (int) v)];
-                if (st.ratchetCount == 1) st.ratchetSpan = 1;
+                setRepeats (st, act.mode == Mode::Drum && n != nullptr ? n->pitch : -1, kR[juce::jlimit (0, 5, (int) v)]);
                 break;
             }
             case F::RatchetCurve: st.ratchetCurve = (juce::int8) juce::jlimit (-100.0, 100.0, v); break;
@@ -3267,6 +3386,13 @@ void GridTheoryEditor::timerCallback()
                 if (a.canon[(size_t) i].on) m.canon[(size_t) i] = seq.getCanonStep (i);
         }
         actGrid.setVoiceMarks (m);
+    }
+    seqViews.tick();
+    actGrid.setSoundingPitch (seqViews.soundingPitch());
+    if (const auto m = actGrid.getMessage(); m != lastGridMessage)
+    {
+        lastGridMessage = m;
+        if (seqViews.isVisible() && m.isNotEmpty()) seqViews.say (m);
     }
     refreshDevelopPanel();
     performTick();
@@ -3773,24 +3899,38 @@ void GridTheoryEditor::layoutContent()
     // CHORD (assist) bar in Poly mode. One strip, mode decides the tenant.
     arpBarBounds = {};
     chordBarBounds = {};
+    viewBarBounds = bounds.removeFromTop (30);
+    const bool tight = viewBarBounds.getWidth() < 820;
+    auto stripLeft = viewBarBounds.reduced (12, 3);
+    {
+        auto tabs = stripLeft.removeFromRight (4 * (tight ? 54 : 62) + 3 * 3);
+        for (int i = 0; i < gridtheory::kNumSeqViews; ++i)
+        {
+            viewTabs[(size_t) i].setBounds (tabs.removeFromLeft (tight ? 54 : 62));
+            tabs.removeFromLeft (3);
+        }
+        stripLeft.removeFromRight (8);
+        dragBtn.setBounds (stripLeft.removeFromRight (tight ? 108 : 118));
+        stripLeft.removeFromRight (6);
+        stripLeft = stripLeft.reduced (0, 1);
+    }
     const auto stripMode = processor.getProject()
                                .acts[processor.getCurrentActIndex()].mode;
     if (stripMode == gridtheory::Mode::Arp)
     {
-        auto arpRow = bounds.removeFromTop (30);
-        arpBarBounds = arpRow;
-        auto r2 = arpRow.reduced (12, 4);
-        arpBarLabel  .setBounds (r2.removeFromLeft (36));
-        arpPatternBox.setBounds (r2.removeFromLeft (150)); r2.removeFromLeft (6);
-        arpRateBox   .setBounds (r2.removeFromLeft (78));  r2.removeFromLeft (6);
-        arpOctBox    .setBounds (r2.removeFromLeft (96));  r2.removeFromLeft (6);
-        arpLatchBtn  .setBounds (r2.removeFromLeft (60));
+        arpBarBounds = viewBarBounds;
+        auto r2 = stripLeft;
+        arpBarLabel  .setBounds (r2.removeFromLeft (tight ? 0 : 36));
+        const int gap = tight ? 3 : 6;
+        arpPatternBox.setBounds (r2.removeFromLeft (tight ? 106 : 140)); r2.removeFromLeft (gap);
+        arpRateBox   .setBounds (r2.removeFromLeft (70));  r2.removeFromLeft (gap);
+        arpOctBox    .setBounds (r2.removeFromLeft (92));  r2.removeFromLeft (gap);
+        arpLatchBtn  .setBounds (r2.removeFromLeft (52));
     }
     else if (stripMode == gridtheory::Mode::Poly)
     {
-        auto chordRow = bounds.removeFromTop (30);
-        chordBarBounds = chordRow;
-        auto r2 = chordRow.reduced (12, 4);
+        chordBarBounds = viewBarBounds;
+        auto r2 = stripLeft;
         chordBarLabel    .setBounds (r2.removeFromLeft (52));
         chordAssistBtn   .setBounds (r2.removeFromLeft (64)); r2.removeFromLeft (6);
         chordVoicingBox  .setBounds (r2.removeFromLeft (96)); r2.removeFromLeft (6);
@@ -3846,6 +3986,7 @@ void GridTheoryEditor::layoutContent()
     // so toggling it swaps one pane for the other with no reflow. Bounds are
     // kept in sync even while hidden so a resize behind it lands correctly.
     lfoPanel.setBounds (actGrid.getBounds());
+    seqViews.setBounds (actGrid.getBounds());
 
     // Settings page covers the whole editor — keep it sized in lockstep with
     // the editor so it tracks live resizes.

@@ -1351,6 +1351,29 @@ clear of its own offer chance (the note's) and conditions (the step's), `holdCho
 hold, so a note (or an assisted chord) can end on a later page. With chord assist a tap
 on a chord now clears on RELEASE, like any note. LinnStrument: none of this yet.
 
+Four views batch (v0.32.0): the tabs above the grid show ONE sequence as **Grid /
+Orbit / Dive / Ahead**, in every mode (`Project::seqView`, a view pref). Steve
+picked all four; the folding "Tall steps" idea was rejected, so Grid is a plain grid
+in the new style (`UI/NotePads.h`: repeats, chance and shape drawn in the note).
+**`Source/PatternEdit.h`** (pure) = what a click or drag does. RULE: every view and
+the pads edit through it (or `applyNoteParam`), never with code of their own.
+**`UI/SequenceViews.h/.cpp`** = Orbit, Dive and Ahead, one component over the grid's
+area; the editor calls `tick()`. Dive hides the Song / Block strips.
+**`Source/Forecast.h/.cpp`** runs a real Sequencer ahead for the Ahead view, so new
+playback features are in it for free.
+**DRAG chip** = what an up / down drag changes: `dragPitched` (Pitch by default) and
+`dragDrum`.
+**REPEATS PER DRUM**: `Note::repeats`; `ratchetCount` is still the step's. RULE: read
+with `noteRepeats` / `mostRepeats`, write with `setRepeats` (never `ratchetCount`).
+**ARP KEYS**: `ArpSettings::extraKeys` = keys in the arpeggio without a trigger
+(`arpKeys`, `toggleArpKey`, `toggleArpTrigger`). Removing a trigger keeps its key.
+**CONTROLLERS** (every Launchpad, LinnStrument, on-screen ones): NOTE > RATCHET is the
+chosen drum's own; NOTE > SLIDE is KEYS on an Arp Act (`noteParamAvailable`,
+`arpKeyPitch`); the screen's view = ACTS row 3, pads 3-4 (Launchpad) or the bottom
+MENU row, cells 6-9 (LinnStrument). Commands `ToggleArpKey`, `SetSeqView`.
+**TESTS**: UISnapshot scene `views`; pictures take `GT_VIEW=0..3`, `GT_DEPTH=0..3`,
+`GT_PLAY=<steps>`, `GT_RICH=1`. NOT tried in Logic or on hardware.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC

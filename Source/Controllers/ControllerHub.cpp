@@ -5,6 +5,7 @@
 #include "ControllerHub.h"
 #include "PadText.h"
 #include "../ActTools.h"
+#include "../PatternEdit.h"
 #include "../PluginProcessor.h"
 #include "../ChordTrack.h"
 #include "../SeqHelpers.h"
@@ -868,6 +869,7 @@ launchpad::Context ControllerHub::buildContext()
     c.canRedo      = processor.canRedo();
     c.seqOn        = proj.blockSequencerEnabled;
     c.songOn       = proj.songModeEnabled;
+    c.seqView      = proj.seqView;
     c.playBlockCell = (c.playing && c.seqOn && c.playingBlock == c.focusBlock) ? seq.getCurrentBlockCell() : -1;
     c.lfoLive      = c.playing && c.playingAct == c.focusAct;
     for (int i = 0; i < 4; ++i)
@@ -1165,7 +1167,30 @@ void ControllerHub::apply (const Command& c)
                 auto& notes = a.steps[(size_t) step].notes;
                 for (size_t i = 0; i < notes.size(); ++i)
                     if (notes[i].pitch == c.pitch) { notes.erase (notes.begin() + (long) i); break; }
+                // An arp's trigger goes, its key stays, as on the screen.
+                if (a.mode == Mode::Arp && ! isArpKey (a, c.pitch)) a.arp.setExtraKey (c.pitch, true);
             });
+            break;
+
+        case T::ToggleArpKey:
+        {
+            auto work = std::make_unique<Act>();
+            const auto& from = proj.acts[(size_t) act];
+            work->mode = from.mode; work->arp = from.arp; work->steps = from.steps;
+            if (from.mode != Mode::Arp || ! toggleArpKey (*work, c.pitch)) break;      // it needs at least one
+            edit (nullptr, [&] (Act& a) { std::swap (a.arp, work->arp); std::swap (a.steps, work->steps); });
+            if (isPadsHearNotes() && isArpKey (proj.acts[(size_t) act], c.pitch))
+                processor.auditionNote (juce::jlimit (1, 16, proj.acts[(size_t) act].midiChannel), c.pitch, 0.8f);
+            break;
+        }
+
+        case T::SetSeqView:
+        {
+            ScopedStateLock sl (lock);
+            proj.seqView = juce::jlimit (0, kNumSeqViews - 1, c.value);
+        }
+            processor.markStateDirty();
+            processor.bumpControllerEdit();
             break;
 
         case T::SetNoteLength:
@@ -1199,6 +1224,7 @@ void ControllerHub::apply (const Command& c)
                     s.ratchetSpan  = 1;
                     s.pLocks.clear();
                 }
+                a.arp.extraKeys = {};
             });
             break;
 
@@ -1715,6 +1741,7 @@ void ControllerHub::transformSteps (int actIdx, const std::function<void (Act&)>
         work->chord           = src.chord;
         work->steps           = src.steps;
         work->gen             = src.gen;
+        work->arp             = src.arp;
     }
 
     if (gen != nullptr) fn (*work);     // regenerate applies the locks itself
@@ -1728,6 +1755,7 @@ void ControllerHub::transformSteps (int actIdx, const std::function<void (Act&)>
     {
         ScopedStateLock sl (processor.getStateLock());
         std::swap (proj.acts[(size_t) actIdx].steps, work->steps);
+        proj.acts[(size_t) actIdx].arp.extraKeys = work->arp.extraKeys;
         if (gen != nullptr) adoptGenSettings (proj.acts[(size_t) actIdx], *gen);
         proj.hasInteracted = true;
     }

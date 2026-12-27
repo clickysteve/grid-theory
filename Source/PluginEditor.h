@@ -5,6 +5,7 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 #include "UI/ActGridComponent.h"
+#include "UI/SequenceViews.h"
 #include "UI/BlockComponent.h"
 #include "UI/ActsPanelComponent.h"
 #include "UI/SongComponent.h"
@@ -52,6 +53,9 @@ public:
     // MOD page (LFOs) — swaps in over the Act grid from the left rail. Public
     // so menus elsewhere can jump straight to it.
     void setModPageVisible (bool shouldShow);
+    void setSeqView (gridtheory::SeqView v);      // Grid / Orbit / Dive / Ahead
+    void setDragValue (gridtheory::DragValue v);  // what dragging a note changes
+    juce::PopupMenu buildDragMenu();
     // Snapshot tool: open Settings on a tab (3 = Display).
     // Twice the steps at half the length, same sound (GridSplit.h). Undoable.
     void splitCurrentAct();
@@ -107,6 +111,7 @@ public:
     void importForTest (const gridtheory::Take& t, int first, int parts) { putTakeInActs (t, first, parts, -1); }
 
     ActGridComponent& gridForSnapshot() { return actGrid; }
+    gridtheory::SequenceViews& viewsForTest() { return seqViews; }
     bool isInspectorVisible() const     { return inspector.isVisible(); }
 
     // UI scale (100%..150%) — persisted on the Project, applied as a
@@ -148,6 +153,7 @@ private:
     float lastAppliedUiScale = 1.0f;
 
     ActGridComponent    actGrid;
+    gridtheory::SequenceViews seqViews;     // Orbit, Dive and Ahead, in the grid's place
     BlockComponent      blockView;
     ActsPanelComponent  actsPanel;
     SongComponent       songView;
@@ -488,6 +494,16 @@ private:
     juce::TextButton chordAssistBtn { "Assist" };
     juce::ComboBox   chordVoicingBox, chordInversionBox;
     juce::Rectangle<int> chordBarBounds; // painted backdrop, set in layoutContent
+
+    // The other end of that strip, in every mode: the four views of the
+    // sequence, and what dragging a note up or down changes.
+    std::array<juce::TextButton, gridtheory::kNumSeqViews> viewTabs;
+    juce::TextButton dragBtn { "Drag" };
+    juce::Rectangle<int> viewBarBounds;
+    juce::String lastGridMessage;
+    void refreshViewBar();
+    void showSeqView();
+    void showStrips();                   // Song and Block, unless Dive shows them its own way
 
     // Top-bar / chip-row group furniture (captions + dividers) — geometry
     // captured during layoutContent, painted in paintContent.

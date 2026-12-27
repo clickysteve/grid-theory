@@ -444,7 +444,7 @@ private:
             linn.refresh();
             const auto& s = hub.getLinnSurface();
             juce::String view = s.isMenuShown() ? "MENU" : s.isNavHeld() ? "NAV" : s.getView() == linnstrument::GridView::Step ? "STEP"
-                              : s.getView() == linnstrument::GridView::Keys ? "KEYS" : "NOTE: " + juce::String (launchpad::noteParamName (s.getNoteParam()));
+                              : s.getView() == linnstrument::GridView::Keys ? "KEYS" : "NOTE: " + juce::String (s.noteTitle());
             if (view == viewShown) return;
             viewShown = view;
             hintShown = s.isMenuShown() ? "From the top: Acts, Blocks, mode and length, commands, generator, values, key, views. Hover a row for more."
@@ -480,7 +480,7 @@ private:
         const auto& s = hub.getSurface();
         juce::String view = launchpad::viewName (s.getView());
         if (s.getView() == launchpad::View::Note)
-            view << ": " << launchpad::noteParamName (s.getNoteParam());
+            view << ": " << s.noteTitle();
         if (s.getView() == launchpad::View::Keys)
             view << ": " << launchpad::keysLayoutLabel (s.getKeysLayout());
         if (s.getView() == launchpad::View::Mod)

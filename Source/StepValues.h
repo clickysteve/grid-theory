@@ -53,8 +53,7 @@ inline void applyNoteParam (GridStep& st, NoteParam p, int pitch, float v, bool 
         case NoteParam::Chance:   forNotes ([&] (Note& n) { n.probability = juce::jlimit (0.0f, 1.0f, v); }); break;
         case NoteParam::Nudge:    st.timingNudge = juce::jlimit (-nudgeLimit, nudgeLimit, v); break;
         case NoteParam::Ratchet:
-            st.ratchetCount = juce::jlimit (1, 8, (int) std::lround (v));
-            if (st.ratchetCount == 1) st.ratchetSpan = 1;
+            setRepeats (st, pitch, (int) std::lround (v));     // a pitch means a drum: that drum alone
             break;
         case NoteParam::Cond:     st.trig = launchpad::condForLevel ((int) std::lround (v)); break;
         case NoteParam::Slide:
@@ -77,7 +76,7 @@ inline std::optional<float> noteParamValue (const GridStep& st, NoteParam p, int
     const Note* n = nullptr;
     for (const auto& x : st.notes)
         if (pitch < 0 || x.pitch == pitch) { n = &x; break; }
-    if (isPerNoteParam (p) && n == nullptr) return {};
+    if ((isPerNoteParam (p) || (p == NoteParam::Ratchet && pitch >= 0)) && n == nullptr) return {};
     switch (p)
     {
         case NoteParam::Velocity: return n->velocity;
@@ -85,7 +84,7 @@ inline std::optional<float> noteParamValue (const GridStep& st, NoteParam p, int
         case NoteParam::Chance:   return n->probability;
         case NoteParam::Slide:    return n->slide ? 1.0f : 0.0f;
         case NoteParam::Nudge:    return st.timingNudge;
-        case NoteParam::Ratchet:  return (float) st.ratchetCount;
+        case NoteParam::Ratchet:  return (float) (n != nullptr && pitch >= 0 ? noteRepeats (Mode::Drum, st, *n) : mostRepeats (Mode::Drum, st));
         case NoteParam::Cond:     return (float) launchpad::levelForCond (st.trig);
         case NoteParam::Mute:     return st.muted ? 1.0f : 0.0f;
     }

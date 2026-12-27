@@ -214,7 +214,7 @@ inline juce::String describeStep (const Act& act, int step, int noteIdx, bool fo
     }
 
     // --- Repeats ---
-    if (const int r = pl.overrideRatchet ? pl.ratchet : st.ratchetCount; r > 1)
+    if (const int r = pl.overrideRatchet ? pl.ratchet : n != nullptr ? noteRepeats (act.mode, st, *n) : mostRepeats (act.mode, st); r > 1)
     {
         juce::String s = "Hits " + times (r);
         if (st.ratchetCurve != 0) s << (st.ratchetCurve > 0 ? ", speeding up" : ", slowing down");

@@ -74,6 +74,76 @@ void Sequencer::reset()
     if (controlNote >= 0 && ! controlDown[(size_t) controlNote]) controlNote = -1;
 }
 
+Sequencer::Whereabouts Sequencer::adopt (const Sequencer& live)
+{
+    reset();
+    pendingPanic.store (false);
+    sampleRate            = live.sampleRate;
+    samplesPerQuarter     = live.samplesPerQuarter;
+    currentSamplePosition = live.currentSamplePosition;
+    bars = live.bars;
+
+    const int act = live.activeActIndex.load();
+    editorFocusActIndex = act;
+    activeActIndex      = act;
+    // Only this Act runs here, so what Blocks or a key decided is an anchor.
+    hasNoteAnchor = live.hasNoteAnchor || live.blocksDrive();
+    noteAnchorPpq = actAnchorPpq = live.actAnchorPpq;
+
+    random            = live.random;
+    stepPrevFired     = live.stepPrevFired;
+    stepPlayCount     = live.stepPlayCount;
+    lanePlayCount     = live.lanePlayCount;
+    lanePrevFired     = live.lanePrevFired;
+    onceFiredSession  = live.onceFiredSession;
+    laneOnceFired     = live.laneOnceFired;
+    canonPrevFired    = live.canonPrevFired;
+    accumCount        = live.accumCount;
+    arpFireCounter    = live.arpFireCounter;
+    lastArpIdx        = live.lastArpIdx;
+    heardPitch        = live.heardPitch;
+    heardAny          = live.heardAny;
+    lastMonoPitch     = live.lastMonoPitch;
+    controlNote       = live.controlNote;
+    fillActive        = live.fillActive;
+    hostMods          = live.hostMods;
+    hostMods.act      = -1;
+    mods              = live.mods;
+    fxNow = live.fxNow; fxAct = live.fxAct; fxHolds = live.fxHolds;
+    fxSpeedNow = live.fxSpeedNow; fxFrom = live.fxFrom;
+    holdFx[0].store (live.getHoldFx());
+    lfoEngine.copyFrom (live.lfoEngine);
+    lfoActIndexLast = live.lfoActIndexLast;
+    ccLastRaw = live.ccLastRaw; ccLastAct = live.ccLastAct;
+    freshStart    = live.freshStart;
+    sectionPlayed = live.sectionPlayed;
+
+    wasPlayingLastBlock = wasPlayingAnySource = true;
+    lastPpqPosition = lastBlockStartPpq = live.lastPpqPosition;
+
+    Whereabouts w;
+    w.ppq = live.lastPpqPosition;
+    w.bpm = live.lastBpm.load();
+    w.actSteps = live.actStepPos.load();
+    w.sampleRate = live.sampleRate;
+    w.bars = live.bars;
+    w.looping = live.cycleOn; w.loopFrom = live.cycleFrom; w.loopTo = live.cycleTo;
+    return w;
+}
+
+void Sequencer::watchSkipped (const GridStep& step, const Act& act, int stepIdx, juce::uint32 laneMask, int sampleOffset)
+{
+    for (const auto& n : step.notes)
+        if (noteInLaneMask (act, n, laneMask))
+        {
+            watch->events.push_back ({ currentSamplePosition + sampleOffset,
+                                       (act.mode == Mode::Drum ? 1.0 : (double) juce::jmax (1, n.lengthSteps) * n.gate)
+                                           * samplesPerQuarter * 4.0 / juce::jmax (1, act.seqRateDivision),
+                                       n.velocity, stepIdx, n.pitch, n.pitch, 0, 1, false });
+            if (act.mode == Mode::Arp) break;       // one trigger, however many keys stand on it
+        }
+}
+
 // The section that began at the anchor ends here: remember how many times
 // round it went, so an Act that develops goes on from there.
 void Sequencer::bankPasses (double atPpq)
@@ -821,6 +891,7 @@ void Sequencer::playBlock (juce::MidiBuffer& outputMidi, int numSamples, juce::A
         ppqPosition = (double) midiSlaveClocks / 24.0;
     }
 
+    cycleOn = hostLooping; cycleFrom = hostLoopStart; cycleTo = hostLoopEnd;
     bars = grid;
     tsNum.store (grid.num, std::memory_order_relaxed);
     tsDen.store (grid.den, std::memory_order_relaxed);
@@ -1880,6 +1951,7 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
 
     if (step.muted || evalStep.notes.empty())
     {
+        if (watch != nullptr) watchSkipped (step, act, sIdx, kAllLanesMask, sampleOffset);
         stepPrevFired[sIdx] = false;
         return;
     }
@@ -1914,6 +1986,7 @@ void Sequencer::onActStepAdvance (int rawStep, juce::uint32 laneMask, LaneClock 
     ctx.raw = rawStep;
     ctx.ticks = here.ticks;
     ctx.otherwise = ! fires;
+    if (! fires && watch != nullptr) watchSkipped (evalStep, act, sIdx, kAllLanesMask, sampleOffset);
     if (! fires && ! readStepFx (evalStep).hasElse) return;
     fireStep (evalStep, act, sIdx, kAllLanesMask, sampleOffset, midi, 1.0, ctx);
 }
@@ -1987,6 +2060,7 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, int rawStep, juce::uint
 
     if (! anyNote)
     {
+        if (watch != nullptr) watchSkipped (step, act, sIdx, laneMask, sampleOffset);
         for (int bit = 0; bit <= kOrphanLaneBit; ++bit)
             if ((laneMask >> bit) & 1u) lanePrevFired[(size_t) bit][(size_t) sIdx] = false;
         return;
@@ -2070,7 +2144,9 @@ void Sequencer::fireLaneGroup (const Act& act, int sIdx, int rawStep, juce::uint
 
     if (firedMask != 0)
         fireStep (step, act, sIdx, firedMask, sampleOffset, midi, stepScale, ctx);
-    if (const juce::uint32 rest = laneMask & ~firedMask; rest != 0 && readStepFx (step).hasElse)
+    const juce::uint32 rest = laneMask & ~firedMask;
+    if (rest != 0 && watch != nullptr) watchSkipped (step, act, sIdx, rest, sampleOffset);
+    if (rest != 0 && readStepFx (step).hasElse)
     {
         ctx.otherwise = true;
         fireStep (step, act, sIdx, rest, sampleOffset, midi, stepScale, ctx);
@@ -2214,8 +2290,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     const float strum      = juce::jlimit (-1.0f, 1.0f, (pl.overrideStrum ? pl.strum : 0.0f)
                                            + lfoEngine.internalModValue (act, lfoActIdx, lfo_target::strum));
 
-    int ratchet = juce::jlimit (1, 8,
-                                (pl.overrideRatchet ? pl.ratchet : step.ratchetCount) + lfoRatchet);
+    auto ratchetFor = [&] (int count) { return juce::jlimit (1, 8, (pl.overrideRatchet ? pl.ratchet : count) + lfoRatchet); };
     // Arp rate — user picks an absolute musical division (e.g. 1/16, 1/8T).
     // The engine works in "fires per step", so derive the multiplier from
     // the ratio of arp rate to step rate. If the arp rate is slower than
@@ -2224,7 +2299,8 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
     // pick an arp rate ≥ step rate which is what musically makes sense.
     int arpRateMul = (act.mode == Mode::Arp) ? arpRateMultiplier (act) : 1;
     const int stepTicks = ctx.ticks > 0 ? ctx.ticks : ticksOfStep (act, stepIdx);
-    int totalFires = ratchet * arpRateMul * (act.mode == Mode::Arp ? stepTicks : 1);
+    const int firesPerRepeat = arpRateMul * (act.mode == Mode::Arp ? stepTicks : 1);
+    const int mostFires = ratchetFor (mostRepeats (act.mode, step)) * firesPerRepeat;
     const int ratchetSpan = ratchetSpanOf (act, step, juce::jlimit (0, 63, stepIdx), pl.overrideRatchet);
     double stepPpq     = 4.0 / (double) juce::jmax (1, act.seqRateDivision)
                        * juce::jlimit (0.25, 4.0, stepScale) / fxSpeedNow;
@@ -2400,13 +2476,15 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
         lastProgram[(size_t) channel] = pl.program;
     }
     bool shapeSent = false;
-
-    for (int r = 0; r < totalFires; ++r)
+    auto skipped = [&] (const Note& n, int r)
     {
-        // Later repeats go through the event queue: they are spaced in
-        // musical time and usually belong to a later buffer.
-        const RatchetHit hit = ratchetShapeAt (step, r, totalFires, ratchetSpan);
+        if (watch != nullptr && r == 0)
+            watch->events.push_back ({ currentSamplePosition + sampleOffset, stepSamples * (act.mode == Mode::Drum ? 1.0 : juce::jmax (1, n.lengthSteps) * n.gate),
+                                       n.velocity, sIdx, n.pitch, n.pitch, 0, 1, false });
+    };
 
+    for (int r = 0; r < mostFires; ++r)
+    {
         bool firedThisRatchet = false;
 
         for (const auto& written : step.notes)
@@ -2416,11 +2494,17 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
             if (arpSingleTrigger && firedThisRatchet) break;
             // Polymeter: this fire only carries the lanes in laneMask.
             if (! noteInLaneMask (act, n, laneMask)) continue;
+            // Each drum of a step has its own number of repeats.
+            const int totalFires = ratchetFor (noteRepeats (act.mode, step, written)) * firesPerRepeat;
+            if (r >= totalFires) continue;
+            // Later repeats go through the event queue: they are spaced in
+            // musical time and usually belong to a later buffer.
+            const RatchetHit hit = ratchetShapeAt (step, r, totalFires, ratchetSpan);
             // Per-note probability roll — independent per note within a step,
             // so a 100% kick can coexist with a 30% snare ghost on the same
             // column. An LFO routed at "probability" biases the roll up or
             // down. Skip emitting this note if the roll fails.
-            if (! densityKeeps (act, sIdx, n.velocity, mods.density)) continue;
+            if (! densityKeeps (act, sIdx, n.velocity, mods.density)) { skipped (written, r); continue; }
             const float effProb = juce::jlimit (0.0f, 1.0f, (maybeChance (pl.chance >= 0.0f ? pl.chance : n.probability, mods.maybe) + lfoProb) * mods.chance);
             // Locked chance: this note's pass (its lane's counter in a
             // polymetric Act) picks a repeatable roll; each ratchet sub-fire
@@ -2446,6 +2530,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                     : random.nextFloat();
                 if (roll > effProb)
                 {
+                    skipped (written, r);
                     if (otherwise || ! fx.hasElse) continue;
                     otherwise = true;
                 }
@@ -2472,6 +2557,7 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                 for (auto& r : resolveScratch)
                     r.pitch = followPitch (r.pitch, act, chordNow, act.chordFollow);
             const auto& pitches = resolveScratch;
+            if (pitches.empty()) skipped (written, r);        // a muted drum
             // In Arp mode with a walking pattern, the visual lengthSteps of
             // a placed note describes how many arp TRIGGERS it should produce
             // (one per covered column) — not the gate of a single note. So
@@ -2563,6 +2649,10 @@ void Sequencer::fireStep (const GridStep& step, const Act& act, int stepIdx,
                     const int emitPitch = juce::jlimit (0, 127, keyChange.apply (shiftDegrees (res.pitch, act, degrees + (pitched ? nh.degrees : 0))
                                                                                  + totalSemiOffset));
                     const bool slides = applySlide && nh.last;
+                    if (watch != nullptr && h == 0)
+                        watch->events.push_back ({ currentSamplePosition + sampleOffset + (int64_t) std::llround (at * stepSamples),
+                                                   hold * stepSamples, v, sIdx, written.pitch,
+                                                   juce::jlimit (0, 127, shiftDegrees (res.pitch, act, degrees)), r, totalFires, true });
                     emitNote (emitChan, emitPitch, juce::jlimit (0.0f, 1.0f, v * nh.vel), nh.hold * stepSamples, sampleOffset,
                               (at + nh.at) * stepSamples, midi, slides,
                               slides && nHits == 1 && act.slideStyle == kSlideBend

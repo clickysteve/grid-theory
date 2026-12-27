@@ -148,6 +148,9 @@ struct Note
     float gate        = 0.5f;   // fraction of a single step's duration (gate tail)
     bool  slide       = false;  // Mono mode only — legato/portamento to next note
     bool  pinned      = false;  // generators and random tools leave it alone (applyGenLocks)
+    // Drum mode only: this drum's own repeats, 0 = as many as the step
+    // (GridStep::ratchetCount). Read it through noteRepeats(). Sits in padding.
+    juce::int8 repeats = 0;
 
     // How many grid columns this note OCCUPIES. 1 = a single step, N = spans
     // N steps with no retrigger — note-on at the starting step, note-off
@@ -375,6 +378,18 @@ struct ArpSettings
     // 1/16 grid with 1/16 arp produces one fire per step (no sub-stepping).
     // Default 16 (1/16) lines up with the default grid rate for a 1:1 feel.
     int rateDivision       = 16;
+
+    // Keys that are in the arpeggio without standing on a step: one bit per
+    // MIDI note. The notes on the grid are keys too (ArpHelpers.h).
+    std::array<juce::uint64, 2> extraKeys { { 0, 0 } };
+    bool hasExtraKey (int p) const { return p >= 0 && p < 128 && ((extraKeys[(size_t) (p >> 6)] >> (p & 63)) & 1u) != 0; }
+    void setExtraKey (int p, bool on)
+    {
+        if (p < 0 || p > 127) return;
+        const juce::uint64 bit = (juce::uint64) 1 << (p & 63);
+        auto& w = extraKeys[(size_t) (p >> 6)];
+        w = on ? (w | bit) : (w & ~bit);
+    }
 };
 
 enum class ChordVoicing   { Triad, Seventh, Ninth, Eleventh, Thirteenth, Sus2, Sus4 };
@@ -427,6 +442,38 @@ struct GridStep
     // undoable rather than re-rolled every pass.
     float              timingNudge = 0.0f;
 };
+
+// How often a note hits in its step, before locks and LFOs. Drums on one step
+// can each repeat on their own; everything else repeats as a step.
+inline int noteRepeats (Mode mode, const GridStep& step, const Note& n)
+{
+    return juce::jlimit (1, 8, mode == Mode::Drum && n.repeats > 0 ? (int) n.repeats : step.ratchetCount);
+}
+
+inline int mostRepeats (Mode mode, const GridStep& step)
+{
+    int most = step.notes.empty() || mode != Mode::Drum ? juce::jlimit (1, 8, step.ratchetCount) : 1;
+    for (const auto& n : step.notes) most = juce::jmax (most, noteRepeats (mode, step, n));
+    return most;
+}
+
+// Sets the repeats of one drum (pitch >= 0, Drum mode), or of the whole step.
+inline void setRepeats (GridStep& step, int pitch, int count)
+{
+    count = juce::jlimit (1, 8, count);
+    if (pitch >= 0)
+        for (auto& n : step.notes) { if (n.pitch == pitch) n.repeats = (juce::int8) count; }
+    else
+    {
+        step.ratchetCount = count;
+        for (auto& n : step.notes) n.repeats = 0;
+    }
+    // A split step's repeats fill more than one column (GridSplit.h), a plain
+    // hit does not.
+    bool any = step.ratchetCount > 1;
+    for (const auto& n : step.notes) any = any || n.repeats > 1;
+    if (! any) step.ratchetSpan = 1;
+}
 
 // ---------------------------------------------------------------------------
 // Act (one 16-step pattern in its chosen mode)
@@ -878,7 +925,12 @@ struct Project
     float uiScale = 1.0f;
     // Vertical zoom for pitched grids (Mono/Poly/Arp): how many scale rows
     // are visible at once. Fewer rows = taller cells. 8 .. 21.
-    int   pitchedVisibleRows = 21;
+    int   pitchedVisibleRows = 15;      // two octaves
+    // Which view of the sequence is open (SeqView), and what dragging a note
+    // up or down changes (DragValue) in Mono / Poly and in Drum / Arp.
+    int   seqView     = 0;
+    int   dragPitched = 0;
+    int   dragDrum    = 1;
 
     // ---- Chord assist (Poly mode) ----
     // When on, a left-click in Poly stamps a diatonic chord — thirds stacked

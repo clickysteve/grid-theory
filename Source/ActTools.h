@@ -19,6 +19,7 @@ inline void emptyAct (Act& a)
     for (auto& s : a.steps) s = GridStep{};
     for (auto& mode : a.modeStash) for (auto& s : mode) s = GridStep{};
     for (auto& l : a.ccLanes) l = CcLane{};
+    a.arp.extraKeys = { { 0, 0 } };
 }
 
 inline bool inScale (Scale scale, int key, int pitch)
@@ -74,6 +75,10 @@ inline void setKeyAndScale (Act& a, int key, Scale scale, bool moveNotes)
         if (keepsScalePitches (a.mode)) move (a.steps);
         for (auto m : { Mode::Mono, Mode::Poly, Mode::Arp })
             if (m != a.mode) move (a.modeStash[(size_t) m]);
+        const auto was = a.arp;
+        a.arp.extraKeys = { { 0, 0 } };
+        for (int p = 0; p < 128; ++p)
+            if (was.hasExtraKey (p)) a.arp.setExtraKey (pitchInNewScale (p, a.scale, a.key, scale, key), true);
     }
     a.key = key;
     a.scale = scale;

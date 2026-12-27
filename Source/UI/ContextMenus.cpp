@@ -586,9 +586,18 @@ juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplySte
     menu.addSectionHeader ("How");
     {
         juce::PopupMenu m;
+        // On a drum's hit: that drum alone. Elsewhere: the whole step.
+        const bool own = drum && std::any_of (st.notes.begin(), st.notes.end(), [&] (const Note& n) { return n.pitch == notePitch; });
+        int now = mostRepeats (act.mode, st);
+        if (own) for (const auto& n : st.notes) if (n.pitch == notePitch) now = noteRepeats (act.mode, st, n);
+        const int most = mostRepeats (act.mode, st);
+        if (own) m.addSectionHeader (noteName (act, notePitch));
         for (int r : { 1, 2, 3, 4, 6, 8 })
-            b.item (m, juce::String::fromUTF8 ("\xc3\x97") + juce::String (r), st.ratchetCount == r,      // × = U+00D7
-                    [r] (GridStep& s) { s.ratchetCount = r; if (r == 1) s.ratchetSpan = 1; });
+            b.item (m, juce::String::fromUTF8 ("\xc3\x97") + juce::String (r), now == r,      // × = U+00D7
+                    [r, p = own ? notePitch : -1] (GridStep& s) { setRepeats (s, p, r); });
+        if (own && st.notes.size() > 1)
+            b.item (m, "Every drum on this step: " + juce::String::fromUTF8 ("\xc3\x97") + juce::String (now), false,
+                    [now] (GridStep& s) { setRepeats (s, -1, now); });
         m.addSeparator();
         m.addSectionHeader ("Shape");
         struct Shape { const char* name; int curve, fade, pitch; };
@@ -607,8 +616,8 @@ juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplySte
                         s.ratchetCurve = (juce::int8) sh.curve;
                         s.ratchetFade  = (juce::int8) sh.fade;
                         s.ratchetPitch = (juce::int8) sh.pitch;
-                    }, st.ratchetCount > 1);
-        menu.addSubMenu ("Ratchet", m, true, nullptr, st.ratchetCount > 1);
+                    }, most > 1);
+        menu.addSubMenu ("Ratchet", m, true, nullptr, most > 1);
     }
     if (pitched || drum)
     {

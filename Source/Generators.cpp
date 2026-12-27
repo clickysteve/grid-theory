@@ -938,6 +938,7 @@ void generateAct (Act& act, const GenSettings& settings, const ChordMap* chords)
         }
         return;
     }
+    if (act.mode == Mode::Arp) act.arp.extraKeys = { { 0, 0 } };      // the new line brings its own keys
     if (act.mode == Mode::Poly && settings.melRole == kRoleChords) { generateChords (act, settings); return; }
 
     if (settings.melRole == kRoleShapes) { generateShapes (act, settings); return; }
@@ -980,7 +981,7 @@ juce::uint64 stepsSignature (const std::array<GridStep, 64>& steps)
             mix ((juce::uint64) (juce::int64) n.pitch);
             mixF (n.velocity); mixF (n.gate); mixF (n.probability);
             mix ((juce::uint64) (juce::int64) n.lengthSteps);
-            mix ((juce::uint64) ((n.slide ? 1 : 0) | (n.pinned ? 2 : 0)));
+            mix ((juce::uint64) ((n.slide ? 1 : 0) | (n.pinned ? 2 : 0) | ((n.repeats & 0xFF) << 2)));
             mix ((juce::uint64) (juce::int64) n.chordVoicingOverride);
             mix ((juce::uint64) (juce::int64) n.chordOctaveOverride);
         }
@@ -1078,6 +1079,7 @@ void applyGenLocks (Act& act, const std::array<GridStep, 64>& before,
                 {
                     n.velocity = feel.velocity;   n.gate = feel.gate;
                     n.slide = feel.slide;         n.lengthSteps = feel.lengthSteps;
+                    n.repeats = feel.repeats;
                     n.probability = feel.probability;
                 }
             }

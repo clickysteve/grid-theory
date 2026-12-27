@@ -9,6 +9,7 @@
 #include "SongTools.h"
 #include "InstrumentProfiles.h"
 #include "Sequencer.h"
+#include "Forecast.h"
 #include "PatternHelpers.h"
 #include "ChordTrack.h"
 #include "ActVoices.h"
@@ -18,9 +19,11 @@
 #include "Develop.h"
 #include "Generators.h"
 #include "GridSplit.h"
+#include "ActTools.h"
 #include <iostream>
 #include <map>
 #include <memory>
+#include <set>
 
 using namespace gridtheory;
 
@@ -2361,6 +2364,8 @@ int main (int argc, char** argv)
                 if (mode != Mode::Drum && r.nextInt (4) == 0) n.lengthSteps = 1 + r.nextInt (3);
             }
             if (r.nextInt (4) == 0) a.steps[(size_t) s].ratchetCount = 2 + r.nextInt (3);
+            if (mode == Mode::Drum && r.nextInt (3) == 0)
+                for (auto& n : a.steps[(size_t) s].notes) n.repeats = (juce::int8) r.nextInt (6);
             if (s > 0 && r.nextInt (4) == 0) a.steps[(size_t) s].timingNudge = r.nextFloat() * 0.8f - 0.4f;
         }
         a.drum.lanes.clear();
@@ -3385,6 +3390,150 @@ int main (int argc, char** argv)
         h.runToPpq (h.ph.ppq + 0.01);
         CHECK (h.seq.getActiveActIndex() == 2 && h.seq.getCurrentBlockCell() == 2 && h.seq.getCurrentActStep() == 4,
                "cycle back into bar 3: Act " << h.seq.getActiveActIndex() << " cell " << h.seq.getCurrentBlockCell() << " step " << h.seq.getCurrentActStep());
+    }
+
+    // --- 81. Each drum of a step repeats on its own ------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Drum, 4);
+        a.drum.lanes.clear();
+        for (int n : { 36, 38, 42 }) { DrumLane l; l.midiNote = n; a.drum.lanes.push_back (l); }
+        put (a, 0, 36); put (a, 0, 42).repeats = 4; put (a, 2, 38);
+        auto count = [&] { std::map<int, int> m; for (const auto& n : playLive (*p, 0.95, 512)) ++m[n.pitch]; return m; };
+        CHECK (count() == (std::map<int, int> { { 36, 1 }, { 38, 1 }, { 42, 4 } }), "a hat rolls over one kick");
+        const auto v = playLive (*p, 0.95, 64);
+        CHECK (v.size() == 6 && std::abs (v[2].on - 0.0625) < 0.0005 && std::abs (v[4].on - 0.1875) < 0.0005, "evenly over the step");
+        checkExportMatches (*p, 0.95, "a hat rolls over one kick");
+        a.steps[0].ratchetCount = 2;
+        CHECK (count()[36] == 2 && count()[42] == 4, "a drum without its own follows the step");
+        a.drum.lanes[2].length = 3;
+        checkExportMatches (*p, 0.95, "the same, lanes of different lengths");
+        a.drum.lanes[2].length = 0;
+        const auto before = playLive (*p, 0.95, 512);
+        CHECK (splitSteps (a) && noteDifference (before, playLive (*p, 0.95, 512), 0.001, 0.002).empty(), "split steps keep every drum's repeats");
+        lock (a, 0, plock_id::ratchet, 3.0f);
+        CHECK (count()[36] == 3 && count()[42] == 3, "a ratchet lock is for all of them");
+        setRepeats (a.steps[0], 42, 1); setRepeats (a.steps[0], -1, 1);
+        CHECK (a.steps[0].ratchetSpan == 1 && mostRepeats (Mode::Drum, a.steps[0]) == 1, "back to single hits");
+    }
+
+    // --- 82. Arp keys that stand on no step ---------------------------------------
+    {
+        auto p = std::make_unique<Project>();
+        auto& a = soloAct (*p, Mode::Arp, 4);
+        a.arp.octaveRange = 1;
+        for (int s = 0; s < 4; ++s) put (a, s, 60);
+        a.arp.setExtraKey (64, true); a.arp.setExtraKey (67, true);
+        CHECK (ons (*p, 1.0) == "0.00:60 0.25:64 0.50:67 0.75:60 ", "extra keys are in the arpeggio: " + ons (*p, 1.0));
+        for (auto pat : { ArpPattern::AsPlaced, ArpPattern::Down, ArpPattern::Converge })
+        { a.arp.pattern = pat; checkExportMatches (*p, 0.95, "extra keys"); }
+        setKeyAndScale (a, 0, Scale::NaturalMinor, true);
+        CHECK (a.arp.hasExtraKey (63) && ! a.arp.hasExtraKey (64) && a.arp.hasExtraKey (67), "they move with the scale");
+        emptyAct (a);
+        CHECK (! a.arp.hasExtraKey (67), "and go when the Act is cleared");
+    }
+
+    // --- 83. The look ahead says what then plays ------------------------------------
+    for (int seed = 0; seed < 90 * more; ++seed)
+    {
+        if (notMine (seed)) continue;
+        juce::Random r (8300 + seed);
+        auto store = std::make_unique<Harness>();
+        auto& h = *store;
+        const Mode modes[] { Mode::Mono, Mode::Poly, Mode::Drum, Mode::Arp };
+        const Mode mode = modes[seed % 4];
+        auto& a = soloAct (h.project, mode, 5 + r.nextInt (12));
+        const bool blocks = r.nextInt (3) == 0;
+        h.project.songModeEnabled = false; h.project.blockSequencerEnabled = blocks;
+        h.project.blocks[0].length = 1; h.project.blocks[0].cells[0].actIndex = 0;
+        a.microTiming = r.nextBool() ? r.nextFloat() : 0.0f;
+        const int kit[] { 36, 38, 42, 46 };
+        for (int s = 0; s < a.length; ++s)
+        {
+            if (r.nextInt (3) == 0) continue;
+            const int count = mode == Mode::Mono ? 1 : 1 + r.nextInt (3);
+            for (int k = 0; k < count; ++k)
+            {
+                const float vel = 0.3f + 0.6f * r.nextFloat();
+                auto& n = put (a, s, mode == Mode::Drum ? kit[k] : 48 + 7 * k + r.nextInt (7), vel);
+                n.gate = 0.2f + 0.7f * r.nextFloat();
+                if (r.nextInt (3) == 0) n.probability = 0.5f;
+                if (mode == Mode::Drum) n.repeats = (juce::int8) juce::jmax (0, r.nextInt (6) - 2);
+            }
+            auto& st = a.steps[(size_t) s];
+            if (r.nextInt (5) == 0) { st.trig.type = TrigConditionType::Percent; st.trig.percent = 50.0f; }
+            else if (r.nextInt (5) == 0) { st.trig.type = TrigConditionType::Ratio; st.trig.ratioN = 1; st.trig.ratioM = 2; }
+        }
+        a.drum.lanes.clear();
+        for (int note : kit) { DrumLane l; l.midiNote = note; a.drum.lanes.push_back (l); }
+        if (mode == Mode::Drum && r.nextBool()) { a.drum.lanes[0].length = 3; a.drum.lanes[1].rateNum = 3; a.drum.lanes[1].rateDen = 2; }
+        if (mode == Mode::Drum && r.nextInt (3) == 0) a.drum.lanes[3].muted = true;
+        if (mode == Mode::Arp) a.arp.pattern = (ArpPattern) r.nextInt (9);
+        if (r.nextInt (3) == 0) { a.chanceSeed = 77; a.chanceLoop = 2; }
+        if (r.nextInt (3) == 0) a.velocityJitter = 0.4f;
+        if (r.nextInt (3) == 0) a.motion.drift = 0.5f;
+        if (r.nextInt (3) == 0) { a.lfos[0].depth = 0.4f; a.lfos[0].internalTargetParamID = lfo_target::probability; }
+
+        h.start();
+        const double one = 512.0 / 22050.0;
+        h.runToPpq ((blocks ? 0.3 : 1.0 + r.nextInt (300) * 0.01));
+        const double from = h.ph.ppq;
+        StateLockType lock;
+        Forecast ahead;
+        const double steps = blocks ? 8.0 : 24.0;
+        ahead.run (h.seq, h.project, lock, 0, steps);
+        // By time, pitch and loudness against what the live one goes on to play.
+        std::vector<std::string> said, did;
+        auto line = [] (double at, int pitch) { return std::to_string (juce::roundToInt (at * 200.0)) + ":" + std::to_string (pitch); };
+        const double lastly = steps / 4.0 - 0.2;
+        int silent = 0;
+        for (const auto& n : ahead.notes())
+        {
+            const double at = (n.at - ahead.from()) / 4.0;
+            if (! n.plays) { ++silent; continue; }
+            if (at > 0.02 && at < lastly) said.push_back (line (at, n.shown));
+        }
+        while (h.ph.ppq < from + lastly + 0.3)
+        {
+            const double base = h.ph.ppq - from;
+            h.out.clear();
+            h.seq.setCurrentBlockIndex (0);
+            h.seq.processBlock (h.out, 512, &h.ph, 0.0, false, h.in, nullptr);
+            for (const auto meta : h.out)
+                if (meta.getMessage().isNoteOn())
+                {
+                    const double at = base + meta.samplePosition / 22050.0;
+                    if (at > 0.02 && at < lastly) did.push_back (line (at, meta.getMessage().getNoteNumber()));
+                }
+            h.ph.ppq += one;
+        }
+        // The first moment may hold repeats booked before the look ahead began.
+        std::set<std::string> a1 (said.begin(), said.end()), b1 (did.begin(), did.end());
+        std::string missing, extra;
+        auto near = [] (const std::set<std::string>& s, const std::string& x)
+        {
+            const auto c = x.find (':');
+            const int t = std::stoi (x.substr (0, c));
+            for (int d = -1; d <= 1; ++d) if (s.count (std::to_string (t + d) + x.substr (c)) > 0) return true;
+            return false;
+        };
+        for (const auto& x : a1) if (! near (b1, x)) extra += " " + x;
+        for (const auto& x : b1) if (! near (a1, x) && std::stoi (x) > 50) missing += " " + x;
+        CHECK (extra.empty() && missing.empty() && ahead.isLive(), "look ahead, seed " + std::to_string (seed) + ": said but not played" + extra + "; played but not said" + missing);
+    }
+    {
+        Harness h;                                      // stopped: from the top
+        auto& a = soloAct (h.project, Mode::Mono, 4);
+        for (int s = 0; s < 4; ++s) put (a, s, 60 + s);
+        a.steps[2].muted = true;
+        a.steps[3].trig.type = TrigConditionType::Ratio; a.steps[3].trig.ratioN = 1; a.steps[3].trig.ratioM = 2;
+        StateLockType lock;
+        Forecast ahead;
+        ahead.run (h.seq, h.project, lock, 0, 7.5);
+        std::string got;
+        for (const auto& n : ahead.notes())
+            if (n.at < 7.9) got += std::to_string (juce::roundToInt (n.at)) + (n.plays ? "+" : "-") + std::to_string (n.shown) + " ";
+        CHECK (got == "0+60 1+61 2-62 3+63 4+60 5+61 6-62 7-63 " && ! ahead.isLive(), "look ahead while stopped: " + got);
     }
 
     if (failures == 0) { std::cout << "all sequencer song tests passed\n"; return 0; }

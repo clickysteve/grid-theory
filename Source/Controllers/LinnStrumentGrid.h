@@ -206,6 +206,8 @@ public:
     void setFollowing (bool on) { follow = on; }
     int  getPage() const      { return page; }
     NoteParam getNoteParam() const { return noteParam; }
+    // What NOTE is showing: SLIDE is KEYS on an Arp Act.
+    const char* noteTitle() const { return arpShown && noteParam == NoteParam::Slide ? "KEYS" : launchpad::noteParamName (noteParam); }
     int  getNoteLane() const  { return noteLane; }
 
     // Per tick, before handle / render: recentres on Act changes, follows
@@ -256,6 +258,7 @@ private:
     std::vector<Hold> holds;
     std::array<bool, kRows * kMaxCols> pressed {};
     NoteParam noteParam = NoteParam::Velocity;
+    bool arpShown = false;
     int  noteLane = 0;
     int  actHold = -1;                   // MENU: Act held (copy source)
 

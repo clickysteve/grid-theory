@@ -105,7 +105,7 @@ public:
         if (s.isMenuShown())
         {
             static const char* const what[] = {
-                "Views: steps, values, keys. The last cell follows the playhead", "Key, and the scale on the right",
+                "Views: steps, values, keys, then what the screen shows (Grid, Orbit, Dive, Ahead). The last cell follows the playhead", "Key, and the scale on the right",
                 "What the value view shows, then chord assist",
                 "Generate, Vary and other changes, then how the Act follows the chords, and the octave",
                 "Undo, redo, double, halve, SEQ, Song, Fill, Mute, clear, and starting a new pattern",

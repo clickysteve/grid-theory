@@ -65,6 +65,19 @@ public:
     float displayPhase (int actIndex, int lfoIndex) const;
     float displayValue (int actIndex, int lfoIndex) const;
 
+    // The same phases and followers as another engine (Forecast.h).
+    void copyFrom (const LFOEngine& o)
+    {
+        for (size_t a = 0; a < runtime.size(); ++a)
+            for (size_t i = 0; i < runtime[a].size(); ++i)
+            {
+                auto& to = runtime[a][i];
+                const auto& from = o.runtime[a][i];
+                to.phase = from.phase; to.lastValue = from.lastValue; to.followerLevel = from.followerLevel;
+                to.lastCCSent = from.lastCCSent; to.lastCCNumber = from.lastCCNumber; to.lastCCChannel = from.lastCCChannel;
+            }
+    }
+
 private:
     struct RuntimeLFO
     {
