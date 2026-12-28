@@ -86,4 +86,13 @@ inline bool recurrenceFires (const TrigCondition& tc, int playCount) noexcept
     return ((tc.ratioN >> pos) & 1) != 0;
 }
 
+// The passes of its cycle a Ratio or Recurrence plays on, as bits; 0 = it is
+// neither. "2:2" and "tick pass 2 of 2" are the same condition.
+inline int passMask (const TrigCondition& tc)
+{
+    if (tc.type == TrigConditionType::Ratio)      return tc.ratioN >= 1 && tc.ratioN <= 30 ? 1 << (tc.ratioN - 1) : 0;
+    if (tc.type == TrigConditionType::Recurrence) return tc.ratioN;
+    return 0;
+}
+
 } // namespace gridtheory

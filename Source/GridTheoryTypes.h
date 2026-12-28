@@ -97,7 +97,7 @@ struct ActMotion
 enum class TrigConditionType
 {
     None,     // always fires
-    Ratio,    // fires on N of every M plays (e.g. 2:3)
+    Ratio,    // N:M fires on the Nth of every M plays (2:2 = every second time)
     Percent,  // fires with probability p%
     Prev,     // fires if previous play of this step fired
     NotPrev,  // fires if previous play of this step did not fire
@@ -866,11 +866,12 @@ struct Project
     bool  blockSequencerEnabled = false;
 
     // What a host cycle (Logic's loop) does to trig history when it wraps.
-    // true (default, the original behaviour): every pass starts fresh, so
-    // ratios, PRE, 1ST and ONCE count from the loop start each time.
-    // false: counting carries on across passes, so a 1:8 step in a 4-bar
-    // loop plays every other pass. Positions restart either way.
-    bool  loopRestartsTrigs     = true;
+    // false (default): counting carries on across passes, so 2:2 in a one-bar
+    // cycle plays every other time round. true: every pass starts fresh, so
+    // ratios, PRE, 1ST and ONCE count from the loop start each time (and a
+    // condition longer than the cycle never comes round). Positions restart
+    // either way.
+    bool  loopRestartsTrigs     = false;
     // Song-wide chord track: the Poly Act whose chords other Acts follow
     // (Act::chordFollow), -1 = none. Runs against the host timeline.
     int   chordTrackAct         = -1;

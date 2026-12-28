@@ -76,6 +76,8 @@ public:
     juce::PopupMenu patternMenuForTest() { return buildPatternMenu(); }
     void setFollowForTest (int mode) { editAct ([mode] (gridtheory::Act& a) { a.chordFollow = mode; }); }
     void keepForTest() { keepDeveloped(); }
+    void nudgeForTest (int by)  { (by < 0 ? nudgeLeftBtn : nudgeRightBtn).onClick(); }
+    void octaveForTest (int by) { (by < 0 ? octDownBtn : octUpBtn).onClick(); }
     void tapForTest (bool pitches) { startTap (pitches ? Tap::What::Pitches : Tap::What::Rhythm); }
     void continueForTest (int times) { continueAct (processor.getCurrentActIndex(), times); }
     gridtheory::GeneratorPanel& genPanelForTest() { return genPanel; }
@@ -420,6 +422,11 @@ private:
     GlyphButton scrollDnBtn { GlyphButton::Glyph::chevronDown };
     GlyphButton zoomInBtn   { GlyphButton::Glyph::plus };
     GlyphButton zoomOutBtn  { GlyphButton::Glyph::minus };
+    // The whole Act (or the selected steps) a step earlier or later, round the end.
+    GlyphButton nudgeLeftBtn  { GlyphButton::Glyph::chevronLeft };
+    GlyphButton nudgeRightBtn { GlyphButton::Glyph::chevronRight };
+    void nudgeSteps (int by);
+    void setActRate (int division);
 
     // Mode selector
     juce::TextButton monoBtn  { "Mono" };
@@ -446,7 +453,9 @@ private:
     juce::TextButton modeConfigBtn { "" };
 
     // The value strip under the grid, and the Act's less frequent settings:
-    // octave, MIDI channel, clear, checkpoint.
+    // MIDI channel, clear, checkpoint.
+    juce::TextButton octDownBtn { juce::String::fromUTF8 ("Oct\xe2\x88\x92") }, octUpBtn { "Oct+" };   // rail: the whole Act
+    juce::String octaveText;                                     // "+1", empty at 0
     juce::TextButton valuesBtn  { "Values" };
     juce::TextButton actMenuBtn { "Act..." };
     void showValueStrip (bool show);
@@ -494,8 +503,7 @@ private:
     // Inline CHORD bar — Poly-mode chord assist: toggle + voicing + inversion.
     // Shares the strip below the chip row with the ARP bar (one of the two is
     // visible at a time, keyed off the current Act's mode).
-    juce::Label      chordBarLabel { {}, "CHORD" };
-    juce::TextButton chordAssistBtn { "Assist" };
+    juce::Label      chordBarLabel { {}, "CLICK ADDS" };
     juce::ComboBox   chordVoicingBox, chordInversionBox;
     juce::Rectangle<int> chordBarBounds; // painted backdrop, set in layoutContent
 
@@ -517,7 +525,7 @@ private:
 
     // Left rail (mode stack / Acts panel / view cluster) — geometry captured
     // during layoutContent, chrome painted in paintContent.
-    juce::Rectangle<int> leftRailR, railModeCapR, railViewCapR, railToolsCapR;
+    juce::Rectangle<int> leftRailR, railModeCapR, railViewCapR, railShiftCapR, railToolsCapR;
 
     // Rail TOOLS group. Make: Generator and Voices. Move: LFOs and CC lanes.
     // Play: the on-screen pads. Lit while one of its panels is open.

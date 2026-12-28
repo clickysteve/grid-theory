@@ -17,6 +17,7 @@
 #include "Theme.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "../ActSpeed.h"
 #include "../GridTheoryTypes.h"
 #include "../Generators.h"
 #include "../Breakery.h"
@@ -35,6 +36,8 @@ public:
     std::function<void (int lane, bool locked)> onLaneLock;
     std::function<void()> onUnpinAll;
     juce::ComboBox& roleBoxForTest() { return roleBox; }
+    juce::ComboBox& speedBoxForTest() { return speedBox; }
+    std::function<void (int choice)> onSpeed;   // ActSpeed.h: the Act's step rate, not a generator setting
     std::function<void (Mode)> onNeedsMode;     // a role was picked that another mode plays
     std::function<void()> onHeightChanged;
     std::function<void()> onDice, onNext, onThin, onFill, onMore, onClose;
@@ -46,6 +49,11 @@ public:
         layersBtn.setVisible (false);   // BREAKERY only
         extraBtn .setVisible (false);   // MUSE, SHAPES, COUNTERS, MAP
         addAndMakeVisible (roleBox);
+        addChildComponent (speedBox);
+        for (int i = 0; i < kNumActSpeeds; ++i) speedBox.addItem (kActSpeeds[i].name, i + 1);
+        speedBox.setTooltip ("How fast this beat plays against the song. Half is the one for 170 bpm: "
+                             "the same beat, twice as long. Works on the beat that is there and on new ones");
+        speedBox.onChange = [this] { if (! updating && speedBox.getSelectedId() > 0 && onSpeed) onSpeed (speedBox.getSelectedId() - 1); };
         addAndMakeVisible (followBox);
         addChildComponent (styleBox);
         addChildComponent (colourBox);
@@ -232,6 +240,7 @@ public:
         keepBtn  .setVisible (active);
         refreshKeepText();
         thinBtn  .setVisible (kind == Kind::Beat);
+        speedBox .setVisible (kind == Kind::Beat);
         fillBtn  .setVisible (kind == Kind::Beat);
         refreshDrumChrome (kindChanged);
         repaint();
@@ -242,6 +251,15 @@ public:
 
     // Melody and bass have two rows of sliders.
     int preferredHeight() const { return 78 + (rows() - 1) * kRowStep; }
+
+    // Which speed the Act is at (-1 = none of them) and which it can go to.
+    void setSpeed (const Act& act)
+    {
+        const juce::ScopedValueSetter<bool> svs (updating, true);
+        for (int i = 0; i < kNumActSpeeds; ++i) speedBox.setItemEnabled (i + 1, rateForSpeed (act, i) > 0);
+        speedBox.setSelectedId (actSpeed (act) + 1, juce::dontSendNotification);
+        speedBox.setTextWhenNothingSelected ("Speed");
+    }
 
     // How many notes Generate leaves alone because they are pinned.
     void setPinned (int n)
@@ -279,11 +297,7 @@ public:
 
         g.setFont (gridtheory::ui::font (gridtheory::ui::Role::Ui, 14.0f, true));
         g.setColour (oneBit ? T.text : juce::Colour (0xFFFFB27A));
-        static const char* const engines[] = { "BEAT", "BREAKERY", "MAP", "SHAPES", "COUNTERS" };
-        // (A Mono or Poly role is named by the box right next to it.)
-        const char* title = kind == Kind::Beat ? engines[juce::jlimit (0, 4, current.drumEngine)]
-                          : kind == Kind::Melody ? "" : "GEN";
-        g.drawText (title, titleArea, juce::Justification::centredLeft, false);
+        g.drawText (kind == Kind::Unavailable ? "GEN" : "", titleArea, juce::Justification::centredLeft, false);
 
         if (kind == Kind::Unavailable)
         {
@@ -305,7 +319,7 @@ public:
         top.removeFromRight (6);
         moreBtn.setBounds (top.removeFromRight (66));
         top.removeFromRight (10);
-        titleArea = top.removeFromLeft (kind == Kind::Beat ? 84 : kind == Kind::Melody ? 0 : 40);
+        titleArea = top.removeFromLeft (kind == Kind::Unavailable ? 40 : 0);
         roleBox.setBounds (top.removeFromLeft (104));
         top.removeFromLeft (6);
         const int diceW = diceBtn.getButtonText().length() > 8 ? 116 : 80;
@@ -330,6 +344,11 @@ public:
         }
         else
         {
+            if (speedBox.isVisible())
+            {
+                speedBox.setBounds (top.removeFromLeft (88));
+                top.removeFromLeft (6);
+            }
             diceBtn.setBounds (top.removeFromLeft (diceW));
             if (nextBtn.isVisible()) { top.removeFromLeft (4); nextBtn.setBounds (top.removeFromLeft (52)); }
             placeExtra (top);
@@ -774,7 +793,7 @@ private:
 
     juce::TextButton diceBtn { "Generate" }, nextBtn { "Vary" }, thinBtn { "Thin" },
                      fillBtn { "Thicken" }, layersBtn { "Drums" }, keepBtn { "Keep..." }, moreBtn { "Pattern" }, closeBtn { "x" }, extraBtn;
-    juce::ComboBox roleBox, followBox, styleBox, colourBox;
+    juce::ComboBox roleBox, speedBox, followBox, styleBox, colourBox;
     std::array<juce::Slider, kNumSliders> sliders;
     juce::Rectangle<int> titleArea, noteArea;
 };

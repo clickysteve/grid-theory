@@ -1402,6 +1402,30 @@ LookAndFeel goes with the LAST window, and a theme change reaches every open win
 edits and windows at once); also run it built with `-fsanitize=thread`. A host must call
 `editorBeingDeleted` before deleting an editor, and so must tests.
 
+Simpler menus batch (2026-12-28, v0.34.0), from Steve: "It's too complex now".
+**N:M = the Nth pass of every M** (was "the first N of M", so 2:2 always played);
+old sessions change with it. `passMask` (ChanceHash.h) compares Ratio and Recurrence.
+**COUNTING GOES ON**: a Block cell that repeats its Act no longer restarts the step
+conditions, and a host cycle does not either by default (`loopRestartsTrigs` false,
+saved as `cycleRestartsTrigs`; the old attribute is ignored because it held the old
+default). The counts belong to one Act at a time: `Sequencer::countFor`. A Block that
+alternates two Acts still restarts each one's count.
+**CONDITIONAL** = one flat list in the note's right-click menu, beside Probability; the
+same list (`addTrigConditionItems`) for steps, the condition row, Block and Song cells.
+**CHORDS**: right-click a note or an empty cell in Poly > "Add chord on C4"
+(`addChordSubmenu`); a new pick replaces the last, other notes on the step stay. The
+bar's Assist switch is gone: "Click adds" = Single notes / Triads / 7th chords...
+**SHIFT** (left rail): a step left / right round the end (`nudgeSteps`, the selected
+steps only if there are any, every mode) and Oct- / Oct+ (`octaveTranspose`, at play
+time; the caption shows it). The octave left the Act... menu. Scroll and zoom share a row.
+**DRUM SPEED**: a box in the drum generator (Double / Normal / Half / Quarter) and Half /
+Double speed in the rate menu (every mode). `Source/ActSpeed.h`: only the Act's step rate
+changes, so the steps stay and it is exact both ways; every rate change goes through
+`setActRate` (undoable; says so when a slower Act outgrows its Block cell).
+RULE: a common edit is one right-click and one list, or a visible button.
+**TESTS**: SequencerSongTests 23b, UISnapshot scenes `condmenu`, `chordmenu`; `clicks`
+and `tools` extended. NOT tried in Logic.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC
@@ -1536,7 +1560,7 @@ Preflight (`tools/preflight.py`) runs automatically before build — catches com
 - **Modes:** Mono / Poly / Drum / Arp / Chord
 - **Settings modal tabs:** Presets / MIDI / Clock / Display / Controllers
 - **Controllers:** Launchpad (10 views + on-screen Pads), LinnStrument (scale lights or 16x8 UFM grid)
-- **Left rail:** MODE stack / ActsPanel / VIEW 2x2 / TOOLS (Generator, Pattern, Move, Play)
+- **Left rail:** MODE stack / ActsPanel / VIEW row / SHIFT / TOOLS (Generator, Pattern, Move, Play)
 - **LFOs:** rail Move menu, not a Settings tab
 - **LFOs:** 4 per Act
 

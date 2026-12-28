@@ -855,7 +855,7 @@ namespace
         // Block-driven Act switching on it), so a saved arrangement came
         // back looking correct but playing only the focused Act on loop.
         xml->setAttribute ("blockSequencerEnabled", p.blockSequencerEnabled);
-        xml->setAttribute ("loopRestartsTrigs",     p.loopRestartsTrigs);
+        xml->setAttribute ("cycleRestartsTrigs",    p.loopRestartsTrigs);
         xml->setAttribute ("chordTrackAct",         p.chordTrackAct);
         xml->setAttribute ("blockRegionVisible",    p.blockRegionVisible);
         xml->setAttribute ("seqView",               p.seqView);
@@ -956,7 +956,7 @@ namespace
         // (Defaults kept in sync with GridTheoryTypes.h by hand; a Project{}
         // temporary here would construct half a megabyte just to read a bool.)
         p.blockSequencerEnabled = xml.getBoolAttribute ("blockSequencerEnabled", false);
-        p.loopRestartsTrigs     = xml.getBoolAttribute ("loopRestartsTrigs", true);
+        p.loopRestartsTrigs     = xml.getBoolAttribute ("cycleRestartsTrigs", false);   // "loopRestartsTrigs" (to v0.33) held the old default
         p.chordTrackAct         = juce::jlimit (-1, 15, xml.getIntAttribute ("chordTrackAct", -1));
         p.blockRegionVisible    = xml.getBoolAttribute ("blockRegionVisible",    true);
         p.seqView               = juce::jlimit (0, 3, xml.getIntAttribute ("seqView", 0));

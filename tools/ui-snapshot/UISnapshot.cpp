@@ -350,6 +350,42 @@ int runTools()
     pick (ed->actMenuForTest(), "Empty this Act");
     check (notesIn (0) == 0, "emptied"); undo();
 
+    // --- Shift: a step left or right (round the end), an octave down or up ---
+    {
+        const auto first = act (0).steps[0].notes.size(), last = act (0).steps[15].notes.size(), second = act (0).steps[1].notes.size();
+        ed->nudgeForTest (-1);
+        check (act (0).steps[15].notes.size() == first && act (0).steps[0].notes.size() == second && notesIn (0) == n0, "nudged left, round the end");
+        ed->nudgeForTest (+1);
+        check (act (0).steps[0].notes.size() == first && act (0).steps[15].notes.size() == last, "and back to the right");
+        undo();
+        ed->octaveForTest (+1); ed->octaveForTest (+1); check (act (0).octaveTranspose == 2, "two octaves up");
+        undo(); check (act (0).octaveTranspose == 1, "undoable");
+        ed->octaveForTest (-1); check (act (0).octaveTranspose == 0, "and down");
+    }
+
+    // --- Drums at half speed: the steps stay, the rate changes ---
+    {
+        const auto mode = act (0).mode;
+        proc->setActMode (0, Mode::Drum); ed->setSnapshotMode (Mode::Drum); ed->refreshForTest();
+        ed->showDocksForSnapshot (true, false, false);
+        auto& speed = ed->genPanelForTest().speedBoxForTest();
+        const int was = act (0).seqRateDivision;
+        if (ed->genPanelForTest().onDice) ed->genPanelForTest().onDice();
+        const int beat = notesIn (0);
+        check (beat > 0, "a beat to slow down");
+        check (speed.isVisible() && speed.getSelectedId() == 2, "the drum generator shows the speed");
+        speed.setSelectedId (3, juce::sendNotificationSync);
+        check (act (0).seqRateDivision == 8 && notesIn (0) == beat, "half speed");
+        if (ed->genPanelForTest().onDice) ed->genPanelForTest().onDice();
+        check (act (0).seqRateDivision == 8 && notesIn (0) > 0 && speed.getSelectedId() == 3, "a new beat keeps it");
+        undo(); undo();
+        check (notesIn (0) == beat, "undo keeps the first beat");
+        check (act (0).seqRateDivision == was && speed.getSelectedId() == 2, "undoable");
+        ed->showDocksForSnapshot (true, false, false);      // toggles: closes it again
+        proc->setActMode (0, mode); ed->setSnapshotMode (mode); ed->refreshForTest();
+        check (notesIn (0) == n0, "the Poly pattern is still there");
+    }
+
     // --- One scale for every Act ---
     putNote (act (3), 0, 61, 0.8f);
     proc->setActMode (4, Mode::Drum);
@@ -881,7 +917,7 @@ int runClicks()
         // Something in every group, so that no submenu is disabled.
         start.pLocks = { { plock_id::orn, 1.0f }, { plock_id::shape, 1.0f }, { plock_id::accVel, 0.07f }, { plock_id::velocity, 0.33f } };
         using Path = juce::Array<int>;
-        auto build = [&] { return buildStepMenu (*act, 2, a.pitch, [&] (StepEdit e) { e (act->steps[2]); }); };
+        auto build = [&] { return buildStepMenu (*act, 2, a.pitch, [&] (StepEdit e) { e (act->steps[2]); }, a.pitch); };
         std::vector<Path> all;
         act->steps[2] = start;
         walkMenu (build(), {}, [&] (const juce::PopupMenu::Item&, const Path& at) { all.push_back (at); });
@@ -893,11 +929,28 @@ int runClicks()
             walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x)
             { if (x == at) { name = item.text; wasTicked = item.isTicked; const auto act2 = item.action; act2(); } });
             walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path& x) { if (x == at) isTicked = item.isTicked; });
-            const bool clears = name.startsWith ("Clear") || name == "Off" || name == "None" || name == "Nothing" || name == "(off)" || name.startsWith ("Every drum on this step:");
+            const bool clears = name.startsWith ("Clear") || name == "Off" || name == "None" || name == "Nothing" || name == "Just this note" || name == "(off)" || name.startsWith ("Every drum on this step:");
             ++picked;
             if (! clears && ! wasTicked && ! isTicked)
                 check (false, ("menu item takes effect: mode " + juce::String ((int) mode) + " " + name).toRawUTF8());
             check (describeStep (*act, 2, act->steps[2].notes.empty() ? -1 : 0).isNotEmpty(), "and can be described");
+        }
+        if (mode == Mode::Poly)     // chords swap for one another; a melody note stays
+        {
+            Note tune = a; tune.pitch = 81;
+            act->steps[2] = GridStep(); act->steps[2].notes = { tune };
+            auto choose = [&] (const char* t)
+            {
+                bool done = false;
+                walkMenu (build(), {}, [&] (const juce::PopupMenu::Item& item, const Path&)
+                { if (! done && item.text.startsWith (t)) { done = true; const auto f = item.action; f(); } });
+                std::vector<int> v; for (const auto& n : act->steps[2].notes) v.push_back (n.pitch);
+                std::sort (v.begin(), v.end());
+                return v;
+            };
+            check (choose ("Minor 7th") == std::vector<int> { 60, 63, 67, 70, 81 }, "right-click adds a chord");
+            check (choose ("Major  ") == std::vector<int> { 60, 64, 67, 81 } || act->scale == Scale::Major, "another one replaces it");
+            check (choose ("Just this note") == std::vector<int> { 60, 81 }, "and back to the note");
         }
         // Clearing the locks keeps the step's other features.
         act->steps[2] = start;
@@ -1507,6 +1560,18 @@ int main (int argc, char* argv[])
             a.motion.rules[1] = { 8, PassAction::DoubleHits, PassWhere::Eighth };
             if (scene == "path") { a.motion.pathOn = true; for (int i = 0; i < 16; ++i) a.motion.path[(size_t) i] = (juce::int8) (i < 8 ? i : i < 12 ? 8 : 23 - i); }
             gte->showDevelopForSnapshot (scene == "path");
+        }
+        if (scene == "condmenu" || scene == "chordmenu")   // the list itself, opened over the window
+        {
+            juce::PopupMenu m;
+            if (scene == "chordmenu")
+            {
+                addChordSubmenu (m, proc->getProject().acts[0], 1, 60, [] (StepEdit) {});
+                juce::PopupMenu::MenuItemIterator it (m); it.next();
+                m = juce::PopupMenu (*it.getItem().subMenu);
+            }
+            else { TrigCondition tc; tc.type = TrigConditionType::Ratio; tc.ratioN = tc.ratioM = 2; addTrigConditionItems (m, tc, [] (TrigCondition) {}, &proc->getProject().acts[0], false); }
+            m.showMenuAsync (juce::PopupMenu::Options().withParentComponent (ed.get()).withTargetScreenArea (ed->localAreaToGlobal (juce::Rectangle<int> (300, 60, 1, 1))));
         }
         if (scene == "drop")     { gte->dragFileForTest (1, 4); gte->fileDragMove ({}, 400, 400); }
         if (scene == "message")  { gte->dragFileForTest (2, 4); }

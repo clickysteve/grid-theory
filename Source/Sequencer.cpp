@@ -94,6 +94,7 @@ Sequencer::Whereabouts Sequencer::adopt (const Sequencer& live)
     stepPrevFired     = live.stepPrevFired;
     stepPlayCount     = live.stepPlayCount;
     lanePlayCount     = live.lanePlayCount;
+    trigHistoryAct    = live.trigHistoryAct;
     lanePrevFired     = live.lanePrevFired;
     onceFiredSession  = live.onceFiredSession;
     laneOnceFired     = live.laneOnceFired;
@@ -1283,6 +1284,7 @@ void Sequencer::renderWindow (double windowStart, double windowEnd, double ppqPo
             auto& counted = project.acts[(size_t) activeActIndex.load()].passBase;
             counted += b2.ahead;
             sectionPlayed = true;
+            countFor (activeActIndex.load());
             if (b2.voice < 0) onActStepAdvance (b2.raw, b2.laneMask, b2.clock, sampleOffset, outputMidi);
             else              onCanonVoice (b2.voice, b2.raw, sampleOffset, outputMidi);
             counted -= b2.ahead;
@@ -1650,9 +1652,8 @@ void Sequencer::enterBlockCell (double basePpq, int sampleOffset, juce::MidiBuff
             project.acts[prevAct].playCount = 0;
             activeActIndex = targetAct;
             project.acts[targetAct].playCount++;
-            clearStepPrevFired();
-            clearStepPlayCounts();
-            clearAccumulators();
+            // Not when a host cycle came back to the Act that was playing.
+            countFor (targetAct);
             // Switching to a different Act starts a fresh arp walk —
             // different pool, different musical intent.
             arpFireCounter = 0;
@@ -1672,8 +1673,9 @@ void Sequencer::enterBlockCell (double basePpq, int sampleOffset, juce::MidiBuff
                 currentActStep = 0;
                 currentActRaw  = 0;
                 actAnchorPpq   = basePpq;
-                clearStepPrevFired();
-                clearStepPlayCounts();
+                // The step conditions go on counting: a Block that repeats an
+                // Act every bar would otherwise play 1:2 every time and 2:2
+                // never.
                 // DO NOT reset arpFireCounter here. Same-act cell retrigger
                 // happens every block-cell boundary (every bar by default),
                 // and resetting the counter there means the arp index
@@ -1690,6 +1692,16 @@ void Sequencer::enterBlockCell (double basePpq, int sampleOffset, juce::MidiBuff
         // Empty cell or failed trig: carry forward
         project.acts[activeActIndex.load()].playCount++;
     }
+}
+
+// The trig history (play counts, "fired last time", build-ups) belongs to one
+// Act at a time. Starts it afresh when another Act takes over.
+void Sequencer::countFor (int act)
+{
+    if (std::exchange (trigHistoryAct, act) == act) return;
+    clearStepPrevFired();
+    clearStepPlayCounts();
+    clearAccumulators();
 }
 
 void Sequencer::clearStepPrevFired()

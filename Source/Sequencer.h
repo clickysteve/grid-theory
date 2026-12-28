@@ -667,6 +667,8 @@ private:
                              double stepScale, int sampleOffset, juce::MidiBuffer& midi);
     void clearStepPrevFired();
     void clearStepPlayCounts();
+    void countFor (int act);
+    int  trigHistoryAct = -1;
 
     // Enter the Song cell selected by rawCounter (mapped through the Song's
     // transport mode within the loop region): evaluates the cell's trig

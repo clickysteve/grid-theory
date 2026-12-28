@@ -2,6 +2,8 @@
 
 #include "ContextMenus.h"
 #include "../BlockWalk.h"
+#include "../PatternEdit.h"
+#include "../Progression.h"
 #include "../ScaleNames.h"
 #include "Theme.h"
 #include "../SeqHelpers.h"
@@ -12,13 +14,14 @@ namespace gridtheory
 {
 
 void addTrigConditionSubmenu (juce::PopupMenu& parent, const TrigCondition& current,
-                              std::function<void (TrigCondition)> apply)
+                              std::function<void (TrigCondition)> apply, const Act* act, bool chance)
 {
-    // Same grammar as the grid's condition strip, so every layer (Act step,
-    // Block cell, Song cell) offers identical conditions.
+    // The same list on every layer: note, step, Block cell, Song cell.
     juce::PopupMenu sub;
-    addTrigConditionItems (sub, current, std::move (apply));
-    parent.addSubMenu ("Trig condition", sub, true, nullptr, current.type != TrigConditionType::None);
+    addTrigConditionItems (sub, current, std::move (apply), act, chance);
+    const auto label = trigConditionLabel (current, false);
+    parent.addSubMenu (label.isEmpty() ? juce::String ("Conditional") : "Conditional (" + label + ")",
+                       sub, true, nullptr, label.isNotEmpty());
 }
 
 namespace
@@ -111,106 +114,67 @@ namespace
         TrigCondition tc;
         std::function<void (TrigCondition)> apply;
     };
-
-    TrigCondition makeRecurrence (int length, int mask)
-    {
-        TrigCondition tc;
-        tc.type = TrigConditionType::Recurrence;
-        tc.ratioM = length;
-        tc.ratioN = mask;
-        return tc;
-    }
 }
 
+// One flat list, like Probability: every N:M side by side (N:M = the Nth time
+// of every M), the ones with names beside them. Only what needs more than one
+// click is a submenu.
 void addTrigConditionItems (juce::PopupMenu& menu,
                             const TrigCondition& current,
-                            std::function<void (TrigCondition)> apply)
+                            std::function<void (TrigCondition)> apply,
+                            const Act* act, bool chance)
 {
     const auto type = current.type;
-    auto make = [] (TrigConditionType t, int n = 1, int m = 1, float pct = 100.0f)
+    auto add = [&] (const juce::String& text, TrigConditionType t)
     {
         TrigCondition tc;
-        tc.type = t; tc.ratioN = n; tc.ratioM = m; tc.percent = pct;
-        return tc;
+        tc.type = t;
+        menu.addItem (text, true, type == t, [apply, tc] { apply (tc); });
     };
 
-    menu.addItem ("Always (none)", true, type == TrigConditionType::None,
-                  [apply, tc = make (TrigConditionType::None)] { apply (tc); });
-    menu.addSeparator();
-
-    // Ratio N:M fires on the first N of every M passes. Every N:M up to 8,
-    // one submenu per cycle length, with the common ones up front.
-    juce::PopupMenu ratios;
-    for (auto [n, m] : { std::pair { 1, 2 }, { 1, 4 }, { 3, 4 }, { 1, 8 } })
-        ratios.addItem (juce::String (n) + ":" + juce::String (m), true,
-                        type == TrigConditionType::Ratio && current.ratioN == n && current.ratioM == m,
-                        [apply, tc = make (TrigConditionType::Ratio, n, m)] { apply (tc); });
-    ratios.addSeparator();
+    add ("Always", TrigConditionType::None);
     for (int m = 2; m <= 8; ++m)
     {
-        juce::PopupMenu ofM;
+        if (m == 5 || m == 7) menu.addColumnBreak();
+        else                  menu.addSeparator();
         for (int n = 1; n <= m; ++n)
-            ofM.addItem (juce::String (n) + ":" + juce::String (m)
-                           + (n == 1 ? juce::String ("   (pass 1 of every ")
-                                     : "   (passes 1-" + juce::String (n) + " of every ")
-                           + juce::String (m) + ")",
-                         true,
-                         type == TrigConditionType::Ratio && current.ratioN == n && current.ratioM == m,
-                         [apply, tc = make (TrigConditionType::Ratio, n, m)] { apply (tc); });
-        ratios.addSubMenu ("Every " + juce::String (m) + " passes", ofM, true, nullptr,
-                           type == TrigConditionType::Ratio && current.ratioM == m);
+        {
+            TrigCondition tc;
+            tc.type = TrigConditionType::Ratio; tc.ratioN = n; tc.ratioM = m;
+            menu.addItem (juce::String (n) + ":" + juce::String (m), true,
+                          current.ratioM == m && passMask (current) == passMask (tc), [apply, tc] { apply (tc); });
+        }
     }
-    menu.addSubMenu ("Ratio", ratios, true, nullptr, type == TrigConditionType::Ratio);
-
-    // Recurrence: tick any passes of a 1..8 pass cycle. Ratio only reaches
-    // "the first N of every M"; this reaches "only the last of 4", "2 and 4
-    // of 8" and every other shape.
-    juce::PopupMenu recur;
-    recur.addCustomItem (1, std::make_unique<RecurrenceEditor> (current, apply), nullptr,
-                         "Recurrence editor");
-    recur.addSeparator();
-    struct Preset { const char* name; int len, mask; };
-    for (auto pr : { Preset { "Last of 2",       2, 0b10 },
-                     Preset { "Last of 4",       4, 0b1000 },
-                     Preset { "Last of 8",       8, 0b10000000 },
-                     Preset { "2nd of 4",        4, 0b0010 },
-                     Preset { "3rd of 4",        4, 0b0100 },
-                     Preset { "2nd & 3rd of 4",  4, 0b0110 } })
-    {
-        const bool sel = type == TrigConditionType::Recurrence
-                      && current.ratioM == pr.len && current.ratioN == pr.mask;
-        recur.addItem (pr.name, true, sel,
-                       [apply, tc = makeRecurrence (pr.len, pr.mask)] { apply (tc); });
-    }
-    menu.addSubMenu ("Recurrence (pick passes)", recur, true, nullptr,
-                     type == TrigConditionType::Recurrence);
-
-    juce::PopupMenu percents;
-    for (int p : { 10, 25, 33, 50, 66, 75, 90 })
-    {
-        const bool sel = type == TrigConditionType::Percent
-                      && std::abs (current.percent - (float) p) < 0.1f;
-        percents.addItem (juce::String (p) + "%", true, sel,
-                          [apply, tc = make (TrigConditionType::Percent, 1, 1, (float) p)] { apply (tc); });
-    }
-    menu.addSubMenu ("Chance", percents, true, nullptr, type == TrigConditionType::Percent);
-
-    menu.addItem ("PRE   (only if it fired last time)", true, type == TrigConditionType::Prev,
-                  [apply, tc = make (TrigConditionType::Prev)] { apply (tc); });
-    menu.addItem ("!PRE  (only if it did not fire last time)", true, type == TrigConditionType::NotPrev,
-                  [apply, tc = make (TrigConditionType::NotPrev)] { apply (tc); });
-    menu.addItem ("ONCE  (once per transport run)", true, type == TrigConditionType::Once,
-                  [apply, tc = make (TrigConditionType::Once)] { apply (tc); });
+    menu.addColumnBreak();
+    add ("First time only", TrigConditionType::First);
+    add ("Not the first time", TrigConditionType::NotFirst);
+    add ("Once, then never again", TrigConditionType::Once);
     menu.addSeparator();
-    menu.addItem ("1ST   (first pass after the Act starts)", true, type == TrigConditionType::First,
-                  [apply, tc = make (TrigConditionType::First)] { apply (tc); });
-    menu.addItem ("!1ST  (every pass except the first)", true, type == TrigConditionType::NotFirst,
-                  [apply, tc = make (TrigConditionType::NotFirst)] { apply (tc); });
+    add ("If it played last time", TrigConditionType::Prev);
+    add ("If it didn't play last time", TrigConditionType::NotPrev);
     menu.addSeparator();
-    menu.addItem ("FILL  (only while Fill is on)", true, type == TrigConditionType::Fill,
-                  [apply, tc = make (TrigConditionType::Fill)] { apply (tc); });
-    menu.addItem ("!FILL (only while Fill is off)", true, type == TrigConditionType::NotFill,
-                  [apply, tc = make (TrigConditionType::NotFill)] { apply (tc); });
+    add ("While Fill is on", TrigConditionType::Fill);
+    add ("While Fill is off", TrigConditionType::NotFill);
+    menu.addSeparator();
+
+    if (chance || type == TrigConditionType::Percent)
+    {
+        juce::PopupMenu percents;
+        for (int p : { 90, 75, 66, 50, 33, 25, 10 })
+        {
+            TrigCondition tc;
+            tc.type = TrigConditionType::Percent; tc.percent = (float) p;
+            percents.addItem (juce::String (p) + "%", true,
+                              type == TrigConditionType::Percent && std::abs (current.percent - (float) p) < 0.1f,
+                              [apply, tc] { apply (tc); });
+        }
+        menu.addSubMenu ("Chance", percents, true, nullptr, type == TrigConditionType::Percent);
+    }
+
+    juce::PopupMenu passes;
+    passes.addCustomItem (1, std::make_unique<RecurrenceEditor> (current, apply), nullptr, "Recurrence editor");
+    menu.addSubMenu ("Several times (2 and 4 of 8...)", passes, true, nullptr, type == TrigConditionType::Recurrence);
+    if (act != nullptr) addListenItems (menu, *act, current, apply);
 }
 
 juce::String trigConditionLabel (const TrigCondition& tc, bool compact)
@@ -560,7 +524,85 @@ void addStepTimingItems (juce::PopupMenu& menu, const Act& act, int step, ApplyS
     }
 }
 
-juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplyStep apply)
+void addChordSubmenu (juce::PopupMenu& menu, const Act& act, int step, int root, ApplyStep apply)
+{
+    if (act.mode == Mode::Mono) menu.addItem ("Chord (in Poly mode)", false, false, nullptr);
+    if (act.mode != Mode::Poly) return;
+
+    const auto& st = act.steps[(size_t) juce::jlimit (0, 63, step)];
+    const bool flats = usesFlats (act.key, act.scale);
+    auto holds = [&] (const std::vector<int>& chord)
+    { return std::all_of (chord.begin(), chord.end(), [&] (int p) { return noteIndexAt (st, p) >= 0; }); };
+
+    struct Choice { juce::String text; std::vector<int> pitches; };
+    std::vector<Choice> choices;
+    auto offer = [&] (const juce::String& kind, std::vector<int> pitches)
+    {
+        for (int p : pitches) if (p < 0 || p > 127) return;
+        for (const auto& c : choices) if (c.pitches == pitches) return;
+        choices.push_back ({ kind + "  (" + nameChord (pitches, flats) + ")", std::move (pitches) });
+    };
+    // The chords of the scale, then the usual ones whatever the scale says.
+    const int row = rowForPitch (act.scale, act.key, root, 0);
+    int kind = 0;
+    for (const char* name : { "Triad", "7th", "9th", "Sus2", "Sus4" })
+    {
+        std::vector<int> v;
+        for (int off : chordAssistRowOffsets (kind++, 0, act.scale)) v.push_back (rawSemitoneForRow (act.scale, act.key, row + off, 0));
+        if (v.front() == root) offer (name, v);
+    }
+    const size_t inKey = choices.size();
+    struct Shape { const char* name; std::vector<int> tones; };
+    for (const auto& sh : { Shape { "Major", { 0, 4, 7 } }, Shape { "Minor", { 0, 3, 7 } }, Shape { "Major 7th", { 0, 4, 7, 11 } },
+                            Shape { "Minor 7th", { 0, 3, 7, 10 } }, Shape { "Dominant 7th", { 0, 4, 7, 10 } },
+                            Shape { "Diminished", { 0, 3, 6 } }, Shape { "Augmented", { 0, 4, 8 } } })
+    {
+        std::vector<int> v;
+        for (int t : sh.tones) v.push_back (root + t);
+        offer (sh.name, v);
+    }
+
+    // The chords there now: not the ones that are only part of a bigger one.
+    std::vector<bool> on;
+    std::vector<int> tones;                       // what another choice replaces
+    for (const auto& c : choices)
+    {
+        bool is = holds (c.pitches);
+        for (const auto& o : choices)
+            if (is && o.pitches.size() > c.pitches.size() && holds (o.pitches))
+                is = ! std::includes (o.pitches.begin(), o.pitches.end(), c.pitches.begin(), c.pitches.end());
+        on.push_back (is);
+        if (is) for (int p : c.pitches) if (p != root) tones.push_back (p);
+    }
+
+    // Other notes on the step (a melody over the chords) stay.
+    auto pick = [apply, root, tones] (std::vector<int> pitches)
+    {
+        return [apply, root, tones, pitches]
+        {
+            apply ([root, tones, pitches] (GridStep& s)
+            {
+                for (int p : tones) if (const int i = noteIndexAt (s, p); i >= 0) s.notes.erase (s.notes.begin() + i);
+                const int at = noteIndexAt (s, root);
+                const auto like = at >= 0 ? s.notes[(size_t) at] : freshNote (root, 0.8f);
+                for (int p : pitches)
+                    if (noteIndexAt (s, p) < 0) { s.notes.push_back (like); s.notes.back().pitch = p; }
+            });
+        };
+    };
+    juce::PopupMenu m;
+    const bool any = std::find (on.begin(), on.end(), true) != on.end();
+    if (noteIndexAt (st, root) >= 0) { m.addItem ("Just this note", true, ! any, pick ({ root })); m.addSeparator(); }
+    m.addSectionHeader ("In the scale");
+    for (size_t i = 0; i < choices.size(); ++i)
+    {
+        if (i == inKey) m.addSectionHeader ("Any");
+        m.addItem (choices[i].text, true, on[i], pick (choices[i].pitches));
+    }
+    menu.addSubMenu ((any ? "Chord on " : "Add chord on ") + explain::pitchName (root), m, true, nullptr, any);
+}
+
+juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplyStep apply, int cellPitch)
 {
     const auto& st = act.steps[(size_t) juce::jlimit (0, 63, step)];
     const StepMenuBuilder b { st, apply };
@@ -569,17 +611,11 @@ juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplySte
     const bool pitched = act.mode == Mode::Mono || act.mode == Mode::Poly;
     juce::PopupMenu menu;
 
+    if (cellPitch >= 0) addChordSubmenu (menu, act, step, cellPitch, apply);
+
     // --- When it plays ---
     menu.addSectionHeader ("When");
-    {
-        auto set = [apply] (TrigCondition tc) { apply ([tc] (GridStep& s) { s.trig = tc; }); };
-        juce::PopupMenu m;
-        addTrigConditionItems (m, st.trig, set);
-        m.addSeparator();
-        addListenItems (m, act, st.trig, set);
-        const auto label = trigConditionLabel (st.trig, false);
-        menu.addSubMenu (label.isEmpty() ? juce::String ("Condition") : "Condition (" + label + ")", m, true, nullptr, label.isNotEmpty());
-    }
+    addTrigConditionSubmenu (menu, st.trig, [apply] (TrigCondition tc) { apply ([tc] (GridStep& s) { s.trig = tc; }); }, &act);
     addStepTimingItems (menu, act, step, apply);
 
     // --- How it plays ---
@@ -767,9 +803,9 @@ juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplySte
 }
 
 void showStepMenu (juce::Component* parent, const Act& act, int step, int notePitch,
-                   ApplyStep apply, juce::Rectangle<int> anchorScreenArea)
+                   ApplyStep apply, juce::Rectangle<int> anchorScreenArea, int cellPitch)
 {
-    auto menu = buildStepMenu (act, step, notePitch, apply);
+    auto menu = buildStepMenu (act, step, notePitch, apply, cellPitch);
     auto opts = juce::PopupMenu::Options().withTargetComponent (parent);
     if (! anchorScreenArea.isEmpty()) opts = opts.withTargetScreenArea (anchorScreenArea);
     menu.showMenuAsync (opts);

@@ -54,11 +54,9 @@ namespace explain
         {
             case TrigConditionType::None: return {};
             case TrigConditionType::Ratio:
-                if (tc.ratioM <= 0 || tc.ratioN <= 0) return "never";
-                if (tc.ratioN >= tc.ratioM) return {};
-                return (tc.ratioN == 1 ? juce::String ("on the first pass")
-                                       : "on the first " + juce::String (tc.ratioN) + " passes")
-                     + " of every " + juce::String (tc.ratioM);
+                if (tc.ratioM <= 0 || tc.ratioN <= 0 || tc.ratioN > tc.ratioM) return "never";
+                if (tc.ratioM == 1) return {};
+                return "on pass " + juce::String (tc.ratioN) + " of every " + juce::String (tc.ratioM);
             case TrigConditionType::Recurrence:
             {
                 const int len = juce::jlimit (1, kRecurrenceMaxLength, tc.ratioM);

@@ -397,13 +397,13 @@ int main()
             Frame f {}; r.s.render (r.proj, r.ctx, f);
             CHECK (f[(size_t) padId (top, 0)] == (Rgb { 100, 100, 100 }) && f[(size_t) padId (top - 1, 5)] == Rgb {}, "held: ALWAYS is lit, gaps are dark");
             r.tap (padId (top, 4));     CHECK (std::abs (st.notes[0].probability - 0.5f) < 0.001f, "50% chance");
-            r.tap (padId (top - 1, 1)); CHECK (st.trig.type == TrigConditionType::Recurrence && st.trig.ratioN == 2 && st.trig.ratioM == 2, "pass 2 of 2");
+            r.tap (padId (top - 1, 1)); CHECK (st.trig.type == TrigConditionType::Ratio && st.trig.ratioN == 2 && st.trig.ratioM == 2, "pass 2 of 2");
             r.tap (padId (top - 2, 0)); CHECK (st.trig.type == TrigConditionType::Ratio && st.trig.ratioM == 4, "pass 1 of 4");
             f = {}; r.s.render (r.proj, r.ctx, f);
             CHECK (f[(size_t) padId (top - 2, 0)] == (Rgb { 80, 0, 127 }) && f[(size_t) padId (top, 4)] == (Rgb { 0, 60, 127 }), "the choices are lit");
             r.tap (padId (top - 2, 0)); CHECK (st.trig.type == TrigConditionType::None, "the same again: off");
             r.tap (padId (top - 1, 6)); CHECK (st.trig.type == TrigConditionType::Fill, "FILL");
-            r.tap (padId (top - 2, 5)); CHECK (st.trig.ratioN == 128 && st.trig.ratioM == 8, "last of 8");
+            r.tap (padId (top - 2, 5)); CHECK (st.trig.ratioN == 8 && st.trig.ratioM == 8, "last of 8");
             r.tap (padId (row, 5));     CHECK (st.notes[0].lengthSteps == 4 && st.notes.size() == 1, "its own row still sets the length");
             r.tap (padId (top, 0));     CHECK (st.trig.type == TrigConditionType::None && st.notes[0].probability == 1.0f, "ALWAYS clears both");
             r.release (padId (row, 2));
@@ -1372,7 +1372,7 @@ int main()
         st.trig.ratioN = 0;
         CHECK (says ("Never plays"), "no pass ticked");
         st.trig.type = TrigConditionType::Ratio; st.trig.ratioN = 2; st.trig.ratioM = 4; st.notes[0].probability = 1.0f;
-        CHECK (says ("Plays on the first 2 passes of every 4."), "Ratio is the first N of M");
+        CHECK (says ("Plays on pass 2 of every 4."), "Ratio is the Nth of M");
         st.trig = {};
         st.pLocks = { { plock_id::transpose, 12.0f } };
         CHECK (says ("Sounds an octave higher."), "an octave up");

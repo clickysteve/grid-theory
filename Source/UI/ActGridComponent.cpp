@@ -2654,11 +2654,6 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
 
             juce::PopupMenu menu;
             menu.addSectionHeader ("Note");
-            menu.addItem ("Inspect (every setting)", [safe = juce::Component::SafePointer<ActGridComponent> (this)]
-            {
-                if (safe != nullptr && safe->onInspect) safe->onInspect();
-            });
-            menu.addSeparator();
 
             // --- Probability (every mode) -----------------------------------
             {
@@ -2676,6 +2671,12 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
                 }
                 menu.addSubMenu ("Probability", probSub);
             }
+
+            // --- Conditional (every mode; belongs to the step) --------------
+            gridtheory::addTrigConditionSubmenu (menu, act.steps[(size_t) originStep].trig,
+                [edit = stepEditor (originStep)] (TrigCondition tc) { edit ([tc] (GridStep& s) { s.trig = tc; }); },
+                &act, false);
+            gridtheory::addChordSubmenu (menu, act, originStep, noteSnapshot.pitch, stepEditor (originStep));
 
             // --- Velocity (every mode) --------------------------------------
             {
@@ -2759,13 +2760,17 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
                     [editNote] { editNote ([] (Note& nn) { nn.pinned = ! nn.pinned; }); });
 
             menu.addSeparator();
-            menu.addItem (juce::String::fromUTF8 ("Step: conditions, ornaments, build-ups, locks\xe2\x80\xa6"),
+            menu.addItem (juce::String::fromUTF8 ("More for this step\xe2\x80\xa6"),
                 [safe = juce::Component::SafePointer<ActGridComponent> (this), actIdx = currentActIndex,
                  originStep, pitch = noteSnapshot.pitch, anchor] {
                     if (safe != nullptr && safe->currentActIndex == actIdx)
                         gridtheory::showStepMenu (safe, safe->project.acts[(size_t) actIdx], originStep, pitch,
                                                   safe->stepEditor (originStep), anchor);
                 });
+            menu.addItem ("Inspect (every setting)", [safe = juce::Component::SafePointer<ActGridComponent> (this)]
+            {
+                if (safe != nullptr && safe->onInspect) safe->onInspect();
+            });
             menu.addSeparator();
             menu.addItem ("Delete note",
                 [this, originStep, noteIdx] {
@@ -2784,7 +2789,8 @@ void ActGridComponent::mouseDown (const juce::MouseEvent& e)
             return;
         }
 
-        gridtheory::showStepMenu (this, act, absStep, -1, stepEditor (absStep), anchor);
+        gridtheory::showStepMenu (this, act, absStep, -1, stepEditor (absStep), anchor,
+                                  act.mode == Mode::Mono || act.mode == Mode::Poly ? rawPitchAtRow (row) : -1);
         return;
     }
 
@@ -4621,13 +4627,10 @@ void ActGridComponent::showConditionMenu (int absStep, juce::Point<int> screenPo
             }
             safe->repaint();
             safe->notifyGridChanged();
-        });
+        }, &project.acts[(size_t) actIdx]);
 
     menu.addSeparator();
     const auto edit = stepEditor (absStep);
-    gridtheory::addListenItems (menu, project.acts[(size_t) actIdx], current,
-        [edit] (TrigCondition tc) { edit ([tc] (GridStep& s) { s.trig = tc; }); });
-    menu.addSeparator();
     gridtheory::addStepTimingItems (menu, project.acts[(size_t) actIdx], absStep, edit);
 
     menu.addSeparator();

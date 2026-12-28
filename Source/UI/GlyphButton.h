@@ -13,7 +13,7 @@
 class GlyphButton : public juce::Button
 {
 public:
-    enum class Glyph { chevronUp, chevronDown, plus, minus };
+    enum class Glyph { chevronUp, chevronDown, chevronLeft, chevronRight, plus, minus };
 
     explicit GlyphButton (Glyph g) : juce::Button ({}), glyph (g) {}
 
@@ -61,6 +61,15 @@ public:
                 p.lineTo          (c.x,            c.y + s * 0.65f);
                 p.lineTo          (c.x + s * 1.3f, c.y - s * 0.65f);
                 break;
+            case Glyph::chevronLeft:
+            case Glyph::chevronRight:
+            {
+                const float d = glyph == Glyph::chevronLeft ? -s * 0.65f : s * 0.65f;
+                p.startNewSubPath (c.x - d, c.y - s * 1.3f);
+                p.lineTo          (c.x + d, c.y);
+                p.lineTo          (c.x - d, c.y + s * 1.3f);
+                break;
+            }
             case Glyph::plus:
                 p.startNewSubPath (c.x - s, c.y);
                 p.lineTo          (c.x + s, c.y);

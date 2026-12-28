@@ -321,7 +321,8 @@ void SequenceViews::mouseDown (const juce::MouseEvent& e)
                 if (const int from = a.mode == Mode::Arp ? arpTriggerAt (a, step) : noteCovering (a, step, pitch); from >= 0) step = from;
             if (pitch >= 0 && noteIndexAt (a.steps[(size_t) step], pitch) < 0) pitch = -1;
             if (pitch >= 0) select (actIndex(), step, pitch); else grid.setFocus (step, -1);
-            showStepMenu (this, a, step, pitch, grid.stepEditorFor (step), anchor);
+            showStepMenu (this, a, step, pitch, grid.stepEditorFor (step), anchor,
+                          h.kind == K::Note ? h.pitch : -1);
         }
         return;
     }

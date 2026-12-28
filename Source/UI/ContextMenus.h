@@ -47,9 +47,15 @@ void addStepTimingItems (juce::PopupMenu& menu, const Act& act, int step, ApplyS
 
 // Everything a step can do. notePitch: the note the click was on, or -1 (an
 // ornament on a drum step can belong to just that drum).
-juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplyStep apply);
+// cellPitch: the pitch the click was on, note or not, to build a chord on; -1 =
+// leave the chords out.
+juce::PopupMenu buildStepMenu (const Act& act, int step, int notePitch, ApplyStep apply, int cellPitch = -1);
 void showStepMenu (juce::Component* parent, const Act& act, int step, int notePitch,
-                   ApplyStep apply, juce::Rectangle<int> anchorScreenArea = {});
+                   ApplyStep apply, juce::Rectangle<int> anchorScreenArea = {}, int cellPitch = -1);
+
+// "Add chord on C4": pick a kind and its notes are there (Poly only; greyed out
+// with the reason in Mono).
+void addChordSubmenu (juce::PopupMenu& menu, const Act& act, int step, int root, ApplyStep apply);
 
 // Everything a Block cell can do. Edits run on a copy, like ApplyStep.
 using ApplyBlockCell = std::function<void (std::function<void (BlockCell&)>)>;
@@ -60,10 +66,12 @@ juce::PopupMenu buildBlockCellMenu (const Project& project, int block, int cell,
 juce::String followSummary (const CellFollow& f);
 juce::String followText (const CellFollow& f);         // the same as a sentence
 
-// The shared "Trig condition" submenu, the same for steps, Block cells and
-// Song cells.
+// The shared "Conditional" submenu, the same for notes, steps, Block cells and
+// Song cells. act: adds the conditions that listen to its notes (steps only).
+// chance: leave it out where the note's own Probability is right beside it.
 void addTrigConditionSubmenu (juce::PopupMenu& parent, const TrigCondition& current,
-                              std::function<void (TrigCondition)> apply);
+                              std::function<void (TrigCondition)> apply,
+                              const Act* act = nullptr, bool chance = true);
 
 // Value-based form of the same trig grammar: fills `menu` with the items
 // directly (no submenu wrapper), ticks the entry matching `current`, and
@@ -72,7 +80,8 @@ void addTrigConditionSubmenu (juce::PopupMenu& parent, const TrigCondition& curr
 // Project across the async menu (the grid's condition strip uses this).
 void addTrigConditionItems (juce::PopupMenu& menu,
                             const TrigCondition& current,
-                            std::function<void (TrigCondition)> apply);
+                            std::function<void (TrigCondition)> apply,
+                            const Act* act = nullptr, bool chance = true);
 
 // Short label for a trig condition as drawn on the grid ("1:4", "50%",
 // "PRE", "!PRE", "ONCE", "1ST", "!1ST", "FILL", "!FILL", Recurrence "1,3/4").

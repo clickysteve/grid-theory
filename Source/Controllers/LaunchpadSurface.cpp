@@ -321,8 +321,7 @@ TrigCondition condForLevel (int level)
     switch (juce::jlimit (1, 7, level))
     {
         case 2: t.type = TrigConditionType::Ratio; t.ratioN = 1; t.ratioM = 2; break;
-        // The 2nd of 2. (Ratio 2:2 means the first two of two, which is always.)
-        case 3: t.type = TrigConditionType::Recurrence; t.ratioN = 0b10; t.ratioM = 2; break;
+        case 3: t.type = TrigConditionType::Ratio; t.ratioN = 2; t.ratioM = 2; break;
         case 4: t.type = TrigConditionType::Ratio; t.ratioN = 1; t.ratioM = 4; break;
         case 5: t.type = TrigConditionType::Fill;    break;
         case 6: t.type = TrigConditionType::NotFill; break;
@@ -339,6 +338,7 @@ int levelForCond (const TrigCondition& t)
         case TrigConditionType::None:    return 1;
         case TrigConditionType::Ratio:
             if (t.ratioN == 1 && t.ratioM == 2) return 2;
+            if (t.ratioN == 2 && t.ratioM == 2) return 3;
             if (t.ratioN == 1 && t.ratioM == 4) return 4;
             return 0;
         case TrigConditionType::Fill:    return 5;
@@ -363,8 +363,8 @@ HoldChoice holdChoice (int menuRow, int col)
     auto pass = [&] (int n, int of)   // the nth pass of every `of`
     {
         c.kind = K::Cond;
-        c.trig.type   = n == 1 ? TrigConditionType::Ratio : TrigConditionType::Recurrence;
-        c.trig.ratioN = n == 1 ? 1 : 1 << (n - 1);
+        c.trig.type   = TrigConditionType::Ratio;
+        c.trig.ratioN = n;
         c.trig.ratioM = of;
     };
     auto when = [&] (TrigConditionType t) { c.kind = K::Cond; c.trig.type = t; };
@@ -396,10 +396,8 @@ namespace
     bool sameTrig (const TrigCondition& a, const TrigCondition& b)
     {
         // "1:4" and "pass 1 of 4" are the same condition.
-        auto mask = [] (const TrigCondition& t) { return t.type == TrigConditionType::Ratio ? (1 << juce::jlimit (0, 8, t.ratioN)) - 1 : t.ratioN; };
-        auto passes = [] (const TrigCondition& t) { return t.type == TrigConditionType::Ratio || t.type == TrigConditionType::Recurrence; };
-        if (passes (a) && passes (b)) return a.ratioM == b.ratioM && mask (a) == mask (b);
-        return a.type == b.type && ! passes (a);
+        if (passMask (a) != 0 && passMask (b) != 0) return a.ratioM == b.ratioM && passMask (a) == passMask (b);
+        return a.type == b.type && passMask (a) == 0;
     }
 }
 

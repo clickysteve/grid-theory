@@ -527,7 +527,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     midiButton.onClick = [this] { showMidiExportMenu(); };
     midiButton.makeDragFile = [this] { return makeMidiDragFile(); };
     setMidiDrag (MidiWhat::Drawn, 1);
-    for (auto* b : { &scrollUpBtn, &scrollDnBtn, &zoomInBtn, &zoomOutBtn })
+    for (auto* b : { &scrollUpBtn, &scrollDnBtn, &zoomInBtn, &zoomOutBtn, &nudgeLeftBtn, &nudgeRightBtn })
         addAndMakeVisible (b);   // GlyphButtons paint themselves (no LnF)
     for (auto* b : { &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn })
     {
@@ -541,7 +541,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     applyModeButtonColours();
     for (auto* b : std::initializer_list<juce::TextButton*> { &scaleBtn, &keyBtn, &rateBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
-                     &modeConfigBtn, &actMenuBtn, &makeBtn, &patternBtn, &moveBtn, &playBtn })
+                     &modeConfigBtn, &actMenuBtn, &octDownBtn, &octUpBtn, &makeBtn, &patternBtn, &moveBtn, &playBtn })
     {
         stylise (*b, false);
         addAndMakeVisible (b);
@@ -664,6 +664,32 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
             actGrid.shiftRows (-1);
     };
 
+    // The whole Act an octave down or up (Act::octaveTranspose, at play time).
+    auto moveOctave = [this] (int by)
+    {
+        const auto& now = processor.getProject().acts[(size_t) processor.getCurrentActIndex()];
+        if (std::abs (now.octaveTranspose + by) > 4) return;
+        processor.pushUndoSnapshot();
+        {
+            ScopedStateLock sl (processor.getStateLock());
+            processor.getProject().acts[(size_t) processor.getCurrentActIndex()].octaveTranspose += by;
+        }
+        refreshScaleAndKeyButtons();
+        actGrid.repaint();
+        seqViews.repaint();
+        processor.markStateDirty();
+    };
+    nudgeLeftBtn .onClick = [this] { nudgeSteps (-1); };
+    nudgeRightBtn.onClick = [this] { nudgeSteps (+1); };
+    nudgeLeftBtn .setTooltip ("Move every note one step left. What falls off the start comes back at the end. "
+                              "With steps selected, only those move");
+    nudgeRightBtn.setTooltip ("Move every note one step right. What falls off the end comes back at the start. "
+                              "With steps selected, only those move");
+    octDownBtn.onClick = [moveOctave] { moveOctave (-1); };
+    octUpBtn  .onClick = [moveOctave] { moveOctave (+1); };
+    octDownBtn.setTooltip ("Play this whole Act an octave lower");
+    octUpBtn  .setTooltip ("Play this whole Act an octave higher");
+
     // Vertical zoom for the pitched grids — fewer visible rows = taller
     // cells. Also reachable with Cmd+scroll directly on the grid.
     zoomInBtn .onClick = [this] { actGrid.zoomRows (+1); seqViews.repaint(); };
@@ -766,34 +792,22 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
         chordBarLabel.setColour (juce::Label::textColourId, ui::theme().chordAccent);
         chordBarLabel.setJustificationType (juce::Justification::centredLeft);
 
-        addChildComponent (chordAssistBtn);
-        chordAssistBtn.setClickingTogglesState (true);
-        chordAssistBtn.setLookAndFeel (&sharedLF());
-        chordAssistBtn.setTooltip ("Chord assist: a click stamps the full chord as real notes "
-                                   "(edit each tone afterwards like any Poly note). "
-                                   "Click a stamped root again to clear the whole step.");
-        chordAssistBtn.onClick = [this] {
-            {
-                ScopedStateLock sl (processor.getStateLock());
-                processor.getProject().chordAssistOn = chordAssistBtn.getToggleState();
-            }
-            refreshChordBar();
-            actGrid.repaint();
-            processor.markStateDirty();
-        };
-
         addChildComponent (chordVoicingBox);
-        const char* voicings[] = { "Triad", "7th", "9th", "Sus2", "Sus4" };
-        for (int i = 0; i < 5; ++i)
+        const char* voicings[] = { "Single notes", "Triads", "7th chords", "9th chords", "Sus2 chords", "Sus4 chords" };
+        for (int i = 0; i < 6; ++i)
             chordVoicingBox.addItem (voicings[i], i + 1);
-        chordVoicingBox.setTooltip ("Voicing: which scale degrees the assist stacks on the clicked root");
+        chordVoicingBox.setTooltip ("What a click on the grid adds. A chord goes in as real notes, built up from the one you click "
+                                    "and in the scale. Click it again to take it out. For one chord, right-click any note");
         chordVoicingBox.onChange = [this] {
             int id = chordVoicingBox.getSelectedId();
             if (id <= 0) return;
             {
                 ScopedStateLock sl (processor.getStateLock());
-                processor.getProject().chordAssistVoicing = id - 1;
+                auto& pr = processor.getProject();
+                pr.chordAssistOn = id > 1;
+                if (id > 1) pr.chordAssistVoicing = id - 2;
             }
+            refreshChordBar();
             actGrid.repaint();
             processor.markStateDirty();
         };
@@ -981,7 +995,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
 
     // Hold-to-repeat on the step-and-hold controls: first fire after 350ms,
     // then every 80ms while held.
-    for (auto* b : { &scrollUpBtn, &scrollDnBtn, &zoomInBtn, &zoomOutBtn })
+    for (auto* b : { &scrollUpBtn, &scrollDnBtn, &zoomInBtn, &zoomOutBtn, &nudgeLeftBtn, &nudgeRightBtn })
         b->setRepeatSpeed (350, 80);
 
     // ---- Rail TOOLS group -----------------------------------------------
@@ -1011,6 +1025,8 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // GEN panel: hidden until Make > Generator opens it.
     addChildComponent (genPanel);
     genPanel.onChange = [this] (const gridtheory::GenSettings&) { runGenerator (GenAction::Tweak); };
+    genPanel.onSpeed  = [this] (int choice)
+    { setActRate (gridtheory::rateForSpeed (processor.getProject().acts[(size_t) processor.getCurrentActIndex()], choice)); };
     genPanel.onDice   = [this] { runGenerator (GenAction::Dice); };
     genPanel.onNext   = [this] { runGenerator (GenAction::Next); };
     genPanel.onThin   = [this] { runBeatDensity (true); };
@@ -1312,7 +1328,7 @@ GridTheoryEditor::~GridTheoryEditor()
                      &monoBtn, &polyBtn, &drumBtn, &arpBtn, &chordBtn,
                      &scaleBtn, &keyBtn, &rateBtn, &feelBtn,
                      &lengthMinusBtn, &lengthBtn, &lengthPlusBtn,
-                     &modeConfigBtn, &valuesBtn, &actMenuBtn, &followBtn, &recButton, &arpLatchBtn, &chordAssistBtn,
+                     &modeConfigBtn, &valuesBtn, &actMenuBtn, &followBtn, &recButton, &arpLatchBtn, &octDownBtn, &octUpBtn,
                      &makeBtn, &patternBtn, &moveBtn, &playBtn, &dragBtn, &viewTabs[0], &viewTabs[1], &viewTabs[2], &viewTabs[3],
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
@@ -1458,14 +1474,18 @@ void GridTheoryEditor::refreshScaleAndKeyButtons()
     // crowding the layout once the +/− chips landed beside it.
     lengthBtn .setButtonText (juce::String (juce::jlimit (1, 64, act.length)));
 
-    // The octave lives in the Act menu; when it is not 0 the chip says so.
+    {
+        const int t = juce::jlimit (-4, 4, act.octaveTranspose);
+        const auto now = t == 0 ? juce::String() : (t > 0 ? "+" : "") + juce::String (t);
+        octDownBtn.setEnabled (t > -4);
+        octUpBtn  .setEnabled (t < 4);
+        genPanel.setSpeed (act);
+        if (std::exchange (octaveText, now) != now) content.repaint (railShiftCapR);
+    }
     if (actMenuFlashTicks == 0)
     {
-        const int t = act.mode == gridtheory::Mode::Drum ? 0 : juce::jlimit (-4, 4, act.octaveTranspose);
-        actMenuBtn.setButtonText (t == 0 ? juce::String ("Act...")
-                                         : "Act... " + juce::String (t > 0 ? "+" : "") + juce::String (t));
-        actMenuBtn.setTooltip ("This Act: octave (" + juce::String (t > 0 ? "+" : "") + juce::String (t)
-                               + "), MIDI channel (" + juce::String (juce::jlimit (1, 16, act.midiChannel))
+        actMenuBtn.setButtonText ("Act...");
+        actMenuBtn.setTooltip ("This Act: MIDI channel (" + juce::String (juce::jlimit (1, 16, act.midiChannel))
                                + "), clear, and the checkpoint");
     }
 }
@@ -1611,18 +1631,15 @@ void GridTheoryEditor::refreshChordBar()
     const bool showChord = act.mode == gridtheory::Mode::Poly;
 
     for (auto* c : std::initializer_list<juce::Component*> {
-             &chordBarLabel, &chordAssistBtn, &chordVoicingBox, &chordInversionBox })
+             &chordBarLabel, &chordVoicingBox, &chordInversionBox })
         c->setVisible (showChord);
 
     if (showChord)
     {
-        chordAssistBtn.setToggleState (proj.chordAssistOn, juce::dontSendNotification);
-        chordVoicingBox  .setSelectedId (juce::jlimit (0, 4, proj.chordAssistVoicing) + 1,
+        chordVoicingBox  .setSelectedId (proj.chordAssistOn ? juce::jlimit (0, 4, proj.chordAssistVoicing) + 2 : 1,
                                          juce::dontSendNotification);
         chordInversionBox.setSelectedId (juce::jlimit (0, 2, proj.chordAssistInversion) + 1,
                                          juce::dontSendNotification);
-        // Voicing/inversion only mean something while the assist is armed.
-        chordVoicingBox  .setEnabled (proj.chordAssistOn);
         chordInversionBox.setEnabled (proj.chordAssistOn);
     }
 }
@@ -2033,15 +2050,6 @@ juce::PopupMenu GridTheoryEditor::buildActMenu()
     addUndoItems (m);
     m.addSectionHeader ("Act " + juce::String::charToString ((juce::juce_wchar) ('A' + processor.getCurrentActIndex())));
     addActItems (m, processor.getCurrentActIndex());
-    if (act.mode != Mode::Drum)
-    {
-        const int t = juce::jlimit (-4, 4, act.octaveTranspose);
-        m.addSectionHeader ("Octave: " + juce::String (t > 0 ? "+" : "") + juce::String (t));
-        m.addItem ("Octave up",   t < 4,  false, edit ([] (Act& a) { a.octaveTranspose = juce::jlimit (-4, 4, a.octaveTranspose + 1); }));
-        m.addItem ("Octave down", t > -4, false, edit ([] (Act& a) { a.octaveTranspose = juce::jlimit (-4, 4, a.octaveTranspose - 1); }));
-        if (t != 0) m.addItem ("Back to 0", edit ([] (Act& a) { a.octaveTranspose = 0; }));
-        m.addSeparator();
-    }
     juce::PopupMenu channels;
     for (int ch = 1; ch <= 16; ++ch)
         channels.addItem (juce::String (ch), true, act.midiChannel == ch, edit ([ch] (Act& a) { a.midiChannel = ch; }));
@@ -2125,24 +2133,41 @@ void GridTheoryEditor::refreshRailTools()
     playBtn.setToggleState (padsPanel.isVisible() || performPanel.isVisible(), juce::dontSendNotification);
 }
 
+void GridTheoryEditor::setActRate (int division)
+{
+    using namespace gridtheory;
+    auto& project = processor.getProject();
+    auto& act = project.acts[(size_t) processor.getCurrentActIndex()];
+    if (! isActRate (division) || act.seqRateDivision == division) return;
+    const bool slower = division < act.seqRateDivision;
+    processor.pushUndoSnapshot();
+    {
+        ScopedStateLock sl (processor.getStateLock());
+        act.seqRateDivision = division;
+    }
+    refreshScaleAndKeyButtons();
+    actGrid.repaint();
+    seqViews.repaint();
+    processor.markStateDirty();
+
+    // In a Block the next cell cuts it off, which would sound like a bug.
+    const double cells = actLength (act) * 4.0 / division
+                       / blockCellPpq (project.blocks[(size_t) processor.getCurrentBlockIndex()], hostBars().barPpq);
+    if (slower && project.blockSequencerEnabled && cells > 1.0 + 1.0e-6)
+        actGrid.flash ("Now " + juce::String ((int) std::ceil (cells - 1.0e-6)) + " Block cells long: leave the cells after it empty");
+}
+
 void GridTheoryEditor::showRateMenu()
 {
     juce::PopupMenu menu;
     auto& act = processor.getProject().acts[processor.getCurrentActIndex()];
+    for (const auto& [text, rate] : { std::pair { "Half speed", act.seqRateDivision / 2 }, { "Double speed", act.seqRateDivision * 2 } })
+        menu.addItem (text, gridtheory::isActRate (rate), false, [this, r = rate] { setActRate (r); });
     menu.addSectionHeader ("Act step rate");
     for (const auto& e : kActRates)
     {
         menu.addItem (e.label, true, act.seqRateDivision == e.division,
-                      [this, div = e.division]
-                      {
-                          {
-                              ScopedStateLock sl (processor.getStateLock());
-                              processor.getProject().acts[processor.getCurrentActIndex()].seqRateDivision = div;
-                          }
-                          refreshScaleAndKeyButtons();
-                          actGrid.repaint();
-                          processor.markStateDirty();
-                      });
+                      [this, div = e.division] { setActRate (div); });
     }
     menu.addSeparator();
     const char* why = splitBlocker (act);
@@ -2307,6 +2332,8 @@ void GridTheoryEditor::refreshModeButtons()
     scrollDnBtn   .setVisible (pitched);
     zoomInBtn     .setVisible (pitched);
     zoomOutBtn    .setVisible (pitched);
+    octDownBtn    .setVisible (pitched);
+    octUpBtn      .setVisible (pitched);
 
     refreshGenPanel();
     refreshVoicesPanel();
@@ -2592,6 +2619,22 @@ void GridTheoryEditor::refreshVoicesPanel()
     voicesPanel.setData (gridtheory::actHasVoices (a), gridtheory::actLength (a), a.loops, a.canon);
 }
 
+void GridTheoryEditor::nudgeSteps (int by)
+{
+    const auto range = selectedRange();
+    transformAct (processor.getCurrentActIndex(), [range, by] (gridtheory::Act& a)
+    {
+        const int last = juce::jmin (range.to, gridtheory::actLength (a) - 1);
+        if (range.isAll())            gridtheory::rotateGrid (a, by);
+        else if (range.from < last)
+        {
+            const auto from = a.steps.begin() + range.from, end = a.steps.begin() + last + 1;
+            std::rotate (from, by > 0 ? end - 1 : from + 1, end);
+        }
+    }, nullptr, nullptr, "nudge-steps");
+    seqViews.repaint();
+}
+
 gridtheory::StepRange GridTheoryEditor::selectedRange() const
 {
     gridtheory::StepRange r;
@@ -2645,6 +2688,7 @@ void GridTheoryEditor::refreshGenPanel()
         for (const auto& l : act.drum.lanes) lanes.push_back ({ l.name, l.genLocked });
     genPanel.setLoopLength (actLength (act));
     genPanel.setTarget (kind, act.gen, names, idx, act.mode == Mode::Poly, lanes);
+    genPanel.setSpeed (act);
 }
 
 void GridTheoryEditor::storeGenSettings (int actIdx, const gridtheory::GenSettings& g)
@@ -3717,6 +3761,8 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         // with them so the rail doesn't advertise an empty group.
         if (scrollUpBtn.isVisible())
             railCaption (railViewCapR, T.bold ? "Rows" : "VIEW");
+        railCaption (railShiftCapR, ((T.bold ? "Shift" : "SHIFT")
+                                     + (octaveText.isEmpty() || ! octUpBtn.isVisible() ? juce::String() : "  " + octaveText + " oct")).toRawUTF8());
         railCaption (railToolsCapR, T.bold ? "Tools" : "TOOLS");
     }
 
@@ -3934,17 +3980,26 @@ void GridTheoryEditor::layoutContent()
             }
         }
 
-        // VIEW 2x2 cluster, sitting directly above TOOLS: scroll pair over
-        // zoom pair.
-        auto view = r.removeFromBottom (72);
+        // SHIFT: the whole Act a step left or right, an octave down or up.
+        // Drum keeps the first row.
+        auto shift = r.removeFromBottom (70);
+        railShiftCapR = shift.removeFromTop (16);
+        auto nudgeRow = shift.removeFromTop (26).reduced (0, 1);
+        nudgeLeftBtn .setBounds (nudgeRow.removeFromLeft (nudgeRow.getWidth() / 2).reduced (1, 0));
+        nudgeRightBtn.setBounds (nudgeRow.reduced (1, 0));
+        auto octRow = shift.removeFromTop (26).reduced (0, 1);
+        octDownBtn.setBounds (octRow.removeFromLeft (octRow.getWidth() / 2).reduced (1, 0));
+        octUpBtn  .setBounds (octRow.reduced (1, 0));
+
+        // VIEW row, sitting directly above SHIFT: scroll and zoom.
+        auto view = r.removeFromBottom (46);
         railViewCapR = view.removeFromTop (16);
         auto row1 = view.removeFromTop (26).reduced (0, 1);
-        const int halfW = row1.getWidth() / 2;
-        scrollUpBtn.setBounds (row1.removeFromLeft (halfW).reduced (1, 0));
-        scrollDnBtn.setBounds (row1.reduced (1, 0));
-        auto row2 = view.removeFromTop (26).reduced (0, 1);
-        zoomOutBtn.setBounds (row2.removeFromLeft (halfW).reduced (1, 0));
-        zoomInBtn .setBounds (row2.reduced (1, 0));
+        const int quarter = row1.getWidth() / 4;
+        scrollUpBtn.setBounds (row1.removeFromLeft (quarter).reduced (1, 0));
+        scrollDnBtn.setBounds (row1.removeFromLeft (quarter).reduced (1, 0));
+        zoomOutBtn .setBounds (row1.removeFromLeft (quarter).reduced (1, 0));
+        zoomInBtn  .setBounds (row1.reduced (1, 0));
 
         // ActsPanel paints its own "Acts" header — no rail caption needed
         // (avoids ACTS-over-Acts duplication in the tightest rail region).
@@ -4037,9 +4092,8 @@ void GridTheoryEditor::layoutContent()
     {
         chordBarBounds = viewBarBounds;
         auto r2 = stripLeft;
-        chordBarLabel    .setBounds (r2.removeFromLeft (52));
-        chordAssistBtn   .setBounds (r2.removeFromLeft (64)); r2.removeFromLeft (6);
-        chordVoicingBox  .setBounds (r2.removeFromLeft (96)); r2.removeFromLeft (6);
+        chordBarLabel    .setBounds (r2.removeFromLeft (84));
+        chordVoicingBox  .setBounds (r2.removeFromLeft (128)); r2.removeFromLeft (6);
         chordInversionBox.setBounds (r2.removeFromLeft (96));
     }
 

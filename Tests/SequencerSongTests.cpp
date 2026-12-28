@@ -1114,6 +1114,33 @@ int main (int argc, char** argv)
         }
     }
 
+    // --- 23b. N:M is the Nth pass of every M, and a Block that repeats an Act
+    // goes on counting (it used to start again at every cell: 1:2 always, 2:2
+    // never). Eight one-bar passes: Act alone, one-cell Block, A A Block, and a
+    // one-bar host cycle over a Block of Act B.
+    for (int how = 0; how < 4; ++how)
+        for (const auto& [n, m] : { std::pair { 1, 2 }, { 2, 2 }, { 1, 4 }, { 3, 4 }, { 4, 4 }, { 8, 8 } })
+        {
+            auto projectStore = std::make_unique<Project>();
+            Project& project = *projectStore;
+            project.songModeEnabled = false;
+            project.blockSequencerEnabled = how > 0;
+            const int act = how == 3 ? 1 : 0;
+            auto& a = project.acts[(size_t) act];
+            a.mode = Mode::Poly; a.length = 16; a.seqRateDivision = 16;
+            { Note x; x.pitch = 60; a.steps[4].notes.push_back (x); }
+            a.steps[4].trig.type = TrigConditionType::Ratio; a.steps[4].trig.ratioN = n; a.steps[4].trig.ratioM = m;
+            project.blocks[0].length = how == 2 ? 2 : 1;
+            for (int c = 0; c < 2; ++c) project.blocks[0].cells[(size_t) c].actIndex = act;
+
+            const double bar = 4 * 22050.0;
+            auto notes = runCycling (project, 0.0, how == 3 ? 4.0 : 400.0, false, (juce::int64) (8 * bar) - 2000);
+            std::string got, want;
+            for (const auto& x : notes[60]) got += std::to_string ((int) (x.on / bar) + 1) + " ";
+            for (int pass = 1; pass <= 8; ++pass) if ((pass - 1) % m == n - 1) want += std::to_string (pass) + " ";
+            CHECK (got == want, std::to_string (n) + ":" + std::to_string (m) + " setup " + std::to_string (how) + " plays on " + want + "(got " + got + ")");
+        }
+
     // --- 24. CC lanes: values land on their steps, only on change ---------
     // Step 0 = 10, step 4 = 10 (same value: not re-sent), step 8 = 90 on
     // CC 74, channel 3. Two bars at 1/16 = two passes: the second pass

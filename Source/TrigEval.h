@@ -45,9 +45,10 @@ inline bool evaluateTrig (const TrigCondition& tc,
         case TrigConditionType::Ratio:
         {
             if (tc.ratioM <= 0) return false;
-            // 1-based playCount: fires on the first tc.ratioN of every tc.ratioM plays
+            // 1-based playCount: N:M is the Nth pass of every M (2:2 = every
+            // second time), the way hardware sequencers write it.
             int posInCycle = ((state.playCount - 1) % tc.ratioM + tc.ratioM) % tc.ratioM;
-            return posInCycle < tc.ratioN;
+            return posInCycle == tc.ratioN - 1;
         }
 
         case TrigConditionType::Percent:
