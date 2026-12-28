@@ -1349,8 +1349,11 @@ void ActGridComponent::paint (juce::Graphics& g)
             const int lh = juce::jmax (rh, kLabelH + 2);
             g.setColour (plate ? ui::theme().gridBg : strong ? rowLabelStrong.get() : rowLabelColour.get());
             g.setFont (rowLabelFont);
-            g.drawText (label, 0, y + (rh - lh) / 2, labelColumnWidth() - (plate ? 9 : 5), lh,
-                        juce::Justification::centredRight);
+            if (ui::boldLook())
+                g.drawText (label, 9, y + (rh - lh) / 2, labelColumnWidth() - 12, lh, juce::Justification::centredLeft);
+            else
+                g.drawText (label, 0, y + (rh - lh) / 2, labelColumnWidth() - (plate ? 9 : 5), lh,
+                            juce::Justification::centredRight);
         }
     }
 
@@ -1959,8 +1962,8 @@ void ActGridComponent::paint (juce::Graphics& g)
         else
         {
             g.setColour (rowLabelColour);
-            g.drawText ("COND", strip.withWidth (labelColumnWidth() - 4),
-                        juce::Justification::centredRight);
+            if (ui::boldLook()) g.drawText ("Cond", strip.withWidth (labelColumnWidth()).withTrimmedLeft (9), juce::Justification::centredLeft);
+            else                g.drawText ("COND", strip.withWidth (labelColumnWidth() - 4), juce::Justification::centredRight);
         }
 
         const bool compact = cw < 26;

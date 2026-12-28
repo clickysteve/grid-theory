@@ -1265,6 +1265,7 @@ int runClicks()
 }
 
 int runCpu (int copies);   // Cpu.cpp
+int runInstances (double seconds);   // Instances.cpp
 
 int main (int argc, char* argv[])
 {
@@ -1281,6 +1282,7 @@ int main (int argc, char* argv[])
     juce::ScopedJuceInitialiser_GUI juceInit;
     ControllerHub::keepSettingsInMemory();
     ui::setTheme (themeIdx);
+    ui::setPixelLook (std::getenv ("GT_PIXEL") != nullptr, false);
     ui::setShowNoteGaps (std::getenv ("GT_NOTE_GAPS") != nullptr, false);
     if (const char* n = std::getenv ("GT_STEP_LINES")) ui::setStepLines (juce::String (n).getIntValue(), false);
 
@@ -1288,6 +1290,7 @@ int main (int argc, char* argv[])
     if (scene == "views") return runViews();
     if (scene == "arrange") return runArrange();
     if (scene == "tools") return runTools();
+    if (scene == "instances") return runInstances (argc > 4 ? juce::String (argv[4]).getDoubleValue() : 8.0);
     if (scene == "cpu") return runCpu (argc > 4 ? juce::String (argv[4]).getIntValue() : 8);
 
     // Scene "state": no picture. Saves the settings that only the processor
@@ -1592,7 +1595,7 @@ int main (int argc, char* argv[])
         {
             (void) ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
             ui::setTheme (juce::String (to).getIntValue());
-            gte->applyTheme();
+            gte->applyLook();
             themeIdx = ui::themeIndex();
         }
 

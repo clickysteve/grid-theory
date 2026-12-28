@@ -219,7 +219,13 @@ void BlockComponent::paint (juce::Graphics& g)
         const auto& blk = project.blocks[currentBlockIndex];
         juce::String hdr = "Block " + juce::String (currentBlockIndex + 1);
         if (blk.name.isNotEmpty()) hdr += ": " + blk.name;
-        if (ui::theme().oneBit)
+        if (ui::boldLook())
+        {
+            g.setColour (ui::theme().text);
+            g.setFont (ui::uiFont (16.0f, true));
+            g.drawText (hdr, 8, 0, kLabelWidth + 220, 20, juce::Justification::centredLeft);
+        }
+        else if (ui::theme().oneBit)
         {
             ui::drawTitleBar (g, { 0, 0, getWidth(), 19 }, hdr, pageTabBounds (0).getX() - 6);
             g.setColour (ui::theme().text);
@@ -232,7 +238,7 @@ void BlockComponent::paint (juce::Graphics& g)
         {
             // Ice-blue FROZEN badge next to the header — freeze used to be
             // invisible (the playhead just stopped), which read as broken.
-            auto badge = juce::Rectangle<int> (kLabelWidth + 132, 2, 62, 16);
+            auto badge = juce::Rectangle<int> (kLabelWidth + (ui::boldLook() ? 232 : 132), 2, 62, 16);
             g.setColour (ui::theme().badgeBg);
             g.fillRoundedRectangle (badge.toFloat(), ui::theme().cellRadius);
             g.setColour (ui::theme().badgeText);

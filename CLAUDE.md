@@ -1374,6 +1374,34 @@ MENU row, cells 6-9 (LinnStrument). Commands `ToggleArpKey`, `SetSeqView`.
 **TESTS**: UISnapshot scene `views`; pictures take `GT_VIEW=0..3`, `GT_DEPTH=0..3`,
 `GT_PLAY=<steps>`, `GT_RICH=1`. NOT tried in Logic or on hardware.
 
+Bold look batch (v0.33.0): v0.32.0 had the four views but kept the pixel lettering
+and window frames; Steve expected the MOCKUP's look. Now the default for every theme
+but Classic: `Theme::bold` / `ui::boldLook()`, faces ArchivoBold + ArchivoWide (OFL, cut
+from Google Fonts' variable font), no frames, captions or title bars, buttons of a group
+joined, view names as big words in the top bar (`layoutBoldTopBar`, all of it fits 820),
+Drag chip in the Act row, no second row in Mono / Drum. `oneBit` stays true, so its
+colour rules still apply. Settings > Display "Lettering and frames" = Bold / Pixel
+(`ui::setPixelLook`, machine pref `ui-look.txt`). RULE: after a look or theme change
+call `applyLook()` (colours AND layout). Panels draw their ground with `ui::drawPanel`.
+RULE: when a mockup is approved, its look is part of the job, not only what it does.
+UISnapshot: `GT_PIXEL=1` for the old look.
+
+Two instances crash batch (v0.33.1): Logic hosts every copy in one process and asks for
+a copy's state on a WORKER thread (512 KB of stack) when the main thread is held up (the
+mouse in a plugin window is enough). `getStateInformation` had a Project on the stack:
+all five crash reports, v0.28.0 to v0.33.0. RULES: `getStateInformation` /
+`setStateInformation` run on ANY thread; never a Project, Act or processor on the stack
+(`-Wframe-larger-than` warns, at link time with LTO). A state set off the message thread
+while a window is open waits in `pendingState` until `applyPendingState` (hub timer); a
+save in between returns it. Never wait for the message thread there.
+Blank steps are no longer written (`isBlankStep`): a full Project saves as about 290 KB,
+not 930. The controller registry's list and owner are under a lock, the default
+LookAndFeel goes with the LAST window, and a theme change reaches every open window
+(`lookVersion`).
+**TESTS**: UISnapshot scene `instances` (two copies, small-stack threads, saves, loads,
+edits and windows at once); also run it built with `-fsanitize=thread`. A host must call
+`editorBeingDeleted` before deleting an editor, and so must tests.
+
 ### LFO architecture notes
 - `LFOEngine` runtime is per (Act, slot); only the ACTIVE Act's LFOs advance.
   The Sequencer advances them boundary-by-boundary inside `processBlock` so CC

@@ -41,6 +41,7 @@ enum class Face
     System,
     Tiny5,                          // pixel faces (1-bit themes): sizes are
     Silkscreen, SilkscreenBold,     // snapped to whole font pixels
+    ArchivoBold, ArchivoWide,       // the bold look: text and wordmark
     Impact   // by name, system-installed (Classic logo)
 };
 
@@ -196,6 +197,9 @@ struct Theme
     // ruled grid, solid pads, a lit playhead column that inverts the notes,
     // 2px ink frames on a desktop colour, GEM title bars on Song / Block.
     bool  oneBit        = false;
+    // oneBit only: the plain bold lettering look (see boldLook()). No window
+    // frames, title bars or captions; joined buttons; big view names.
+    bool  bold          = false;
     juce::Colour desktop { 0xFF000000 };  // behind the panels (oneBit only)
 
     // ---- type -------------------------------------------------------------
@@ -216,6 +220,13 @@ int               numThemes();
 const char*       themeName (int index);
 const Theme&      theme();
 int               themeIndex();
+
+// How the flat (oneBit) themes are drawn: big plain lettering (the default) or
+// the older pixel lettering with framed windows. Per machine, like the theme.
+// Callers re-apply the theme (GridTheoryEditor::applyTheme) after changing it.
+bool              pixelLook();
+void              setPixelLook (bool on, bool save = true);
+inline bool       boldLook() { return theme().bold; }
 void              setTheme (int index);   // message thread only
 
 // Theme choice persisted per machine (user app-data folder). The load runs
@@ -313,6 +324,10 @@ int drawTitleBar (juce::Graphics& g, juce::Rectangle<int> bar, const juce::Strin
 
 // Height of a title bar drawn by drawTitleBar.
 constexpr int kTitleBarH = 16;
+
+// The ground of a docked panel or strip in a oneBit theme: framed in the pixel
+// look, plain in the bold one.
+void drawPanel (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill);
 
 // Theme colour that reads through to the CURRENT theme every time it is
 // used, so file-scope palette constants keep their names in paint code.

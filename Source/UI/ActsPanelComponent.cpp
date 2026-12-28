@@ -144,7 +144,7 @@ void ActsPanelComponent::paint (juce::Graphics& g)
     int labelY = juce::jmax (0, firstChip.getY() - kHeaderH + 2);
     g.setColour (labelColour);
     g.setFont   (ui::font (ui::Role::Caption, 13.0f));
-    g.drawText  (ui::theme().oneBit ? "ACTS" : "Acts", 0, labelY, getWidth(), kHeaderH,
+    g.drawText  (ui::theme().oneBit && ! ui::boldLook() ? "ACTS" : "Acts", 0, labelY, getWidth(), kHeaderH,
                  juce::Justification::centred);
 
     // Referenced-Act set computed ONCE for the whole paint. The old code asked

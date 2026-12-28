@@ -645,7 +645,7 @@ namespace
             if (ui::themeIndex() != ui::customThemeIndex())
                 ed.setThemeIndex (ui::customThemeIndex());
             else
-                ed.applyTheme();
+                ed.applyLook();
         }
 
         // id: a role (0..5), a mode (kModeId + i) or a drum sound (kDrumId + i).
@@ -746,7 +746,7 @@ namespace
             for (juce::Component* r : { (juce::Component*) &auditionRow, (juce::Component*) &pageRow,
                                         (juce::Component*) &actRow, (juce::Component*) &clickRow, (juce::Component*) &explainRow,
                                         (juce::Component*) &linesRow, (juce::Component*) &gapsRow,
-                                        (juce::Component*) &scaleRow, (juce::Component*) &themeRow, (juce::Component*) &paletteRow })
+                                        (juce::Component*) &scaleRow, (juce::Component*) &lookRow, (juce::Component*) &themeRow, (juce::Component*) &paletteRow })
                 addAndMakeVisible (r);
             paletteRow.onChanged = [this] { refresh(); };
             themeRow.onClick = [this]
@@ -773,6 +773,13 @@ namespace
                 menu.addSeparator();
                 add (ui::customThemeIndex());
                 menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&themeRow));
+            };
+            lookRow.onClick = [this]
+            {
+                juce::Component::SafePointer<DisplayTab> safe (this);
+                ui::setPixelLook (! ui::pixelLook());
+                editor.applyLook();
+                if (safe != nullptr) safe->refresh();
             };
             auditionRow.onClick = [this] { editor.toggleAudition(); refresh(); };
             pageRow    .onClick = [this] { editor.toggleBlockPageFollow(); refresh(); };
@@ -821,11 +828,11 @@ namespace
         {
             auto r = getLocalBounds().reduced (12);
             r.removeFromTop (8);
-            // Nine rows + the palette: rows tighten so all of it fits the
+            // Ten rows + the palette: rows tighten so all of it fits the
             // smallest window.
             const int space = r.getHeight() - PaletteRow::kHeight;
-            const int gap   = space < 9 * 26 ? 1 : 4;
-            const int rowH  = juce::jlimit (18, 36, space / 9 - gap);
+            const int gap   = space < 10 * 26 ? 1 : 4;
+            const int rowH  = juce::jlimit (18, 36, space / 10 - gap);
             auditionRow.setBounds (r.removeFromTop (rowH));
             r.removeFromTop (gap);
             pageRow    .setBounds (r.removeFromTop (rowH));
@@ -842,6 +849,8 @@ namespace
             r.removeFromTop (gap);
             scaleRow   .setBounds (r.removeFromTop (rowH));
             r.removeFromTop (gap);
+            lookRow    .setBounds (r.removeFromTop (rowH));
+            r.removeFromTop (gap);
             themeRow   .setBounds (r.removeFromTop (rowH));
             r.removeFromTop (gap);
             paletteRow .setBounds (r.removeFromTop (PaletteRow::kHeight));
@@ -856,6 +865,7 @@ namespace
             linesRow   .setValue (ui::stepLines() < 2 ? juce::String ("Off") : juce::String (ui::stepLines()) + " parts");
             gapsRow    .setValue (ui::showNoteGaps()                 ? "On" : "Off");
             scaleRow   .setValue (juce::String (juce::roundToInt (editor.getUiScale() * 100.0f)) + "%");
+            lookRow    .setValue (ui::pixelLook() ? "Pixel" : "Bold");
             themeRow   .setValue (ui::themeName (ui::themeIndex()));
             paletteRow .repaint();
         }
@@ -868,6 +878,7 @@ namespace
         ClickRow clickRow    { "Click on a note",            "Removes it" };
         ClickRow explainRow  { "Explain a note when the mouse rests on it", "On" };
         ClickRow linesRow    { "Lines inside steps (note ends snap)", "Off" };
+        ClickRow lookRow     { "Lettering and frames (every theme but Classic)", "Bold" };
         ClickRow gapsRow     { "Mark the silence after short notes", "Off" };
         ClickRow scaleRow    { "UI scale",                   "100%" };
         ClickRow themeRow    { "Theme",                      "Stage" };

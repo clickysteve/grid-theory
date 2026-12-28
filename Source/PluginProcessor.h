@@ -62,6 +62,8 @@ public:
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
+    // Puts a state in place that arrived on another thread. Message thread.
+    void applyPendingState();
 
     // ---- Grid Theory API ----
     gridtheory::Project&       getProject()       { return project; }
@@ -139,7 +141,7 @@ public:
     //
     // Mirrors all generated MIDI to a system output device (or none). Device
     // is selected by identifier so it survives device re-enumeration.
-    juce::String getSelectedMidiOutputIdentifier() const { return selectedMidiOutIdentifier; }
+    juce::String getSelectedMidiOutputIdentifier() const { const juce::ScopedLock sl (midiOutLock); return selectedMidiOutIdentifier; }
     void         setSelectedMidiOutputIdentifier (const juce::String& id);
     // How much later that device gets everything. The host's plug-in delay
     // compensation cannot reach what we send ourselves, so with it on the
@@ -181,7 +183,7 @@ public:
     // MIDI output activity — set true in processBlock when at least one MIDI
     // event was emitted. The editor reads this to flash a LED so the user
     // can confirm the plugin is actually sending notes downstream.
-    bool midiActivityFlag = false;
+    std::atomic<bool> midiActivityFlag { false };
 
     juce::AudioProcessorValueTreeState parameters;
 
@@ -212,6 +214,12 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void initializeDefaultProject();
+    void applyState (const juce::XmlElement&);
+
+    juce::CriticalSection pendingStateLock;
+    juce::MemoryBlock     pendingState;                    // see setStateInformation
+    juce::CriticalSection saveLock;
+    std::unique_ptr<gridtheory::Project> saveScratch;      // guarded by saveLock
 
     gridtheory::Project   project;
     gridtheory::Sequencer sequencer;
@@ -287,7 +295,7 @@ private:
     std::unique_ptr<juce::MidiOutput> externalMidiOut;
     juce::String                      selectedMidiOutIdentifier;    // empty = no external output
     std::atomic<int>                  midiOutDelayMs { 0 };
-    juce::CriticalSection             midiOutLock;                   // short-held: protects swap of the unique_ptr
+    mutable juce::CriticalSection     midiOutLock;                   // short-held: protects swap of the unique_ptr
 
     // Declared last so it is destroyed FIRST: it stops its devices (and the
     // MIDI thread calling injectLiveNote) before anything above goes away.

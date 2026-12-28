@@ -55,6 +55,8 @@ namespace
         return ink;
     }
 
+    bool pixel = false;
+
     Theme makeSlop (const SlopPalette& p)
     {
         Theme t;
@@ -120,6 +122,20 @@ namespace
         t.monoFace = Face::Tiny5; t.captionFace = Face::Tiny5;
         t.displayFace = Face::SilkscreenBold; t.displaySize = 20.0f;
         t.displayUpper = false; t.displayColour = ink; t.displayMark = false;
+
+        if (! pixel)
+        {
+            t.bold = true;
+            t.uiFace = t.uiBoldFace = t.monoFace = t.captionFace = Face::ArchivoBold;
+            t.displayFace = Face::ArchivoWide; t.displaySize = 21.0f;
+            // Everything around the grid sits on the desktop colour, where the
+            // lettering reads on it. Otherwise it is all paper.
+            const C ground = contrastRatio (ink, desk) >= 7.0f ? desk : paper;
+            t.desktop = ground;
+            t.railBg = t.toolbarBg = t.arrangeBg = t.actsBg = t.arpBarBg = t.chordBarBg = ground;
+            t.control = t.controlDisabled = t.actInUseFill = t.chipFill = ground;
+            t.menuBg = t.panelBg = t.cardBg = paper;
+        }
         return t;
     }
 
@@ -288,6 +304,7 @@ namespace
                    .getChildFile ("AMFAS").getChildFile ("Grid Theory").getChildFile ("ui-note-gaps.txt");
     }
 
+    juce::File lookFile()      { return noteGapsFile().getSiblingFile ("ui-look.txt"); }
     juce::File stepLinesFile() { return noteGapsFile().getSiblingFile ("ui-step-lines.txt"); }
     juce::File clickFile()     { return noteGapsFile().getSiblingFile ("ui-click-note.txt"); }
     juce::File scaleMoveFile() { return noteGapsFile().getSiblingFile ("ui-notes-follow-scale.txt"); }
@@ -317,6 +334,8 @@ namespace
             case Face::Tiny5:                 return make (BinaryData::Tiny5Regular_ttf,                BinaryData::Tiny5Regular_ttfSize);
             case Face::Silkscreen:            return make (BinaryData::SilkscreenRegular_ttf,           BinaryData::SilkscreenRegular_ttfSize);
             case Face::SilkscreenBold:        return make (BinaryData::SilkscreenBold_ttf,              BinaryData::SilkscreenBold_ttfSize);
+            case Face::ArchivoBold:           return make (BinaryData::ArchivoBold_ttf,                 BinaryData::ArchivoBold_ttfSize);
+            case Face::ArchivoWide:           return make (BinaryData::ArchivoWide_ttf,                 BinaryData::ArchivoWide_ttfSize);
             case Face::System:
             case Face::Impact:                break;
         }
@@ -456,6 +475,7 @@ void loadSavedThemeOnce()
 {
     if (themeChosen) return;
     themeChosen = true;
+    setPixelLook (lookFile().loadFileAsString().trim() == "pixel", false);
     noteGaps = noteGapsFile().loadFileAsString().trim() == "on";
     stepParts = juce::jlimit (1, 4, stepLinesFile().loadFileAsString().getIntValue());
     clickSelect = clickFile().loadFileAsString().trim() == "selects";
@@ -466,6 +486,23 @@ void loadSavedThemeOnce()
     const auto name = f.loadFileAsString().trim();
     for (int i = 0; i < numThemes(); ++i)
         if (name == themeName (i)) { setTheme (i); return; }
+}
+
+bool pixelLook() { return pixel; }
+
+void setPixelLook (bool on, bool save)
+{
+    if (on != pixel)
+    {
+        pixel = on;
+        auto& all = allThemes();
+        for (size_t i = 0; i < kNumSlop; ++i) all[i + 1] = makeSlop (kSlopPalettes[i]);
+        all[kStage]  = makeSlop (kStagePalette);
+        all[kCustom] = makeCustom();
+        fontCache().clear();
+        juce::Typeface::clearTypefaceCache();
+    }
+    if (save) saveText (lookFile(), on ? "pixel" : "bold");
 }
 
 bool showNoteGaps() { return noteGaps; }
@@ -579,6 +616,9 @@ const juce::Font& fontToFit (Role role, float size, bool bold, const juce::Strin
 {
     const auto& f = font (role, size, bold);
     if (juce::GlyphArrangement::getStringWidth (f, text) <= (float) width) return f;
+    if (theme().bold)       // outlines, not pixels: any size will do
+        for (float s = size - 1.0f; s >= 12.0f; s -= 1.0f)
+            if (const auto& g = font (role, s, bold); juce::GlyphArrangement::getStringWidth (g, text) <= (float) width) return g;
     return font (role, 9.0f, bold);
 }
 
@@ -600,6 +640,15 @@ juce::Colour laneColour (juce::uint32 storedArgb, int laneIndex)
 
 namespace gridtheory::ui
 {
+
+void drawPanel (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill)
+{
+    g.setColour (fill);
+    g.fillRect (r);
+    if (theme().bold) return;
+    g.setColour (theme().divider);
+    g.drawRect (r, 2);
+}
 
 int drawTitleBar (juce::Graphics& g, juce::Rectangle<int> bar, const juce::String& title,
                   int fillRight)

@@ -267,10 +267,7 @@ public:
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         if (oneBit)
         {
-            g.setColour (T.panelBg);
-            g.fillRect (getLocalBounds());
-            g.setColour (T.divider);
-            g.drawRect (getLocalBounds(), 2);
+            gridtheory::ui::drawPanel (g, getLocalBounds(), T.panelBg);
         }
         else
         {

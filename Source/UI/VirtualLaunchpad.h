@@ -125,11 +125,7 @@ public:
         const auto& T = gridtheory::ui::theme();
         const bool oneBit = T.oneBit;
         g.fillAll (oneBit ? T.panelBg : juce::Colour (0xFF16161A));
-        if (oneBit)
-        {
-            g.setColour (T.divider);
-            g.drawRect (getLocalBounds(), 2);
-        }
+        if (oneBit) gridtheory::ui::drawPanel (g, getLocalBounds(), T.panelBg);
         // Header: the view.
         {
             g.setColour (oneBit ? T.text : juce::Colours::white.withAlpha (0.9f));

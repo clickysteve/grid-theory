@@ -179,6 +179,13 @@ namespace
             return b.getProperties()["gtModeTint"] ? b.findColour (juce::TextButton::buttonOnColourId)
                                                    : ui::theme().controlOn;
         }
+        // A dark mode colour as text: lifted towards the ink until it reads.
+        static juce::Colour readable (juce::Colour c)
+        {
+            const auto& t = ui::theme();
+            for (int i = 0; i < 12 && ui::contrastRatio (c, t.control) < 4.5f; ++i) c = c.interpolatedWith (t.controlText, 0.15f);
+            return c;
+        }
         // Text over a filled mode colour: paper when it reads, else black or
         // white, whichever contrasts more.
         static juce::Colour textOn (juce::Colour fill)
@@ -201,6 +208,17 @@ namespace
             auto r = b.getLocalBounds().toFloat().reduced (0.5f);
             auto base = backgroundColour;
             const bool on = b.getToggleState();
+
+            // Bold look: a view's name is a word with a line under it.
+            if (b.getProperties()["gtViewTab"] && t.bold)
+            {
+                if (on || shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown)
+                {
+                    g.setColour (on ? t.accent : t.textDim);
+                    g.fillRect (b.getLocalBounds().removeFromBottom (4));
+                }
+                return;
+            }
 
             switch (t.buttonStyle)
             {
@@ -253,10 +271,17 @@ namespace
             // 1-bit: text is always full ink (disabled shows by losing the frame),
             // inverted while held.
             const bool inverted = b.getToggleState() || down;
+            if (b.getProperties()["gtViewTab"] && ui::boldLook())
+            {
+                g.setFont (ui::uiFont ((bool) b.getProperties()["gtTight"] ? 19.0f : 23.0f, true));
+                g.setColour (b.getToggleState() || highlighted ? ui::theme().text : ui::theme().textMuted);
+                g.drawText (b.getButtonText(), b.getLocalBounds().withTrimmedBottom (6), juce::Justification::centred, false);
+                return;
+            }
             g.setFont (ui::fontToFit (ui::Role::Ui, getTextButtonFont (b, b.getHeight()).getHeight(), false,
                                       b.getButtonText(), b.getWidth() - 6));
             if (b.getProperties()["gtModeTint"])
-                g.setColour (inverted ? textOn (modeTint (b)) : modeTint (b));
+                g.setColour (inverted ? textOn (modeTint (b)) : readable (modeTint (b)));
             else
                 g.setColour (inverted ? ui::theme().controlOnText : ui::theme().controlText);
             g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (3, 0),
@@ -407,6 +432,12 @@ namespace
         }
     };
 
+    // Every open window uses the same look, which is also JUCE's default one.
+    // Only the last window to close may take it away.
+    int openEditors = 0;
+    // Counts theme and look changes, so that every open window follows one.
+    int lookVersion = 0;
+
     SimpleButtonLF& sharedLF()
     {
         static SimpleButtonLF lf;
@@ -435,6 +466,8 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
     // default) ensures every PopupMenu — including submenus and ones opened
     // without an explicit target component — renders with the dark theme.
     setLookAndFeel (&sharedLF());
+    ++openEditors;
+    seenLookVersion = lookVersion;
     juce::LookAndFeel::setDefaultLookAndFeel (&sharedLF());
     // Member components may already have resolved default-sans fonts
     // against the previous default LookAndFeel; drop those so text picks up
@@ -854,6 +887,7 @@ GridTheoryEditor::GridTheoryEditor (GridTheoryProcessor& p)
                                       "Dive: the Song, a Block, an Act and one step on one sheet. Scroll to zoom",
                                       "Ahead: what is about to play. Solid will sound, hollow will be skipped" };
         b.setButtonText (gridtheory::seqViewName (i));
+        b.getProperties().set ("gtViewTab", true);
         b.setTooltip (tips[i]);
         b.setLookAndFeel (&sharedLF());
         b.onClick = [this, i] { setSeqView ((gridtheory::SeqView) i); };
@@ -1283,7 +1317,7 @@ GridTheoryEditor::~GridTheoryEditor()
                      static_cast<juce::TextButton*> (&midiButton) })
         b->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
-    juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    if (--openEditors == 0) juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     stopTimer();
 }
 
@@ -3420,6 +3454,12 @@ void GridTheoryEditor::timerCallback()
     // host state push had no path into the editor at all, so the whole UI
     // simply carried on showing the previous project until something else
     // happened to refresh it.
+    if (seenLookVersion != lookVersion)      // changed from another copy's window
+    {
+        seenLookVersion = lookVersion;
+        applyTheme();
+        layoutContent();
+    }
     const int stateVersionNow = processor.getStateVersion();
     if (stateVersionNow != lastSeenStateVersion)
     {
@@ -3497,7 +3537,7 @@ void GridTheoryEditor::timerCallback()
     bool wasActive = transportActive;
     transportActive = seq.isPlaying();
     if (transportActive != wasActive)
-        content.repaint (240, 20, 30, 18);     // LED strip — cheap partial invalidate.
+        content.repaint (transportLedBounds().getUnion (midiLedBounds()).expanded (4));     // LED strip — cheap partial invalidate.
 
     // MIDI activity LED — read-and-clear the processor's flag, then keep the
     // LED lit for ~250ms (= ~15 ticks at 60Hz) so brief notes are still seen.
@@ -3521,7 +3561,7 @@ void GridTheoryEditor::timerCallback()
     if (midiLedOn != midiActivityLedShown)
     {
         midiActivityLedShown = midiLedOn;
-        content.repaint (252, 20, 18, 18);     // just the orange LED.
+        content.repaint (midiLedBounds().expanded (4));     // just the orange LED.
     }
 
     // Follow-active-Act: when enabled, switch the Act grid to the Act that's
@@ -3567,7 +3607,10 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         }
         g.setColour (T.displayColour);
         g.setFont   (ui::font (ui::Role::Display, T.displaySize));
-        g.drawFittedText (T.displayUpper ? "GRID THEORY" : "Grid Theory",
+        if (T.bold)
+            g.drawText ("Grid Theory", 12, 4, 134, 25, juce::Justification::centredLeft, false);
+        else
+            g.drawFittedText (T.displayUpper ? "GRID THEORY" : "Grid Theory",
                           x, 13, 188 - x, 34, juce::Justification::centredLeft, 1, 0.8f);
     }
 
@@ -3582,14 +3625,15 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
    #endif
     g.setColour (textMutedColour);
     g.setFont   (ui::fontToFit (ui::Role::Mono, 11.0f, false, versionText, 50));
-    g.drawText  (versionText, 190, 20, 50, 20, juce::Justification::centredRight);
+    if (T.bold) g.drawText (versionText, 12, 28, 52, 14, juce::Justification::centredLeft);
+    else        g.drawText (versionText, 190, 20, 50, 20, juce::Justification::centredRight);
 
     // Transport LED (green) and MIDI-output activity LED (orange) — placed
     // AFTER the version tag (which ends at x≈244) so the dots never overlap
     // the version text. The title-strip reservation in resized() keeps the
     // mode-button row clear of this cluster.
     {
-        juce::Rectangle<float> ledTransport (246.0f, 27.0f, 7.0f, 7.0f);
+        const auto ledTransport = transportLedBounds().toFloat();
         g.setColour (transportActive ? T.ledTransport : T.ledOff);
         g.fillEllipse (ledTransport);
 
@@ -3597,7 +3641,7 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
         // only invalidates this dot when that flag transitions, so reading the
         // counter here could render a state the timer never asked for (and
         // never scheduled a repaint to correct).
-        juce::Rectangle<float> ledMidi (258.0f, 27.0f, 7.0f, 7.0f);
+        const auto ledMidi = midiLedBounds().toFloat();
         g.setColour (midiActivityLedShown ? T.ledMidi : T.ledOff);
         g.fillEllipse (ledMidi);
 
@@ -3622,8 +3666,11 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
                         juce::Justification::centredLeft);
         };
         caption (modeClusterR,    "MODE");
-        caption (arrangeClusterR, "ARRANGE");
-        caption (globalClusterR,  "GLOBAL");
+        if (! T.bold)
+        {
+            caption (arrangeClusterR, "ARRANGE");
+            caption (globalClusterR,  "GLOBAL");
+        }
 
         auto divider = [&g, &T] (int x, int y0, int y1)
         {
@@ -3665,17 +3712,18 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
             g.drawText (text, r.withTrimmedLeft (1),
                         juce::Justification::bottomLeft);
         };
-        railCaption (railModeCapR, "MODE");
+        railCaption (railModeCapR, T.bold ? "Mode" : "MODE");
         // Scroll/zoom hide in Drum (and legacy Chord) mode — drop the caption
         // with them so the rail doesn't advertise an empty group.
         if (scrollUpBtn.isVisible())
-            railCaption (railViewCapR, "VIEW");
-        railCaption (railToolsCapR, "TOOLS");
+            railCaption (railViewCapR, T.bold ? "Rows" : "VIEW");
+        railCaption (railToolsCapR, T.bold ? "Tools" : "TOOLS");
     }
 
     // Settings row background (below the top bar, right of the rail).
     const int railW = leftRailR.getWidth();
-    if (T.oneBit)
+    if (T.bold) {}
+    else if (T.oneBit)
     {
         // Toolbar separator inside the Act window.
         g.setColour (T.divider);
@@ -3691,7 +3739,7 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
 
     // ARP bar backdrop (Arp mode only) — accent-tabbed strip so the inline
     // arp controls read as one labelled unit.
-    if (! arpBarBounds.isEmpty())
+    if (! arpBarBounds.isEmpty() && ! T.bold)
     {
         juce::Graphics::ScopedSaveState arpClip (g);
         if (T.oneBit) g.reduceClipRegion (actWindowR.reduced (1));
@@ -3705,7 +3753,7 @@ void GridTheoryEditor::paintContent (juce::Graphics& g)
     }
 
     // CHORD bar backdrop (Poly mode) — same treatment, yellow accent tab.
-    if (! chordBarBounds.isEmpty())
+    if (! chordBarBounds.isEmpty() && ! T.bold)
     {
         juce::Graphics::ScopedSaveState chordClip (g);
         if (T.oneBit) g.reduceClipRegion (actWindowR.reduced (1));
@@ -3730,6 +3778,7 @@ void GridTheoryEditor::paintOneBitDesktop (juce::Graphics& g)
     const int w = content.getWidth();
 
     g.fillAll (T.desktop);
+    if (T.bold) return;         // no windows: the grid's own ground marks it
 
     // Menu bar.
     g.setColour (paper);
@@ -3764,6 +3813,46 @@ void GridTheoryEditor::resized()
     layoutContent();
 }
 
+// Bold look: the name, the four views as big words, then the switches, joined
+// up in groups. It all has to fit the smallest window (820).
+void GridTheoryEditor::layoutBoldTopBar (juce::Rectangle<int> bar)
+{
+    modeClusterR = arrangeClusterR = globalClusterR = {};
+    panicButton.setVisible (false);
+    const bool tight = bar.getWidth() < 1015;
+    auto row = bar.withTrimmedLeft (tight ? 148 : 164).withTrimmedRight (12);
+
+    const int viewW[] = { 58, 66, 58, 80 }, viewTight[] = { 44, 54, 46, 64 };
+    for (int i = 0; i < gridtheory::kNumSeqViews; ++i)
+    {
+        viewTabs[(size_t) i].setBounds (row.removeFromLeft (tight ? viewTight[i] : viewW[i]).withTrimmedTop (5).withTrimmedBottom (4));
+        viewTabs[(size_t) i].getProperties().set ("gtTight", tight);
+        row.removeFromLeft (tight ? 4 : 8);
+    }
+
+    row = row.withSizeKeepingCentre (row.getWidth(), 26);
+    // Joined: each button covers its neighbour's edge.
+    auto joined = [] (juce::Rectangle<int> r, std::initializer_list<std::pair<juce::Component*, int>> parts)
+    {
+        for (const auto& [c, w] : parts)
+        {
+            c->setBounds (r.removeFromLeft (w));
+            r = r.withLeft (r.getX() - 2);
+        }
+    };
+    joined (row.removeFromRight (tight ? 162 : 196), { { &toolsButton, tight ? 66 : 76 }, { &midiButton, tight ? 52 : 64 }, { &muteButton, tight ? 48 : 60 } });
+    row.removeFromRight (tight ? 6 : 14);
+    // On and off one by one, so they stay apart: two lit ones must not merge.
+    auto on = row.removeFromRight (tight ? 268 : 335);
+    const std::pair<juce::Component*, int> switches[] = { { &songButton, tight ? 43 : 54 }, { &blockButton, tight ? 45 : 56 }, { &seqOnButton, tight ? 54 : 68 },
+                                                          { &freezeButton, tight ? 52 : 62 }, { &fillButton, tight ? 32 : 42 }, { &recButton, tight ? 37 : 48 } };
+    for (const auto& [c, w] : switches)
+    {
+        c->setBounds (on.removeFromLeft (w));
+        on.removeFromLeft (1);
+    }
+}
+
 void GridTheoryEditor::layoutContent()
 {
     auto bounds = content.getLocalBounds();
@@ -3771,7 +3860,11 @@ void GridTheoryEditor::layoutContent()
     // Top bar: title + version + transport LED on the left, then the ARRANGE
     // cluster (Song / Block / SEQ / Freeze / Fill), then Settings / Mute on the
     // right. Mode selection moved to the left rail.
+    const bool bold = ui::boldLook();
     auto topBar = bounds.removeFromTop (48);
+    if (bold)
+        layoutBoldTopBar (topBar);
+    else
     {
         auto row = topBar.reduced (8, 0).withTrimmedTop (17).withTrimmedBottom (5);
         // Title area reserved by paint() — "GRID THEORY  v0.2.0  ●●".
@@ -3869,29 +3962,36 @@ void GridTheoryEditor::layoutContent()
     chipRowR = modeRow;
     chipRowDividers.clear();
     {
+        // Bold look: the chips of a group share an edge.
+        const int in = bold ? -2 : 4, between = bold ? 10 : 4;
+        auto space = [&modeRow] (int n) { modeRow = modeRow.withLeft (modeRow.getX() + n); };
+        const bool narrow = bold && modeRow.getWidth() < 760;
+        if (bold) dragBtn.setBounds (modeRow.removeFromRight (narrow ? 104 : 118));
         scaleBtn  .setBounds (modeRow.removeFromLeft (100));
-        modeRow.removeFromLeft (4);
+        space (in);
         keyBtn    .setBounds (modeRow.removeFromLeft (40));
-        modeRow.removeFromLeft (4);
+        space (between);
         chipRowDividers.push_back (modeRow.getX() - 2);   // key & scale | timing
         rateBtn   .setBounds (modeRow.removeFromLeft (52));
-        modeRow.removeFromLeft (4);
+        space (in);
         feelBtn   .setBounds (modeRow.removeFromLeft (48));
-        modeRow.removeFromLeft (4);
+        space (between);
         chipRowDividers.push_back (modeRow.getX() - 2);   // timing | length
         // Length stepper: [−] [16] [+] — three contiguous chips totalling 80px.
-        lengthMinusBtn.setBounds (modeRow.removeFromLeft (22));
+        lengthMinusBtn.setBounds (modeRow.removeFromLeft (bold ? 26 : 22));
+        if (bold) space (-2);
         lengthBtn     .setBounds (modeRow.removeFromLeft (40));
-        lengthPlusBtn .setBounds (modeRow.removeFromLeft (22));
+        if (bold) space (-2);
+        lengthPlusBtn .setBounds (modeRow.removeFromLeft (bold ? 26 : 22));
         modeRow.removeFromLeft (12);    // visual gap before the action chips
         chipRowDividers.push_back (modeRow.getX() - 6);   // config | actions
 
         valuesBtn    .setBounds (modeRow.removeFromLeft (64));
-        modeRow.removeFromLeft (4);
-        actMenuBtn   .setBounds (modeRow.removeFromLeft (84));
-        modeRow.removeFromLeft (4);
-        followBtn    .setBounds (modeRow.removeFromLeft (112));
-        modeRow.removeFromLeft (4);
+        space (in);
+        actMenuBtn   .setBounds (modeRow.removeFromLeft (narrow ? 74 : 84));
+        space (in);
+        followBtn    .setBounds (modeRow.removeFromLeft (narrow ? 98 : 112));
+        space (in);
         modeConfigBtn.setBounds (modeRow.removeFromLeft (84));
     }
 
@@ -3899,9 +3999,15 @@ void GridTheoryEditor::layoutContent()
     // CHORD (assist) bar in Poly mode. One strip, mode decides the tenant.
     arpBarBounds = {};
     chordBarBounds = {};
-    viewBarBounds = bounds.removeFromTop (30);
+    // Bold look: the views are in the top bar, so the row is only there for the
+    // modes that have something to put in it.
+    {
+        const auto m = processor.getProject().acts[(size_t) processor.getCurrentActIndex()].mode;
+        viewBarBounds = bounds.removeFromTop (! bold || m == gridtheory::Mode::Arp || m == gridtheory::Mode::Poly ? 30 : 0);
+    }
     const bool tight = viewBarBounds.getWidth() < 820;
     auto stripLeft = viewBarBounds.reduced (12, 3);
+    if (! bold)
     {
         auto tabs = stripLeft.removeFromRight (4 * (tight ? 54 : 62) + 3 * 3);
         for (int i = 0; i < gridtheory::kNumSeqViews; ++i)
@@ -3994,11 +4100,18 @@ void GridTheoryEditor::layoutContent()
         settingsPanel.setBounds (content.getLocalBounds());
 }
 
+void GridTheoryEditor::applyLook()
+{
+    seenLookVersion = ++lookVersion;
+    applyTheme();
+    layoutContent();
+}
+
 void GridTheoryEditor::setThemeIndex (int index)
 {
     ui::setTheme (index);
     ui::saveThemeChoice (ui::themeIndex());
-    applyTheme();
+    applyLook();        // Classic has the older top bar
 }
 
 // Classic's note tokens are Palette.h's mode colours, so Classic looks as it

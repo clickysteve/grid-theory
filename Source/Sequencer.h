@@ -311,7 +311,7 @@ private:
     double midiSlaveLastPpq   = 0.0;
 
     // Transport LED indicator — true when any clock source says we're playing.
-    bool wasPlayingAnySource = false;
+    std::atomic<bool> wasPlayingAnySource { false };
 
     // Last resolved tempo — published for the MIDI exporter (UI thread reads).
     std::atomic<double> lastBpm { 120.0 };
@@ -401,8 +401,9 @@ private:
     // Bar lines: queued mutes land on them, the bar log looks between them.
     static constexpr int kNoBar = std::numeric_limits<int>::min();
     int  barSeen = kNoBar;
-    bool barLogOn = false, barLogged = false;
-    int  barLogCount = 0;
+    std::atomic<bool> barLogOn { false };
+    bool barLogged = false;
+    std::atomic<int> barLogCount { 0 };
     std::array<PlayedBar, kMaxPlayedBars> barLog {};
     void seeBar (double ppq);
     void landMutes();

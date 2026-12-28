@@ -126,6 +126,7 @@ public:
     // data folder rather than the project, so a session looks the same on
     // whichever theme the person opening it prefers.
     void setThemeIndex (int index);
+    void applyLook();      // after ui::setPixelLook: the top bar is laid out differently
 
     // Re-applies the current theme to LookAndFeel colours, explicitly set
     // label fonts/colours, and repaints everything.
@@ -135,6 +136,9 @@ public:
     // and select a mode, so offscreen renders look like a session in use.
     void setSnapshotPlayhead (int step);
     void paintOneBitDesktop (juce::Graphics&);
+    void layoutBoldTopBar (juce::Rectangle<int>);
+    static juce::Rectangle<int> transportLedBounds() { return gridtheory::ui::boldLook() ? juce::Rectangle<int> (66, 31, 8, 8) : juce::Rectangle<int> (246, 27, 7, 7); }
+    static juce::Rectangle<int> midiLedBounds()      { return transportLedBounds().translated (12, 0); }
     juce::Rectangle<int> actWindowR;   // the Act "window" in 1-bit themes
     void setSnapshotMode (gridtheory::Mode m) { setMode (m); }
 
@@ -559,6 +563,7 @@ private:
     // what finally makes preset loads and host state pushes refresh the editor,
     // which previously only happened on undo/redo. Seeded from the processor in
     // the constructor because the counter does not start at any known value.
+    int seenLookVersion = 0;
     int  lastSeenStateVersion = 0;
     int  lastSeenControllerEdit = 0;
 

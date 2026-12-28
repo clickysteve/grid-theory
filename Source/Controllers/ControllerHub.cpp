@@ -25,12 +25,14 @@ namespace
     bool settingsInMemory = false;
 
     // Process-wide state: which instance drives the devices, and the
-    // machine-level settings every instance shares. Touched on the message
-    // thread only (constructors, destructors, timers, the Settings tab).
+    // machine-level settings every instance shares. The settings are touched
+    // on the message thread only. Copies can come and go on other threads
+    // (hosts load plugins that way), so the list and the owner need the lock.
     struct Registry
     {
-        juce::Array<ControllerHub*> hubs;
-        ControllerHub* owner = nullptr;
+        juce::CriticalSection lock;
+        juce::Array<ControllerHub*> hubs;               // under lock
+        std::atomic<ControllerHub*> owner { nullptr };  // changed, and followed, under lock
 
         bool launchpadEnabled = true;
         int  linnMode         = 0;    // ControllerHub::LinnMode
@@ -133,7 +135,8 @@ void ControllerHub::setLaunchpadEnabled (bool on)
     auto& r = registry();
     r.launchpadEnabled = on;
     r.save();
-    if (r.owner != nullptr) r.owner->housekeeping();
+    const juce::ScopedLock rl (r.lock);
+    if (auto* o = r.owner.load()) o->housekeeping();
 }
 
 void ControllerHub::setLaunchpadChoice (const juce::String& id)
@@ -142,7 +145,8 @@ void ControllerHub::setLaunchpadChoice (const juce::String& id)
     if (r.launchpadChoice == id) return;
     r.launchpadChoice = id;
     r.save();
-    if (r.owner != nullptr) { r.owner->closeLaunchpad(); r.owner->housekeeping(); }
+    const juce::ScopedLock rl (r.lock);
+    if (auto* o = r.owner.load()) { o->closeLaunchpad(); o->housekeeping(); }
 }
 
 void ControllerHub::setLinnMode (LinnMode m)
@@ -152,7 +156,8 @@ void ControllerHub::setLinnMode (LinnMode m)
     r.linnMode = (int) m;
     r.save();
     // Reopen in the new mode (closing leaves User Firmware Mode cleanly).
-    if (r.owner != nullptr) { r.owner->closeLinn(); r.owner->housekeeping(); }
+    const juce::ScopedLock rl (r.lock);
+    if (auto* o = r.owner.load()) { o->closeLinn(); o->housekeeping(); }
 }
 
 void ControllerHub::setLinnSize (linnstrument::Size sz)
@@ -160,6 +165,7 @@ void ControllerHub::setLinnSize (linnstrument::Size sz)
     auto& r = registry();
     r.linnSize = (int) sz;
     r.save();
+    const juce::ScopedLock rl (r.lock);
     for (auto* h : r.hubs)
         if (h->linnModel == 0)   // a size the firmware reported wins
         {
@@ -241,7 +247,8 @@ void ControllerHub::setScrollNames (bool on)
     auto& r = registry();
     r.scrollNames = on;
     r.save();
-    if (! on && r.owner != nullptr) r.owner->padText.clear();
+    const juce::ScopedLock rl (r.lock);
+    if (auto* o = r.owner.load(); o != nullptr && ! on) o->padText.clear();
 }
 
 void ControllerHub::setBrightnessLevel (int level)
@@ -249,7 +256,8 @@ void ControllerHub::setBrightnessLevel (int level)
     auto& r = registry();
     r.brightnessLevel = juce::jlimit (0, 8, level);
     r.save();
-    if (r.owner != nullptr) r.owner->applyBrightness();
+    const juce::ScopedLock rl (r.lock);
+    if (auto* o = r.owner.load()) o->applyBrightness();
 }
 
 launchpad::Model ControllerHub::getVirtualModel() { return registry().virtualModel; }
@@ -259,6 +267,7 @@ void ControllerHub::setVirtualModel (launchpad::Model m)
     auto& r = registry();
     r.virtualModel = m;
     r.save();
+    const juce::ScopedLock rl (r.lock);
     for (auto* h : r.hubs)
         if (h->lpOut == nullptr) { h->surface.setModel (m); h->forceFullFrame = true; }
 }
@@ -279,8 +288,11 @@ ControllerHub::ControllerHub (GridTheoryProcessor& p) : processor (p)
     cmds.reserve (1024);   // surface.handle appends under the state lock: never grow there
 
     auto& r = registry();
-    r.hubs.add (this);
-    if (r.owner == nullptr) r.owner = this;
+    {
+        const juce::ScopedLock rl (r.lock);
+        r.hubs.add (this);
+        if (r.owner == nullptr) r.owner = this;
+    }
     startTimerHz (30);
 }
 
@@ -289,6 +301,7 @@ ControllerHub::~ControllerHub()
     stopTimer();
     releaseDevices();
     auto& r = registry();
+    const juce::ScopedLock rl (r.lock);
     r.hubs.removeAllInstancesOf (this);
     if (r.owner == this)
         r.owner = r.hubs.isEmpty() ? nullptr : r.hubs.getLast();   // most recently loaded takes over
@@ -300,8 +313,9 @@ bool ControllerHub::isOwner() const { return registry().owner == this; }
 void ControllerHub::claim()
 {
     auto& r = registry();
+    const juce::ScopedLock rl (r.lock);
     if (r.owner == this) return;
-    if (r.owner != nullptr) r.owner->releaseDevices();
+    if (auto* o = r.owner.load()) o->releaseDevices();
     r.owner = this;
     tick = 0;   // housekeeping (device open) on the next tick
 }
@@ -735,6 +749,7 @@ void ControllerHub::timerCallback()
     const bool owner = isOwner();
     if (owner && tick % 45 == 0) housekeeping();   // ~1.5 s: plug / unplug detection
     ++tick;
+    processor.applyPendingState();      // one that came in on another thread
     refreshPadPalette();
     if (lpOut != nullptr || virtualActive) updateLaunchpad();
     // With no window open, a recording into the Song still ends with the transport.

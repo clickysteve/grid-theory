@@ -141,6 +141,19 @@ namespace
         }
     }
 
+    // A step as it comes out of the box. Reading starts from exactly these, so
+    // they need not be written: a Project has 6144 steps, nearly all of them
+    // like this, and writing them all made every save slow and huge.
+    bool isBlankStep (const GridStep& s)
+    {
+        return s.notes.empty() && s.pLocks.empty() && s.ratchetCount == 1 && ! s.muted && ! s.chordStab
+            && juce::exactlyEqual (s.timingNudge, 0.0f)
+            && s.ratchetCurve == 0 && s.ratchetFade == 0 && s.ratchetPitch == 0 && s.ratchetSpan <= 1
+            && s.trig.type == TrigCondition().type && s.trig.ratioN == TrigCondition().ratioN
+            && s.trig.ratioM == TrigCondition().ratioM
+            && juce::exactlyEqual (s.trig.percent, TrigCondition().percent);
+    }
+
     juce::XmlElement* stepsToXml (const std::array<GridStep, 64>& steps,
                                   const juce::String& tagName,
                                   const juce::String& slotLabel)
@@ -151,6 +164,7 @@ namespace
         for (int i = 0; i < (int) steps.size(); ++i)
         {
             const auto& step = steps[i];
+            if (isBlankStep (step)) continue;
             auto* s = new juce::XmlElement ("Step");
             s->setAttribute ("i",         i);
             s->setAttribute ("ratchet",   step.ratchetCount);
@@ -1333,6 +1347,7 @@ void GridTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
 juce::AudioProcessorEditor* GridTheoryProcessor::createEditor()
 {
+    applyPendingState();
     return new GridTheoryEditor (*this);
 }
 
@@ -1525,12 +1540,12 @@ juce::StringArray GridTheoryProcessor::listPresets() const
 bool GridTheoryProcessor::savePreset (const juce::String& name)
 {
     if (name.trim().isEmpty()) return false;
-    gridtheory::Project snapshot;
+    auto snapshot = std::make_unique<gridtheory::Project>();   // never on the stack
     {
         ScopedStateLock sl (stateLock);
-        snapshot = project;
+        *snapshot = project;
     }
-    std::unique_ptr<juce::XmlElement> xml (projectToXml (snapshot));
+    std::unique_ptr<juce::XmlElement> xml (projectToXml (*snapshot));
     auto file = getPresetsDirectory().getChildFile (name.trim() + ".xml");
     return xml->writeTo (file, {});
 }
@@ -1576,7 +1591,8 @@ void GridTheoryProcessor::pushUndoSnapshot()
     // deque push, the depth trim, destroying the redo stack) is thousands of
     // vector operations that used to run inside the lock while the audio
     // thread busy-waited on it, and none of it needed to.
-    gridtheory::Project snap;
+    auto snapPtr = std::make_unique<gridtheory::Project>();    // never on the stack
+    auto& snap = *snapPtr;
     {
         const juce::ScopedLock ul (undoLock);
         if (! snapshotPool.empty())
@@ -1611,10 +1627,9 @@ void GridTheoryProcessor::pushUndoSnapshot()
             recycleSnapshot (std::move (redoStack.back()));
             redoStack.pop_back();
         }
+        // A plain snapshot is a NEW edit, so break any in-flight coalesce run.
+        lastCoalesceTag.clear();
     }
-
-    // A plain snapshot is a NEW edit, so break any in-flight coalesce run.
-    lastCoalesceTag.clear();
 }
 
 // Caller must already hold undoLock.
@@ -1914,11 +1929,25 @@ void GridTheoryProcessor::pasteBlockFromClipboard (int blockIndex)
 // State save/load
 // ----------------------------------------------------------------------------
 
+// ANY THREAD, with as little as 512 KB of stack. Logic asks for the state on a
+// worker thread whenever the main thread is held up (the mouse in a plugin
+// window is enough), so a Project on the stack here crashed the process that
+// hosts every copy of the plugin.
 void GridTheoryProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
+    {
+        // Loaded, but not in place yet (see setStateInformation).
+        const juce::ScopedLock pl (pendingStateLock);
+        if (! pendingState.isEmpty()) { destData = pendingState; return; }
+    }
+
     // Snapshot the project under the spinlock, then release before the slow
-    // XML conversion so the audio thread doesn't spin waiting for us.
-    gridtheory::Project snapshot;
+    // XML conversion so the audio thread doesn't spin waiting for us. The
+    // buffer is kept, so from the second save on the copy finds its memory
+    // already there and the lock is held for less.
+    const juce::ScopedLock gl (saveLock);
+    if (saveScratch == nullptr) saveScratch = std::make_unique<gridtheory::Project>();
+    auto& snapshot = *saveScratch;
     int actIdxSnap, blockIdxSnap;
     {
         ScopedStateLock sl (stateLock);
@@ -1930,7 +1959,7 @@ void GridTheoryProcessor::getStateInformation (juce::MemoryBlock& destData)
     auto* root = projectToXml (snapshot);
     root->setAttribute ("currentActIndex",   actIdxSnap);
     root->setAttribute ("currentBlockIndex", blockIdxSnap);
-    root->setAttribute ("externalMidiOutId", selectedMidiOutIdentifier);
+    root->setAttribute ("externalMidiOutId", getSelectedMidiOutputIdentifier());
     root->setAttribute ("externalMidiOutDelay", midiOutDelayMs.load());
 
     // Embed parameter state too
@@ -1942,10 +1971,42 @@ void GridTheoryProcessor::getStateInformation (juce::MemoryBlock& destData)
     copyXmlToBinary (*xml, destData);
 }
 
+// Any thread, like getStateInformation. An open window reads the Project on the
+// message thread all the time, so then the swap has to happen there: the state
+// waits in pendingState until applyPendingState, which the controller hub's
+// timer calls. Never wait for the message thread here: it may be what the host
+// is holding up.
 void GridTheoryProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     auto xml = getXmlFromBinary (data, sizeInBytes);
     if (xml == nullptr) return;
+
+    const bool later = ! juce::MessageManager::existsAndIsCurrentThread() && getActiveEditor() != nullptr;
+    {
+        const juce::ScopedLock pl (pendingStateLock);
+        pendingState.reset();                         // the newest one wins
+        if (later) pendingState.append (data, (size_t) sizeInBytes);
+    }
+    if (! later) applyState (*xml);
+}
+
+void GridTheoryProcessor::applyPendingState()
+{
+    // Taken only once it is in place, or a save in between would get the old one.
+    juce::MemoryBlock data;
+    {
+        const juce::ScopedLock pl (pendingStateLock);
+        if (pendingState.isEmpty()) return;
+        data = pendingState;
+    }
+    if (auto xml = getXmlFromBinary (data.getData(), (int) data.getSize())) applyState (*xml);
+    const juce::ScopedLock pl (pendingStateLock);
+    if (pendingState == data) pendingState.reset();   // else a newer one came: next time
+}
+
+void GridTheoryProcessor::applyState (const juce::XmlElement& stateXml)
+{
+    const auto* xml = &stateXml;
 
     // Parse into a SEPARATE Project, outside the lock, then swap it in.
     //
@@ -2012,8 +2073,8 @@ void GridTheoryProcessor::setStateInformation (const void* data, int sizeInBytes
         redoStack.clear();
         snapshotPool.clear();
         checkpoint.reset();
+        lastCoalesceTag.clear();
     }
-    lastCoalesceTag.clear();
 
     bumpStateVersion();
     markStateDirty();
